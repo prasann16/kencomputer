@@ -15,7 +15,8 @@ from engine import HOME, Engine  # noqa: E402
 from test_engine import FakeBrain, FakeSession  # noqa: E402
 
 LIMIT = ("You've reached your Claude plan's limit for now. It resets at 22:20. "
-         "To keep going now, switch to Ken AI credits in Settings → AI.")
+         "To keep going now, switch to Ken AI credits in Settings → AI."
+         " Or turn on \"Keep going on Ken AI credits\" there, so next time I carry on by myself.")
 
 
 class PlanSession(FakeSession):
@@ -269,3 +270,4 @@ async def test_the_setting_is_off_unless_they_turn_it_on(tmp_path, monkeypatch):
     monkeypatch.setenv("KEN_INCLUDED_AI_TOKEN", "included-key")
     assert setup.keep_going_on_credits(True)["auto_credits"] and "KEN_AUTO_CREDITS=1" in (tmp_path / ".env").read_text()
     assert "auto_credits" not in setup.keep_going_on_credits(False)
+

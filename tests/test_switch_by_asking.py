@@ -133,8 +133,8 @@ async def test_on_telegram_the_limit_and_credits_out_say_what_to_reply(ken):
     limit = AIUnavailable(429, "rate_limit")
     assert ken.explain(limit, HOME, "telegram")[0] == (
         "You've reached your Claude plan's limit for now. It resets at 22:20. To keep going now, switch to Ken AI credits in "
-        "Settings → AI on kencomputer.dev.")
-    assert ken.explain(limit, HOME, "app")[0].endswith("switch to Ken AI credits in Settings → AI.")
+        "Settings → AI on kencomputer.dev. Or turn on \"Keep going on Ken AI credits\" there, so next time I carry on by myself.")
+    assert ken.explain(limit, HOME, "app")[0].endswith("switch to Ken AI credits in Settings → AI. Or turn on \"Keep going on Ken AI credits\" there, so next time I carry on by myself.")
     os.environ["KEN_USE_CREDITS"] = "1"  # they picked Ken AI credits
     onboarding.use_included_ai()
     ken.plan.credits_out = True
