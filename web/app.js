@@ -2207,18 +2207,29 @@ function CreditsUsed() {
     ${rows.length > shown.length && html`<button class="text-action" onClick=${() => setAll(true)}>Show all ${rows.length}</button>`}</div>`;
 }
 
+// Settings → Plan, everything in one place: the plan and what's left, a "+ Add · $10" next to what can be bought
+// (straight to Stripe's checkout), and the plans (tapping one opens Stripe's page confirming it). Back here after.
 function PlanUsage({ usage, accountUrl }) {
-  // Hosted Ken: straight to Stripe's billing page (plan, card, invoices), whose Return comes back to Ken.
-  // Hosted Ken: Plan & billing is its own small page on the site (plans, added credits, card and invoices), one tap back.
-  const manage = HOSTED ? '/account/plans' : usage.manage_url || accountUrl;
+  const [plans, setPlans] = useState(null);
+  useEffect(() => { if (HOSTED) fetch('/account/plans.json', { credentials: 'same-origin' }).then((r) => r.ok ? r.json() : null).then(setPlans).catch(() => {}); }, []);
+  const problem = HOSTED && new URLSearchParams(location.search).get('problem');
   const share = (l) => { const n = (t) => parseFloat(String(t).replace(/[^0-9.]/g, '')); const v = n(l.left) / n(l.of); return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : null; };
+  const buy = { 'Ken AI credits': usage.topup_url, 'App actions': usage.actions_url, 'Awake time': usage.hours_url };
+  const pick = (p) => plans?.canSwitch
+    ? html`<form method="post" action="/account/plan"><input type="hidden" name="plan" value=${p.id}/><input type="hidden" name="back" value="ken"/><button class=${'btn' + (p.up ? ' primary' : '')}>${p.up ? 'Upgrade' : 'Switch'}</button></form>`
+    : html`<a class=${'btn' + (p.popular ? ' primary' : '')} href=${'/start/' + p.id}>Choose</a>`;
   return html`<div class="plan-usage">${usage.plan && html`<b>${usage.plan}</b>`}
-    ${usage.lines.filter((l) => !(usage.added && l.label === 'Added credits')).map((l) => { const v = share(l); return html`<div class=${'meter' + (l.low ? ' low' : '')}><div class="meter-top"><span>${l.label}</span><span>${l.left}${l.of ? ` of ${l.of}` : ''} left</span></div>${v !== null && html`<div class="bar"><i style=${{ width: Math.round(v * 100) + '%' }}></i></div>`}</div>`; })}
+    ${problem && html`<p class="connect-error" role="alert">That didn't go through just now, and nothing was charged. Try again in a minute.</p>`}
+    ${usage.lines.filter((l) => !(usage.added && l.label === 'Added credits')).map((l) => { const v = share(l); const url = buy[l.label]; return html`<div class=${'meter' + (l.low ? ' low' : '')}><div class="meter-top"><span>${l.label}</span><span>${l.left}${l.of ? ` of ${l.of}` : ''} left${url ? html` · <a class="add-more" href=${url}>+ Add · $10</a>` : ''}</span></div>${v !== null && html`<div class="bar"><i style=${{ width: Math.round(v * 100) + '%' }}></i></div>`}</div>`; })}
     ${usage.added && html`<p class="plan-added">+ ${usage.added} added credits</p>`}
     ${usage.note && html`<p class="np-note">${usage.note}</p>`}
-    <div class="plan-actions">${usage.topup_url && html`<a class="btn primary" href=${usage.topup_url}>Add Ken AI credits</a>`}
-    ${manage && html`<a class="btn" href=${manage}>Plan & billing</a>`}</div>
-    ${HOSTED && html`<${CreditsUsed}/>`}</div>`;  // what used the credits, day by day: last, as it grows
+    ${HOSTED && html`<${CreditsUsed}/>`}
+    ${plans?.plans?.length > 0 && html`<div class="plan-cards">${plans.plans.map((p) => html`<div class=${'plan-card' + (p.id === plans.current ? ' current' : '')}>
+      <div class="plan-card-top"><b>${p.name}</b><span>$${p.price}/month</span></div>
+      <ul>${(p.points || []).slice(0, 4).map((t) => html`<li>${t}</li>`)}</ul>
+      ${p.id === plans.current ? html`<span class="plan-current">Your plan</span>` : pick(p)}</div>`)}</div>`}
+    ${HOSTED ? plans?.canSwitch && html`<p class="np-note"><a class="text-action" href="/account/card?back=ken">Card, invoices or cancel</a></p>`
+      : (usage.manage_url || accountUrl) && html`<div class="plan-actions"><a class="btn" href=${usage.manage_url || accountUrl}>Plan & billing</a></div>`}</div>`;
 }
 const HELP_EMAIL = 'help@kencomputer.dev';  // "Anything urgent? Email …" under Send feedback
 const FOUNDER_TELEGRAM = 'prasann16';  // "Message the founder on Telegram" under Send feedback; empty hides it
