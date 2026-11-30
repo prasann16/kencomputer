@@ -2218,7 +2218,7 @@ function PlanUsage({ usage, accountUrl }) {
     ${usage.lines.filter((l) => !(usage.added && l.label === 'Added credits')).map((l) => { const v = share(l); const more = l.low && addMoreUrl(usage, l.label); return html`<div class=${'meter' + (l.low ? ' low' : '')}><div class="meter-top"><span>${l.label}</span><span>${l.left}${l.of ? ` of ${l.of}` : ''} left</span></div>${v !== null && html`<div class="bar"><i style=${{ width: Math.round(v * 100) + '%' }}></i></div>`}${more && html`<a class="meter-more" href=${more}>Running low · Add more for $10</a>`}</div>`; })}
     ${usage.added && html`<p class="plan-added">+ ${usage.added} added credits</p>`}
     ${usage.note && html`<p class="np-note">${usage.note}</p>`}
-    <div class="plan-actions">${usage.topup_url && html`<a class="btn primary" href=${usage.topup_url}>Add Ken AI credits</a>`}
+    <div class="plan-actions">${usage.topup_url && html`<a class="btn primary" href=${usage.topup_url}>Add more</a>`}
     ${manage && html`<a class="btn" href=${manage}>Plan & billing</a>`}</div>
     ${HOSTED && html`<${CreditsUsed}/>`}</div>`;  // what used the credits, day by day: last, as it grows
 }
