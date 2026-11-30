@@ -2907,6 +2907,8 @@ class Engine:
             msg = f"You've reached your {name} plan's limit for now. It resets at {at}."
         if "plan's limit" in msg and included_ai_key():  # their plan has Ken AI credits: a way to keep going now
             msg += f" To keep going now, switch to Ken AI credits in {settings_ai(via)}."
+            if not auto_credits():  # and the switch there that carries on by itself next time
+                msg += " Or turn on \"Keep going on Ken AI credits\" there, so next time I carry on by myself."
         return msg, action
 
     async def stop_run(self, rid: str, by: str = "") -> None:
