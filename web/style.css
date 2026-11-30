@@ -459,17 +459,6 @@ textarea.about-editor { width: 100%; height: min(56vh, 520px); font: var(--text-
 .plan-usage .bar { height: 4px; margin-top: 6px; overflow: hidden; border-radius: 4px; background: var(--line-strong); }
 .plan-usage .bar i { display: block; height: 100%; border-radius: 4px; background: var(--ink); }
 .plan-usage .low .bar i { background: var(--danger); }
-.plan-usage .add-more { color: var(--ink); font-weight: 600; text-decoration: none; }
-.plan-usage .add-more:hover { text-decoration: underline; }
-.plan-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-top: 20px; }
-.plan-card { display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 14px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }
-.plan-card.current { box-shadow: inset 0 0 0 1.5px var(--ink); }
-.plan-card-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-.plan-card-top span { color: var(--muted); font-size: 14px; }
-.plan-card ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 14px; flex: 1; }
-.plan-card form { margin: 0; }
-.plan-card .btn { width: 100%; justify-content: center; }
-.plan-current { text-align: center; color: var(--muted); font-size: 14px; padding: 8px 0; }
 .plan-usage .low .meter-top span:last-child { color: var(--danger); }
 .plan-usage > .text-action { align-self: flex-start; margin-top: var(--s4); }
 .plan-added { margin: var(--s2) 0 0; font-size: var(--text-md); color: var(--muted); }
