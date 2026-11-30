@@ -577,7 +577,7 @@ class WebApp:
         """What the talker knows at the start of a call: small, and nothing that isn't fit to say out loud."""
         return _json(self.engine.voice_context())
 
-    ASK_WAIT = 20  # seconds: a talker can only keep someone waiting so long
+    ASK_WAIT = 8  # seconds: past this a call goes quiet; longer work says so and finishes in the chat
 
     async def voice_ask(self, request):
         """Real work, asked for out loud: it goes into the Home chat like a typed message. Ken's answer comes back if
