@@ -6,14 +6,16 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 os.environ.setdefault("KEN_HOME", tempfile.mkdtemp())  # never a live Ken (see conftest.py)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import video_kit  # noqa: E402
 from test_hosted import engine, signed_in  # noqa: E402,F401
 
 
-def reel(engine, name="left-sf"):
-    folder = engine.home_cwd / "videos" / name
+def reel(engine, name="left-sf", folder=None):
+    folder = folder or engine.home_cwd / "videos" / name
     (folder / ".preview").mkdir(parents=True)
     (folder / "preview.html").write_text("<!doctype html><title>Reel preview</title>")
     (folder / ".preview" / "preview.js").write_text("console.log(1)")
@@ -95,3 +97,39 @@ def test_ken_runs_every_video_command_video_kit_has():
     sent = set(re.findall(r'\["(--video-[a-z]+)"\]', bot[:4000]))
     doc = set(re.findall(r"ken (--video-[a-z]+)", video_kit.__doc__))
     assert doc and doc <= sent, doc - sent
+
+
+async def test_an_agents_reel_has_a_preview_too(engine, aiohttp_client, monkeypatch):  # noqa: F811
+    # The Personal brand agent's Day 1 reel (2026-12-01) was in agents/<id>/videos/: the preview refused it.
+    app, client = await signed_in(engine, aiohttp_client)
+    folder = reel(engine, folder=engine.home / "agents" / "personal-brand" / "videos" / "day1-library")
+    monkeypatch.setenv("KEN_KEEPALIVE_URL", "https://kencomputer.dev/box/checkin")
+    monkeypatch.setenv("AGENT37_INSTANCE_ID", "lmm0bht56u")
+    link = video_kit.preview_link(engine.home, folder)
+    key = link.rstrip("/").rsplit("/", 1)[1]
+    assert link == f"https://kencomputer.dev/watch/lmm0bht56u/{key}/"
+    assert (await client.get(f"/api/reel-shared/{key}/")).status == 200
+    assert (await client.get(f"/api/reel-shared/{key}/cut.mp4", headers={"Range": "bytes=0-3"})).status == 206
+    assert (await client.get(f"/api/reel-shared/{key}/plan.md")).status == 404
+    # Nothing else under agents/ is a reel.
+    for other in (engine.home / "agents" / "personal-brand" / "files", engine.home / "agents" / "x" / "videos" / "a" / "b", engine.home / "memory"):
+        with pytest.raises(SystemExit):
+            video_kit.reel_name(engine.home, other)
+    for name in ("agents/personal-brand/videos/../files", "../secrets", "agents/Personal/videos/x", ".hidden", "a/b"):
+        assert video_kit.reel_folder(engine.home, engine.home_cwd, name) is None
+
+
+def test_the_render_gives_the_preview_first_and_draws_only_when_final(tmp_path, monkeypatch):
+    folder = tmp_path / "work" / "videos" / "day1"
+    folder.mkdir(parents=True)
+    (folder / "props.json").write_text(json.dumps({"durationSeconds": 5}))
+    calls, said = [], []
+    monkeypatch.setattr(video_kit, "_project", lambda *a, **k: None)
+    monkeypatch.setattr(video_kit, "_room_for_fast", lambda folder: True)
+    monkeypatch.setattr(video_kit, "_node", lambda home, folder, args: calls.append(args[0]) or 0)
+    monkeypatch.delenv("KEN_KEEPALIVE_URL", raising=False)
+    video_kit.render(tmp_path, folder, say=said.append)
+    assert calls == ["preview.mjs"] and "Not rendered yet" in said[-1] and "/reel/day1/" in said[-1]
+    calls.clear()
+    video_kit.render(tmp_path, folder, say=said.append, final=True)
+    assert calls == ["compose.mjs"]

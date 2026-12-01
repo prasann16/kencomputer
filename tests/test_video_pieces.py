@@ -191,3 +191,36 @@ console.log(JSON.stringify({
     assert out["n"] == 4 and out["still"] and out["file"].endswith(".png") and out["hook"]
     assert out["after"] == out["before"]  # nothing redrawn: the still's length doesn't count, the moved one kept its name
     assert out["covered"] and out["part"]  # a piece under the shade keeps its name when the shade's end moves
+
+
+@needs_node
+def test_a_longer_ending_redraws_only_the_end_of_a_chip_over_the_whole_reel(tmp_path):
+    # The Day 1 reel (2026-12-01): a "Day 1 / 24" chip from 0.1 s to the end, and an ending 13 s longer. Named by its
+    # length, the chip was drawn again whole and every piece encoded again. In pieces, and checked that its frames don't
+    # depend on its length, only its end is drawn again and only the pieces at the end are encoded again.
+    write(tmp_path, SRC)
+    out = node(tmp_path, """
+const chip = (end) => ({ type: "design", start: 0.1, end, props: { label: "DAY 1 / 24" } });
+const card = { type: "cta", start: 20, end: 24, props: { text: "hi" } };
+const run = (end, free) => {
+  const total = Math.round(end * 30);
+  const clips = P.planClips({ graphics: [chip(end), card], props: {}, total, dir: "g", lengthFree: () => free });
+  const pieces = P.planPieces({ work: ".", props: { video: "v.mp4" }, graphics: [], looks: new Array(total).fill(null), clips, total,
+    footageHash: () => "f", dir: "p" });
+  return { clips: clips.map((c) => c.key), pieces: pieces.map((p) => p.key), last: pieces[pieces.length - 1].a };
+};
+const kept = (a, b, of) => a[of].filter((k) => b[of].includes(k)).length;
+const free = [run(60, true), run(73.3, true)], tied = [run(60, false), run(73.3, false)];
+console.log(JSON.stringify({
+  free: { clips: [free[0].clips.length, kept(free[0], free[1], "clips")], pieces: [free[0].pieces.length, kept(free[0], free[1], "pieces")] },
+  tied: { clips: [tied[0].clips.length, kept(tied[0], tied[1], "clips")], pieces: kept(tied[0], tied[1], "pieces") },
+  sameShort: P.planClips({ graphics: [card], props: {}, total: 900, dir: "g" })[0].key === run(60, true).clips.at(-1),
+}));
+""")
+    clips, kept = out["free"]["clips"]
+    assert clips == 21 and kept == 20  # 20 chunks of the chip + the card; only the chip's last chunk (where it ended) goes
+    pieces, kept = out["free"]["pieces"]
+    assert kept == pieces - 1  # only the last piece of the old reel is encoded again
+    clips, kept = out["tied"]["clips"]
+    assert kept == 1  # frames that depend on its length: the whole chip is drawn again (only the card stays)
+    assert out["sameShort"]  # a short graphic is named as before: reels being edited now aren't redrawn by this change

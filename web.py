@@ -1023,8 +1023,9 @@ class WebApp:
         return self._reel_file(request.match_info["name"], request.match_info["path"] or "preview.html")
 
     def _reel_file(self, name: str, rel: str):
-        folder = self.engine.home_cwd / "videos" / name
-        if name.startswith(".") or "/" in name or not (folder / "preview.html").is_file():
+        import video_kit
+        folder = video_kit.reel_folder(self.engine.home, self.engine.home_cwd, name)
+        if folder is None or not (folder / "preview.html").is_file():
             raise web.HTTPNotFound()
         allowed = rel in ("preview.html", "props.json") or (rel.startswith(".preview/") and ".." not in rel.split("/"))
         if not allowed:
