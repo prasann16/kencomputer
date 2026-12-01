@@ -10,7 +10,7 @@ its own Node, the kit's packages and the Chrome it draws with, all in <home>/too
     ken --video-colors <folder>                  the colours in the footage (most present first) and a light and a dark from the room
     ken --video-stills <folder> 1.5 9 24         a few frames of the reel, side by side in checks/sheet.jpg
     ken --video-preview <folder>                 a link that plays the reel live, nothing rendered (for edits)
-    ken --video-render <folder> [--plan]         reel.mp4 from props.json (--plan: how much would be drawn)
+    ken --video-render <folder> [--final|--plan] the live preview link; --final: reel.mp4 (--plan: how much it would draw)
     ken --video-setup                            set up Remotion now (safe to repeat)
 """
 from __future__ import annotations
@@ -542,10 +542,21 @@ def _room_for_fast(folder: Path) -> bool:
         return True
 
 
-def render(home: Path, folder: Path, say=print, plan: bool = False) -> Path:
+def render(home: Path, folder: Path, say=print, plan: bool = False, final: bool = False) -> Path:
     """reel.mp4, ready to post. The fast way checks its own result; if that fails, or the reel has whip pans
     (chapters), which only the slow way does, or the disk has no room for what the fast way keeps, Chrome draws
-    the whole reel instead: slower, always right, and it keeps nothing."""
+    the whole reel instead: slower, always right, and it keeps nothing.
+    Without `final` it doesn't render: it gives the live preview link, so they watch the edit before minutes go into
+    drawing it (a reel that can't be previewed renders as before)."""
+    if not plan and not final:
+        try:
+            link = preview(home, folder, say)
+        except SystemExit as e:
+            say(f"No live preview for this one ({e}); rendering it.")
+        else:
+            say(f"Not rendered yet: send them {link} to watch it now. Render with --final once they've watched it and say "
+                "it's right, or if they asked for the video file itself. After a change, the same link shows it: reload.")
+            return folder / "reel.mp4"
     props = _props(folder)
     if not plan:
         _sdr_clips(folder, props, say)
@@ -671,18 +682,46 @@ def shared_reel(home: Path, key: str) -> str | None:
     return v["reel"] if v else None
 
 
+_REEL_PART = r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}"
+_AGENT_REEL = rf"agents/([a-z0-9][a-z0-9-]{{0,39}})/videos/({_REEL_PART})"
+
+
+def reel_name(home: Path, folder: Path) -> str:
+    """How a reel is named in its links: its folder's name for one in the workspace's videos folder, or
+    agents/<agent>/videos/<name> for one an agent made in its own."""
+    folder = Path(folder)
+    if folder.parent == home / "work" / "videos" and re.fullmatch(_REEL_PART, folder.name):
+        return folder.name
+    try:
+        name = folder.relative_to(home).as_posix()
+    except ValueError:
+        name = ""
+    if re.fullmatch(_AGENT_REEL, name):
+        return name
+    raise SystemExit(f"Only a reel in {home / 'work' / 'videos'} or in an agent's videos folder can be previewed; {folder} isn't one.")
+
+
+def reel_folder(home: Path, workspace: Path, name: str) -> Path | None:
+    """The folder a reel's name (reel_name) is for, or None for anything else."""
+    m = re.fullmatch(_AGENT_REEL, name or "")
+    if m:
+        return home / "agents" / m[1] / "videos" / m[2]
+    return workspace / "videos" / name if re.fullmatch(_REEL_PART, name or "") else None
+
+
 def preview_link(home: Path, folder: Path) -> str:
     """Where the reel's live preview opens: its watch link on the site hosting this Ken, or the web app on this
-    computer. Only reels in the workspace's videos folder are served (web.py reel_preview)."""
-    if folder.parent != home / "work" / "videos":
-        raise SystemExit(f"Only a reel in {home / 'work' / 'videos'} can be previewed; {folder} isn't one.")
+    computer. Reels in the workspace's videos folder and in agents' videos folders are served (web.py _reel_file)."""
+    name = reel_name(home, folder)
     url = os.environ.get("KEN_KEEPALIVE_URL", "")
     site = url.rsplit("/box/", 1)[0] if url.startswith("https://") and "/box/" in url else ""
     computer = os.environ.get("AGENT37_INSTANCE_ID", "")
     if site and computer.isalnum():
-        return f"{site}/watch/{computer}/{share_reel(home, folder.name)}/"
+        return f"{site}/watch/{computer}/{share_reel(home, name)}/"
     base = site or f"http://127.0.0.1:{os.environ.get('KEN_WEB_PORT', '7777')}"
-    return f"{base}/reel/{urllib.parse.quote(folder.name)}/"
+    if "/" in name:  # an agent's reel: by its key, as the site opens it
+        return f"{base}/api/reel-shared/{share_reel(home, name)}/"
+    return f"{base}/reel/{urllib.parse.quote(name)}/"
 
 
 def preview(home: Path, folder: Path, say=print) -> str:
@@ -711,7 +750,7 @@ def main(argv: list[str], home: Path) -> None:
         zoom = "--no-zoom" not in rest
         cut(folder(), " ".join(a for a in rest if a != "--no-zoom") or None, say, speed=speed, zoom=zoom)
     elif argv[0] == "--video-render" and len(argv) > 1:
-        render(home, folder(), say, plan="--plan" in argv[2:])
+        render(home, folder(), say, plan="--plan" in argv[2:], final="--final" in argv[2:])
     elif argv[0] == "--video-preview" and len(argv) > 1:
         preview(home, folder(), say)
     elif argv[0] == "--video-colors" and len(argv) > 1:

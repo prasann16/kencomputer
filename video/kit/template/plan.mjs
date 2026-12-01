@@ -74,15 +74,33 @@ export function graphicsHash(types, src = "src") {
 // start: changing one redraws only it, and one that only moved (a cut earlier in the reel) keeps its name. A graphic
 // marked "still": true never moves (a shade behind the captions, a frame), so it's drawn once as one image, however
 // long it stays: a cut that changes its length doesn't redraw it. A graphic that starts after the reel ends isn't drawn.
+// A long moving graphic (a chip over the whole reel, say) is drawn in pieces of PIECE frames from its own start, like
+// the picture. When its frames don't depend on how long it lasts, short of its last TAIL frames (compose.mjs draws a
+// frame at two lengths and compares: `lengthFree`), a piece is named without its length, so a reel that gets longer or
+// shorter redraws only the end of it. One whose frames do depend on its length (a progress bar) is drawn again whole.
 // Clips are laid over the footage in this order: the graphics as props.json lists them, then the hook.
-export function planClips({ graphics, props, total, dir, code = graphicsHash }) {
+export const LONG_GRAPHIC = 10 * FPS, TAIL = 2 * FPS;
+// What a long graphic is, leaving out its length: what `lengthFree` is remembered by.
+export const shapeKey = (g, style, code = graphicsHash) => hash(["shape", code([g.type]), style, { ...g, start: 0, end: 0 }]).slice(0, 24);
+export function planClips({ graphics, props, total, dir, code = graphicsHash, lengthFree = () => false }) {
   const style = props.style ?? {};
   const clips = [];
   graphics.forEach((g, index) => {
     const a = Math.round(g.start * FPS);
     if (a >= total) return;
-    const b = Math.min(total, a + Math.max(1, Math.round((g.end - g.start) * FPS)));
+    const length = Math.max(1, Math.round((g.end - g.start) * FPS));
+    const b = Math.min(total, a + length);
     const still = g.still === true;
+    if (!still && b - a >= LONG_GRAPHIC) {
+      const free = lengthFree(g, index) === true;
+      const shape = shapeKey(g, style, code);
+      for (let o = 0; o < b - a; o += PIECE) {
+        const n = Math.min(PIECE, b - a - o), left = length - o;
+        const key = hash(["3", shape, free ? null : length, o, n, free && left - n >= TAIL ? "far" : left]).slice(0, 24);
+        clips.push({ a: a + o, b: a + o + n, key, still: false, index, file: join(dir, `${key}.mov`) });
+      }
+      return;
+    }
     const spec = { ...g, start: 0, end: still ? 0 : +(g.end - g.start).toFixed(4) };
     const key = hash(["2", code([g.type]), style, still ? "still" : b - a, spec]).slice(0, 24);
     clips.push({ a, b, key, still, index, file: join(dir, `${key}.${still ? "png" : "mov"}`) });

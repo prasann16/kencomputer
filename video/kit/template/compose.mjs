@@ -4,7 +4,8 @@
 // Both kinds of drawing are kept by what's in them, and so is the finished picture, in pieces of a few seconds: after a
 // change only what changed is drawn and encoded again, and the reel is joined from its pieces without re-encoding.
 // Usage (from this folder): node compose.mjs <work_dir> <out.mp4> [--plan]
-// --plan only says how much would be drawn, without drawing anything.
+// --plan only says how much would be drawn, without drawing anything (but the two frames that check a long graphic
+// the first time it's seen).
 // Whip pans (chapters) aren't done here; render.mjs still does everything in Chrome if a reel needs them.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -15,7 +16,7 @@ import { createTikTokStyleCaptions } from "@remotion/captions";
 import { openBrowser, renderFrames, renderMedia, selectComposition } from "@remotion/renderer";
 
 import { cachedBundle, oneAtATime, placements } from "./lib.mjs";
-import { baseHash, captionKey, encodePieces, FPS, H, hash, joinPieces, planClips, planPieces, probeJson, readCutlist, steadyFootage, W } from "./plan.mjs";
+import { baseHash, captionKey, encodePieces, FPS, H, hash, joinPieces, LONG_GRAPHIC, planClips, planPieces, probeJson, readCutlist, shapeKey, steadyFootage, TAIL, W } from "./plan.mjs";
 
 const args = process.argv.slice(2);
 const plan = args.includes("--plan");
@@ -74,9 +75,73 @@ const firstOf = new Map();
 for (const l of looks) if (l && !firstOf.has(l.key)) firstOf.set(l.key, l.frame);
 const capFile = (key) => join(layers, "captions", `${key}.png`);
 
+// ---- Long moving graphics: do their frames depend on how long they last, short of their last TAIL frames? One frame
+// drawn at two lengths and compared says (two frames: the middle, and just before the tail). Remembered by what the
+// graphic is (shapeKey), so it's asked once per graphic; a graphic that changes is asked again. Any doubt (frames that
+// differ, a draw that fails) counts as "depends", which only means drawing it whole, as before.
+let locked = false;
+const lockOnce = async () => {
+  if (!locked) await oneAtATime("compose");
+  locked = true;
+};
+const shapes = join(layers, "shapes");
+mkdirSync(shapes, { recursive: true });
+const span = (g) => {
+  const a = Math.round(g.start * FPS);
+  return { a, length: Math.max(1, Math.round((g.end - g.start) * FPS)), shown: Math.min(total, a + Math.max(1, Math.round((g.end - g.start) * FPS))) - a };
+};
+const shapeFile = (g) => join(shapes, `${shapeKey(g, style)}.json`);
+const remembered = (g) => {
+  try {
+    return JSON.parse(readFileSync(shapeFile(g), "utf8")).free === true;
+  } catch {
+    return null;
+  }
+};
+const toAsk = graphics.filter((g) => g.still !== true && span(g).a < total && span(g).shown >= LONG_GRAPHIC && remembered(g) === null);
+if (toAsk.length) {
+  await lockOnce();
+  const asked = Date.now();
+  const serveUrl = await cachedBundle(work, props, { video: false });
+  const browser = await openBrowser("chrome");
+  try {
+    for (const g of toAsk) {
+      const { a, length } = span(g);
+      // Frame `at` of the graphic alone, lasting `len` frames, as PNG bytes.
+      const frameAt = async (len, at) => {
+        const inputProps = { ...props, durationSeconds: Math.max(props.durationSeconds, (a + len) / FPS + 1),
+          graphics: [{ ...g, end: g.start + len / FPS }], hook: undefined, title: undefined };
+        const composition = await selectComposition({ serveUrl, id: "GraphicsLayer", inputProps, puppeteerInstance: browser });
+        const dir = join(shapes, `.draw-${process.pid}`);
+        rmSync(dir, { recursive: true, force: true });
+        await renderFrames({
+          serveUrl, composition: { ...composition, props: inputProps }, inputProps, puppeteerInstance: browser, imageFormat: "png",
+          outputDir: dir, frameRange: [a + at, a + at], onStart: () => {}, onFrameUpdate: () => {}, concurrency: 1, logLevel: "error",
+        });
+        const bytes = readFileSync(join(dir, readdirSync(dir).find((f) => f.endsWith(".png"))));
+        rmSync(dir, { recursive: true, force: true });
+        return bytes;
+      };
+      let free = true;
+      try {
+        for (const at of [Math.floor(length / 2), length - TAIL - 1].filter((f) => f >= 0)) {
+          if (!(await frameAt(length, at)).equals(await frameAt(length + 10 * FPS, at))) free = false;
+        }
+      } catch (e) {
+        free = false;
+        console.log(`couldn't check graphic ${g.type} (${e.message}); drawing it whole`);
+      }
+      writeFileSync(shapeFile(g), JSON.stringify({ free }));
+    }
+  } finally {
+    await browser.close({ silent: true });
+  }
+  console.log(`checked ${toAsk.length} long graphic(s) (${Math.round((Date.now() - asked) / 1000)}s)`);
+}
+
 // ---- Graphics: a clip per graphic and one for the hook (see planClips in plan.mjs).
 const hook = props.hook ?? props.title;
-const clips = planClips({ graphics, props, total, dir: join(layers, "graphics") }).map((c) => {
+const clips = planClips({ graphics, props, total, dir: join(layers, "graphics"), lengthFree: (g) => remembered(g) === true }).map((c) => {
   const small = c.file.replace(/\.mov$/, ".webm");
   return { ...c, file: c.still || existsSync(c.file) || !existsSync(small) ? c.file : small };
 });
@@ -154,7 +219,7 @@ const progress = (what, total) => {
   };
 };
 if (capTodo.length || clipTodo.length) {
-  await oneAtATime("compose");
+  await lockOnce();
   const step = (what) => console.log(`${what} (${Math.round((Date.now() - started) / 1000)}s)`);
   const serveUrl = await cachedBundle(work, props, { video: false });
   step("bundle ready");
