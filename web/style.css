@@ -827,9 +827,9 @@ ol.conn-steps li { margin: 2px 0; }
 .chat-row-wrap { position: relative; }
 .row-more { position: absolute; right: 6px; top: 0; bottom: 0; display: flex; align-items: center; opacity: 0; } /* no transform: the menu inside is position: fixed */
 .side-menu { position: fixed; right: auto; top: auto; width: 200px; z-index: 60; }
-.side-menu .pop-row { gap: 10px; }
-.side-menu .pop-row svg { color: var(--muted); }
-.side-menu .pop-row.danger svg { color: var(--danger); }
+.pop-menu .pop-row:has(svg) { gap: 10px; }
+.pop-menu .pop-row svg { flex-shrink: 0; color: var(--muted); }
+.pop-menu .pop-row.danger svg { color: var(--danger); }
 .row-more .proj-more { background: var(--hover); border-radius: var(--r-md); }
 .chat-row-wrap:hover .row-more, .row-more:focus-within { opacity: 1; }
 .chat-row-wrap:has(.pop-menu) { z-index: 5; }

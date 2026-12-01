@@ -477,6 +477,7 @@ const MENU_ICONS = {
   delete: 'M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5',
   chat: 'M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-2 2V11.5a9.5 9.5 0 0 1 19 0Z',
   open: 'M3 7V5h7l2 3h9v12H3V7Z',
+  settings: 'm9 3-1 3-3 1-2 5 2 5 3 1 1 3h6l1-3 3-1 2-5-2-5-3-1-1-3H9ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
 };
 // One row of either menu: an icon and a label; `as` is 'a' for a link (Edit, Chat).
 const MenuRow = ({ icon, label, onClick, danger, href, disabled }) => {
@@ -501,9 +502,9 @@ function RowMenu({ name, onPick, agent }) {
     ${open && at && html`<div class="pop-menu side-menu" role="menu" style=${at}>${item('edit', 'Edit')}${agent && item('rename', 'Rename…')}${item('clear', 'Clear…')}${window.kenDesktop?.openFolder && agent && item('open', 'Open in Finder')}${agent && item('delete', 'Delete…', true)}</div>`}</div>`;
 }
 
-// ⋯ at the top of a chat on a phone: its model, then the same Edit, Rename, Clear and Delete as the sidebar's ⋯
-// (on a wide screen the sidebar has them, and Edit and Clear are on the bar too).
-function ChatMenu({ pid, brain, model, catalog, onRuntime, changingBrain, connected, onClear, clearing, onPick }) {
+// ⋯ at the top of a chat on a phone: everything the wide bar and the sidebar's ⋯ offer, so nothing is hidden on a small
+// screen: its model, Edit, Rename, Clear, Settings and Delete.
+function ChatMenu({ pid, brain, model, catalog, onRuntime, changingBrain, connected, onClear, clearing, onPick, onSettings }) {
   const [open, setOpen, box] = usePopover();
   const pick = (id) => { setOpen(false); onPick(id); };
   return html`<div class="pop narrow-only" ref=${box}><button class="proj-more" aria-label="Chat options" title="Chat options" aria-haspopup="menu" aria-expanded=${open} onClick=${() => setOpen(!open)}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
@@ -513,6 +514,7 @@ function ChatMenu({ pid, brain, model, catalog, onRuntime, changingBrain, connec
       ${onPick && html`<${MenuRow} icon="rename" label="Rename…" onClick=${() => pick('rename')}/>`}
       ${connected && !brain && html`<${MenuRow} icon="clear" label="Clear…" disabled=${clearing} onClick=${() => { setOpen(false); onClear(); }}/>`}
       ${onPick && window.kenDesktop?.openFolder && html`<${MenuRow} icon="open" label="Open in Finder" onClick=${() => pick('open')}/>`}
+      <${MenuRow} icon="settings" label="Settings" onClick=${() => { setOpen(false); onSettings(); }}/>
       ${onPick && html`<${MenuRow} icon="delete" label="Delete…" danger onClick=${() => pick('delete')}/>`}
     </div>`}</div>`;
 }
@@ -1522,7 +1524,7 @@ function ChatHeader({ onClear, clearing, model, catalog, onRuntime, changingBrai
     ${status && html`<span class="ken-status" role="status"><i></i>${status}${onRetry && html` · <button class="text-action" onClick=${onRetry}>Try again</button>`}</span>`}
     <div class="chat-tools">${!brain && !title && phone !== null && phone !== undefined && html`<${PhoneButton} linked=${phone} onOpen=${onPhone}/>`}
       ${!brain && html`<span class="chat-tools wide-only"><a class="clear-button chat-brain" href=${chatHref(pid, true)} title="Its goal, memory and files">Edit</a>${model && html`<${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/>`}${connected && html`<button class="clear-button" disabled=${clearing} title="Start a fresh conversation; keep memory and files" onClick=${onClear}>Clear</button>`}</span>`}
-      <${ChatMenu} pid=${pid} brain=${brain} model=${model} catalog=${catalog} onRuntime=${onRuntime} changingBrain=${changingBrain} connected=${connected} onClear=${onClear} clearing=${clearing} onPick=${title ? onProjectMenu : null}/><button class="clear-button wide-only" onClick=${onSettings}>Settings</button></div>
+      <${ChatMenu} pid=${pid} brain=${brain} model=${model} catalog=${catalog} onRuntime=${onRuntime} changingBrain=${changingBrain} connected=${connected} onClear=${onClear} clearing=${clearing} onSettings=${onSettings} onPick=${title ? onProjectMenu : null}/><button class="clear-button wide-only" onClick=${onSettings}>Settings</button></div>
   </header>`;
 }
 
