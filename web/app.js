@@ -75,9 +75,6 @@ async function api(path, opts = {}) {
   if (!r.ok) throw Object.assign(new Error(said || (r.status >= 500 ? 'Ken is waking up. Try again in a moment.' : r.statusText)), { status: r.status });
   return data;
 }
-// The web app can be newer than the Ken behind it (hosted Ken serves one app to every computer): a feature that Ken
-// doesn't have yet answers 404 or 405, and the app quietly leaves it out.
-const notYet = (e) => e.status === 404 || e.status === 405;
 
 // Files the user attached; they show in their message, not as Ken's file cards.
 const ATTACHED = new Set();
@@ -2812,7 +2809,7 @@ function App() {
     try {
       const result = await api(`/api/chats/${target}/unclear`, { json: {} });
       if (pidRef.current === target) setChat({ pid: target, ...result });
-    } catch (e) { toast(notYet(e) ? 'This Ken can’t undo a Clear yet. It can after its next update.' : e.message); }
+    } catch (e) { toast('Couldn’t undo that.'); }
   };
   const projects = today ? today.agents : [];
   const current = chats.find((c) => c.id === pid);
