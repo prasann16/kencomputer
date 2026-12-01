@@ -643,7 +643,7 @@ ol.conn-steps li { margin: 2px 0; }
 .off-btn { border-color: var(--danger); color: var(--danger); }
 .off-ask { margin: var(--s3) 0 0 50px; }
 .off-ask p { margin: 0 0 var(--s2); color: var(--ink-2); font-size: var(--text-ui); }
-.off-ask .btn.danger { background: var(--danger); color: var(--bg); box-shadow: none; }
+.off-ask .btn.danger, .np-actions .btn.danger { background: var(--danger); color: var(--bg); box-shadow: none; }
 @media (max-width: 560px) { .conn-row:has(.segmented) { flex-wrap: wrap; } .conn-row:has(.segmented) .conn-right { flex-basis: 100%; padding-left: 50px; } }
 
 /* Report a problem: the flag in the header, the dialog's attachments, and the Stop pill while recording. */
@@ -825,12 +825,21 @@ ol.conn-steps li { margin: 2px 0; }
 
 /* An agent's ⋯ in the sidebar: shows on hover (or while its menu is open), over the row's right end */
 .chat-row-wrap { position: relative; }
-.row-more { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); opacity: 0; }
+.row-more { position: absolute; right: 6px; top: 0; bottom: 0; display: flex; align-items: center; opacity: 0; } /* no transform: the menu inside is position: fixed */
+.side-menu { position: fixed; right: auto; top: auto; width: 200px; z-index: 60; }
+.pop-menu .pop-row:has(svg) { gap: 10px; }
+.pop-menu .pop-row svg { flex-shrink: 0; color: var(--muted); }
+.pop-menu .pop-row.danger svg { color: var(--danger); }
 .row-more .proj-more { background: var(--hover); border-radius: var(--r-md); }
 .chat-row-wrap:hover .row-more, .row-more:focus-within { opacity: 1; }
 .chat-row-wrap:has(.pop-menu) { z-index: 5; }
 .chat-row-wrap:has(.pop-menu) .row-more { opacity: 1; }
 .chat-row-wrap:has(.row-more):hover .chat-row-top small, .chat-row-wrap:has(.row-more:focus-within) .chat-row-top small { visibility: hidden; }
+/* Always there, never hover-only, where there is no hover (touch) or the list is the whole screen (phone): room for it at the row's end */
+@media (hover: none), (max-width: 760px) {
+  .row-more { opacity: 1; }
+  .chat-list .chat-row-wrap:has(.row-more) .chat-row-text { margin-right: 24px; }
+}
 
 /* On a phone the chat list reads like a messaging app: a round picture per chat, taller rows, a line between them */
 @media (max-width: 760px) {

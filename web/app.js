@@ -198,7 +198,7 @@ function ChatList({ chats, pid, open, seenAt, onNew, onSettings, onReport, libra
       <span class="chat-row-text"><span class="chat-row-top"><b>${c.name}</b><small>${c.busy ? 'working…' : c.last_ts ? ago(c.last_ts) : ''}</small></span>
       <span class="chat-row-last">${c.last ? firstLine(c.last) : ' '}</span></span>
       ${!(open && c.id === pid) && c.last_ts > (seenAt[c.id] || 0) && html`<i class="chat-unread" aria-label="Unread"></i>`}</a>
-      ${c.id !== 'home' && onAgentMenu && html`<${RowMenu} name=${c.name} onPick=${(picked) => onAgentMenu(picked, c.id)}/>`}</div>`)}</nav>`}
+      ${onAgentMenu && html`<${RowMenu} name=${c.name} agent=${c.id !== 'home'} onPick=${(picked) => onAgentMenu(picked, c.id)}/>`}</div>`)}</nav>`}
     <div class="chat-list-foot"><button class="settings-link side-settings" onClick=${onSettings}>${Glyph('settings')}Settings</button>${onReport && html`<button class="report-link" aria-label="Report a problem" title="Report a problem" onClick=${onReport}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg></button>`}</div>
   </aside>`;
 }
@@ -467,29 +467,55 @@ function LibraryViewer({ items, at, onAt, onClose, onDownload, onRemove }) {
   </div>`;
 }
 
-// ⋯ on an agent in the sidebar (on hover, wide screens): Rename and Remove, where the agent is.
-function RowMenu({ name, onPick }) {
+// ⋯ on a chat in the sidebar (on hover, wide screens): Edit (its Brain), Rename, Clear, Delete. It opens to the right of
+// the sidebar, like a messaging app's: fixed to the window, because the list scrolls and would clip it. Ken itself
+// can't be renamed or deleted, so it only has Edit and Clear.
+const MENU_ICONS = {
+  edit: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M8 15v4',
+  rename: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z',
+  clear: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5',
+  delete: 'M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5',
+  chat: 'M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-2 2V11.5a9.5 9.5 0 0 1 19 0Z',
+  open: 'M3 7V5h7l2 3h9v12H3V7Z',
+  settings: 'm9 3-1 3-3 1-2 5 2 5 3 1 1 3h6l1-3 3-1 2-5-2-5-3-1-1-3H9ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+};
+// One row of either menu: an icon and a label; `as` is 'a' for a link (Edit, Chat).
+const MenuRow = ({ icon, label, onClick, danger, href, disabled }) => {
+  const svg = html`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${MENU_ICONS[icon]}/></svg>${label}`;
+  const cls = 'pop-row' + (danger ? ' danger' : '');
+  return href ? html`<a role="menuitem" class=${cls} href=${href} onClick=${onClick}>${svg}</a>` : html`<button role="menuitem" class=${cls} disabled=${disabled} onClick=${onClick}>${svg}</button>`;
+};
+function RowMenu({ name, onPick, agent }) {
   const [open, setOpen, box] = usePopover();
+  const [at, setAt] = useState(null);
   const pick = (id) => { setOpen(false); onPick(id); };
-  return html`<div class="pop row-more wide-only" ref=${box}><button class="proj-more" aria-label=${`${name} options`} title="Options" aria-haspopup="menu" aria-expanded=${open} onClick=${() => setOpen(!open)}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
-    ${open && html`<div class="pop-menu" role="menu">${window.kenDesktop?.openFolder && html`<button role="menuitem" class="pop-row" onClick=${() => pick('open')}>Open in Finder</button>`}
-      <button role="menuitem" class="pop-row" onClick=${() => pick('rename')}>Rename…</button>
-      <button role="menuitem" class="pop-row danger" onClick=${() => pick('remove')}>Remove…</button></div>`}</div>`;
+  const toggle = (e) => {
+    if (!open) {
+      const b = e.currentTarget.getBoundingClientRect(), side = e.currentTarget.closest('.chat-list')?.getBoundingClientRect();
+      setAt({ left: Math.max(8, Math.min((side ? side.right : b.right) + 6, innerWidth - 208)), top: Math.max(8, Math.min(b.top - 4, innerHeight - 230)) }); // beside the sidebar; on a phone (list full width) at the right edge
+    }
+    setOpen(!open);
+  };
+  useEffect(() => { if (!open) return; const close = () => setOpen(false); addEventListener('scroll', close, true); addEventListener('resize', close); return () => { removeEventListener('scroll', close, true); removeEventListener('resize', close); }; }, [open]);
+  const item = (id, label, danger) => html`<${MenuRow} icon=${id} label=${label} danger=${danger} onClick=${() => pick(id)}/>`;
+  return html`<div class="pop row-more" ref=${box}><button class="proj-more" aria-label=${`${name} options`} title="Options" aria-haspopup="menu" aria-expanded=${open} onClick=${toggle}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
+    ${open && at && html`<div class="pop-menu side-menu" role="menu" style=${at}>${item('edit', 'Edit')}${agent && item('rename', 'Rename…')}${item('clear', 'Clear…')}${window.kenDesktop?.openFolder && agent && item('open', 'Open in Finder')}${agent && item('delete', 'Delete…', true)}</div>`}</div>`;
 }
 
-// ⋯ at the top of a chat on a phone: its model, Brain, Clear, and for an agent Rename and Remove (on a wide screen
-// those are on the bar itself, and Rename and Remove on the agent in the sidebar).
-function ChatMenu({ pid, brain, model, catalog, onRuntime, changingBrain, connected, onClear, clearing, onPick }) {
+// ⋯ at the top of a chat on a phone: everything the wide bar and the sidebar's ⋯ offer, so nothing is hidden on a small
+// screen: its model, Edit, Rename, Clear, Settings and Delete.
+function ChatMenu({ pid, brain, model, catalog, onRuntime, changingBrain, connected, onClear, clearing, onPick, onSettings }) {
   const [open, setOpen, box] = usePopover();
   const pick = (id) => { setOpen(false); onPick(id); };
   return html`<div class="pop narrow-only" ref=${box}><button class="proj-more" aria-label="Chat options" title="Chat options" aria-haspopup="menu" aria-expanded=${open} onClick=${() => setOpen(!open)}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
     ${open && html`<div class="pop-menu" role="menu">
       ${model && !model.credits && html`<div class="pop-model narrow-only"><${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/></div>`}
-      <a role="menuitem" class="pop-row narrow-only" href=${chatHref(pid, !brain)} onClick=${() => setOpen(false)}>${brain ? 'Chat' : 'Brain'}</a>
-      ${connected && !brain && html`<button role="menuitem" class="pop-row narrow-only" disabled=${clearing} onClick=${() => { setOpen(false); onClear(); }}>Clear chat</button>`}
-      ${onPick && html`${window.kenDesktop?.openFolder && html`<button role="menuitem" class="pop-row" onClick=${() => pick('open')}>Open in Finder</button>`}
-        <button role="menuitem" class="pop-row" onClick=${() => pick('rename')}>Rename…</button>
-        <button role="menuitem" class="pop-row danger" onClick=${() => pick('remove')}>Remove…</button>`}
+      <${MenuRow} icon=${brain ? 'chat' : 'edit'} label=${brain ? 'Chat' : 'Edit'} href=${chatHref(pid, !brain)} onClick=${() => setOpen(false)}/>
+      ${onPick && html`<${MenuRow} icon="rename" label="Rename…" onClick=${() => pick('rename')}/>`}
+      ${connected && !brain && html`<${MenuRow} icon="clear" label="Clear…" disabled=${clearing} onClick=${() => { setOpen(false); onClear(); }}/>`}
+      ${onPick && window.kenDesktop?.openFolder && html`<${MenuRow} icon="open" label="Open in Finder" onClick=${() => pick('open')}/>`}
+      <${MenuRow} icon="settings" label="Settings" onClick=${() => { setOpen(false); onSettings(); }}/>
+      ${onPick && html`<${MenuRow} icon="delete" label="Delete…" danger onClick=${() => pick('delete')}/>`}
     </div>`}</div>`;
 }
 
@@ -1497,8 +1523,8 @@ function ChatHeader({ onClear, clearing, model, catalog, onRuntime, changingBrai
     ${brain && html`<a class="clear-button wide-only" href=${chatHref(pid)}>‹ Back to chat</a>`}
     ${status && html`<span class="ken-status" role="status"><i></i>${status}${onRetry && html` · <button class="text-action" onClick=${onRetry}>Try again</button>`}</span>`}
     <div class="chat-tools">${!brain && !title && phone !== null && phone !== undefined && html`<${PhoneButton} linked=${phone} onOpen=${onPhone}/>`}
-      ${!brain && html`<span class="chat-tools wide-only"><a class="clear-button chat-brain" href=${chatHref(pid, true)} title="Its goal, memory and files">Brain</a>${model && html`<${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/>`}${connected && html`<button class="clear-button" disabled=${clearing} title="Start a fresh conversation; keep memory and files" onClick=${onClear}>Clear</button>`}</span>`}
-      <${ChatMenu} pid=${pid} brain=${brain} model=${model} catalog=${catalog} onRuntime=${onRuntime} changingBrain=${changingBrain} connected=${connected} onClear=${onClear} clearing=${clearing} onPick=${title ? onProjectMenu : null}/><button class="clear-button wide-only" onClick=${onSettings}>Settings</button></div>
+      ${!brain && html`<span class="chat-tools wide-only"><a class="clear-button chat-brain" href=${chatHref(pid, true)} title="Its goal, memory and files">Edit</a>${model && html`<${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/>`}${connected && html`<button class="clear-button" disabled=${clearing} title="Start a fresh conversation; keep memory and files" onClick=${onClear}>Clear</button>`}</span>`}
+      <${ChatMenu} pid=${pid} brain=${brain} model=${model} catalog=${catalog} onRuntime=${onRuntime} changingBrain=${changingBrain} connected=${connected} onClear=${onClear} clearing=${clearing} onSettings=${onSettings} onPick=${title ? onProjectMenu : null}/><button class="clear-button wide-only" onClick=${onSettings}>Settings</button></div>
   </header>`;
 }
 
@@ -2363,17 +2389,26 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
 
 // Removing an agent deletes its chat. The files it made are kept (their Library, or Removed chats in Ken's Files)
 // unless they tick the box; engine.remove_agent.
+// Are you sure: Clear starts the conversation over; memory and files stay (and the toast after it can undo).
+function ClearChat({ project, clearing, onClose, onClear }) {
+  return html`<${Modal} title=${`Clear ${project.name}?`} onClose=${onClose}>
+    <p class="np-help">This starts the conversation over. The messages leave the screen, but ${project.name} keeps its memory and files, and you can undo it right after.</p>
+    <div class="row np-actions"><button class="btn ghost" onClick=${onClose}>Cancel</button><button class="btn primary" disabled=${clearing} onClick=${onClear}>Clear</button></div>
+  <//>`;
+}
+
 function RemoveProject({ project, onClose, onDone }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [files, setFiles] = useState(null), [deleteFiles, setDeleteFiles] = useState(false);
   useEffect(() => { api(`/api/agents/${project.id}/files-size`).then(setFiles).catch(() => setFiles({ count: 0 })); }, [project.id]);
   const remove = async () => { setBusy(true); try { await api(`/api/agents/${project.id}${deleteFiles ? '?files=delete' : ''}`, { method: 'DELETE' }); onDone(); } catch (e) { setError(e.message); setBusy(false); } };
   const some = files?.count > 0;
-  return html`<${Modal} title=${`Remove “${project.name}”?`} onClose=${onClose}>
-    <p class="np-help">Its chat is deleted.${some ? (files.library ? ' Files it made move to your Library.' : ' Files it made move to Removed chats in Ken’s Files.') : ''}</p>
+  return html`<${Modal} title=${`Delete ${project.name}?`} onClose=${onClose}>
+    <p class="np-help">This permanently deletes ${project.name}, with its chat, memory, keys and jobs. You can’t undo it.</p>
+    ${some && !deleteFiles && html`<p class="np-help">The files it made are kept: they move to ${files.library ? 'your Library' : 'Removed chats in Ken’s Files'}.</p>`}
     ${some && html`<label class="np-check"><input type="checkbox" checked=${deleteFiles} onChange=${(e) => setDeleteFiles(e.target.checked)}/>Also delete its files (${bytes(files.bytes)})</label>`}
     ${error && html`<p class="connect-error" role="alert">${error}</p>`}
-    <div class="row np-actions"><button class="btn ghost" onClick=${onClose}>Cancel</button><button class="btn primary" disabled=${busy || !files} onClick=${remove}>Remove</button></div>
+    <div class="row np-actions"><button class="btn ghost" onClick=${onClose}>Cancel</button><button class="btn danger" disabled=${busy || !files} onClick=${remove}>Delete</button></div>
   <//>`;
 }
 
@@ -2505,12 +2540,14 @@ function App() {
   // ⋯ and right-click on a project: a native menu in the Mac app.
   const projectMenu=async(picked,id)=>{
     const native=window.kenDesktop;
-    const project=chats.find((c)=>c.id===id); if(!project)return;
+    const project=chats.find((c)=>c.id===id) || (id==='home' ? {id,name:'Ken'} : null); if(!project)return;
     const choice=typeof picked==='string' ? picked : await native.popupMenu([...[{id:'open',label:'Open in Finder'}],{id:'keys',label:'About, keys and tools…'},{id:'rename',label:'Rename…'},...[{id:'folder',label:'Code or info folder…'}],{separator:true},{id:'remove',label:'Remove from Ken…'}]);
     if(choice==='open'){ const v=await api(`/api/agents/${id}`); native.openFolder(v.agent.workdir); }
     if(choice==='keys')setProjectDialog({kind:'keys',project});
     if(choice==='rename')setProjectDialog({kind:'rename',project});
-    if(choice==='remove')setProjectDialog({kind:'remove',project});
+    if(choice==='remove'||choice==='delete')setProjectDialog({kind:'remove',project});
+    if(choice==='edit')location.hash=chatHref(id,true);
+    if(choice==='clear')askClear(id);
     if(choice==='folder'){ const path=await native.pickFolder(); if(!path)return;
       try{ await api(`/api/agents/${id}`,{method:'PATCH',json:{path}}); toast(`${project.name} now knows its job is in ${path.replace(/^\/Users\/[^/]+/,'~')}.`); if(id===pid)loadProjectMeta(id); }catch(err){toast(err.message);} }
   };
@@ -2787,22 +2824,26 @@ function App() {
     }
     return false;
   };
-  const clearThread = async () => {
+  // Clears one chat: the open one by default, or another from its ⋯ in the sidebar.
+  const clearThread = async (target = pid) => {
     if (clearing) return;
-    if ((chat && chat.busy) || outbox.some((m) => m.project === pid && !['failed','voice-failed'].includes(m.delivery))) { toast('Stop or finish the reply before clearing this thread.'); return; }
+    const busy = target === pid ? chat?.busy : chats.find((c) => c.id === target)?.busy;
+    if (busy || outbox.some((m) => m.project === target && !['failed','voice-failed'].includes(m.delivery))) { toast('Stop or finish the reply before clearing this thread.'); return; }
     setClearing(true); generation.current++;
     try {
-      const result = await api(`/api/chats/${pid}/reset`, { json: {} , timeout: 60000 });
-      sessionStorage.removeItem('ken-draft:' + pid); setDraft(null); setChoices(null);
-      for(const note of Object.values(voiceDrafts()))if(note.project===pid)saveVoiceDraft(note.id,null);
-      setOutbox((all) => all.filter((m) => m.project !== pid));
-      if (pidRef.current === pid) setChat({ pid, ...result });
-      setStream((s) => ({ ...s, [pid]: '' })); setActivity((a) => ({ ...a, [pid]: '' }));
-      toast('Thread cleared', { label: 'Undo', run: () => unclearThread(pid) });
-      warm(pid);
+      const result = await api(`/api/chats/${target}/reset`, { json: {} , timeout: 60000 });
+      sessionStorage.removeItem('ken-draft:' + target); if (target === pid) { setDraft(null); setChoices(null); }
+      for(const note of Object.values(voiceDrafts()))if(note.project===target)saveVoiceDraft(note.id,null);
+      setOutbox((all) => all.filter((m) => m.project !== target));
+      if (pidRef.current === target) setChat({ pid: target, ...result });
+      setStream((s) => ({ ...s, [target]: '' })); setActivity((a) => ({ ...a, [target]: '' }));
+      toast('Thread cleared', { label: 'Undo', run: () => unclearThread(target) });
+      refreshChats(); warm(target);
     } catch (e) { toast(e.message); }
     finally { setClearing(false); }
   };
+  // Clear asks first (from the sidebar, the bar and the phone menu); typing /new is already a decision.
+  const askClear = (id = pid) => setProjectDialog({ kind: 'clear', project: chats.find((c) => c.id === id) || { id, name: 'Ken' } });
   // Undo the latest Clear: the old messages come back on screen (nothing was deleted).
   const unclearThread = async (target) => {
     generation.current++;
@@ -2827,7 +2868,7 @@ function App() {
   const waiting = Object.values(setup?.runtimes || {}).some((x) => x.progress !== undefined) || visibleChat?.busy;
   useEffect(() => { if (!waiting) return; const t = setInterval(loadSetup, 1500); return () => clearInterval(t); }, [waiting]);
   const accountConnected = (r) => {setSetup(r);loadModel();loadModelCatalog();warm(pid);};
-  return html`<div class=${'shell with-chats' + (route.list ? ' on-list' : '')}>${html`<${Safe} where="chats"><${ChatList} chats=${chats} pid=${pid} open=${!route.list} library=${route.library} libraryOn=${libraryOn} libData=${libData} libShow=${route.libShow} onAgentMenu=${(picked, id) => projectMenu(picked, id)} seenAt=${seenAt} onNew=${()=>setNewProject(true)} onSettings=${()=>openSettings()} onReport=${()=>setReporting(true)}/><//>`}<main class="main">${route.library ? html`<${Safe} where="library"><${LibraryPage} toast=${toast} show=${route.libShow} onChanged=${setLibData}/><//>` : html`${updateFailed && html`<div class="update-failed" role="alert">Ken couldn’t update itself to ${updateFailed.version}. <a href=${updateFailed.url} target="_blank" rel="noopener">Download the new version</a> and drag it into Applications over this one. Your chats and memory stay.</div>`}${updateReady && !updateFailed && html`<div class="update-ready" role="status">${restarting ? `Restarting into Ken ${updateReady}…` : html`Ken ${updateReady} is ready.<button class="btn primary" onClick=${()=>window.kenDesktop.installUpdate()}>Restart now</button>`}</div>`}<${Safe} where="header"><${ChatHeader} homeName=${chats.find((c) => c.id === 'home')?.name} phone=${phoneLinked} onPhone=${() => openSettings('phone')} jobs=${pid === 'home' && today ? today.running.filter((r) => r.project === 'home') : []} onJobs=${() => { const r = today.running.find((x) => x.project === 'home'); if (r) setRunId(r.id); }} title=${pid !== 'home' && current ? current : null} homeName=${chats.find((c) => c.id === 'home')?.name} brain=${route.brain} onSettings=${()=>openSettings()} onReport=${()=>setReporting(true)} onProjectMenu=${pid !== 'home' ? (picked)=>projectMenu(typeof picked === 'string' ? picked : null,pid) : null} pid=${pid} connected=${brainConnected} awake=${awake} onAwake=${()=>api('/api/command',{json:{text:awake?'/decaf':'/coffee'}}).then((r)=>{setAwake(r.awake);toast(r.awake?'☕ Coffee’s on — lock your screen anytime; Ken keeps working.':'Decaf — this computer can sleep as usual.');}).catch((e)=>toast(e.message))} status=${restarting ? '' : loadError || lost ? 'Can’t reach Ken' : offline || reconnecting ? (everOnline.current ? 'Reconnecting…' : 'Waking Ken up…') : getting ? (getting.error ? `Couldn’t download ${brainLabel}` : `Getting ${brainLabel} ready${getting.progress ? ` · ${Math.round(getting.progress * 100)}%` : '…'}`) : ''} onRetry=${restarting ? null : loadError ? load : lost ? () => location.reload() : getting?.error ? () => api('/api/setup', { json: { action: 'get-ready', backend: model.backend } }).then(setSetup).catch(() => {}) : null} onClear=${clearThread} clearing=${clearing} model=${model?.pid === pid ? model : null} changingBrain=${changingBrain || visibleChat?.busy} catalog=${modelCatalog} onRuntime=${changeRuntime}/><//>
+  return html`<div class=${'shell with-chats' + (route.list ? ' on-list' : '')}>${html`<${Safe} where="chats"><${ChatList} chats=${chats} pid=${pid} open=${!route.list} library=${route.library} libraryOn=${libraryOn} libData=${libData} libShow=${route.libShow} onAgentMenu=${(picked, id) => projectMenu(picked, id)} seenAt=${seenAt} onNew=${()=>setNewProject(true)} onSettings=${()=>openSettings()} onReport=${()=>setReporting(true)}/><//>`}<main class="main">${route.library ? html`<${Safe} where="library"><${LibraryPage} toast=${toast} show=${route.libShow} onChanged=${setLibData}/><//>` : html`${updateFailed && html`<div class="update-failed" role="alert">Ken couldn’t update itself to ${updateFailed.version}. <a href=${updateFailed.url} target="_blank" rel="noopener">Download the new version</a> and drag it into Applications over this one. Your chats and memory stay.</div>`}${updateReady && !updateFailed && html`<div class="update-ready" role="status">${restarting ? `Restarting into Ken ${updateReady}…` : html`Ken ${updateReady} is ready.<button class="btn primary" onClick=${()=>window.kenDesktop.installUpdate()}>Restart now</button>`}</div>`}<${Safe} where="header"><${ChatHeader} homeName=${chats.find((c) => c.id === 'home')?.name} phone=${phoneLinked} onPhone=${() => openSettings('phone')} jobs=${pid === 'home' && today ? today.running.filter((r) => r.project === 'home') : []} onJobs=${() => { const r = today.running.find((x) => x.project === 'home'); if (r) setRunId(r.id); }} title=${pid !== 'home' && current ? current : null} homeName=${chats.find((c) => c.id === 'home')?.name} brain=${route.brain} onSettings=${()=>openSettings()} onReport=${()=>setReporting(true)} onProjectMenu=${pid !== 'home' ? (picked)=>projectMenu(typeof picked === 'string' ? picked : null,pid) : null} pid=${pid} connected=${brainConnected} awake=${awake} onAwake=${()=>api('/api/command',{json:{text:awake?'/decaf':'/coffee'}}).then((r)=>{setAwake(r.awake);toast(r.awake?'☕ Coffee’s on — lock your screen anytime; Ken keeps working.':'Decaf — this computer can sleep as usual.');}).catch((e)=>toast(e.message))} status=${restarting ? '' : loadError || lost ? 'Can’t reach Ken' : offline || reconnecting ? (everOnline.current ? 'Reconnecting…' : 'Waking Ken up…') : getting ? (getting.error ? `Couldn’t download ${brainLabel}` : `Getting ${brainLabel} ready${getting.progress ? ` · ${Math.round(getting.progress * 100)}%` : '…'}`) : ''} onRetry=${restarting ? null : loadError ? load : lost ? () => location.reload() : getting?.error ? () => api('/api/setup', { json: { action: 'get-ready', backend: model.backend } }).then(setSetup).catch(() => {}) : null} onClear=${() => askClear()} clearing=${clearing} model=${model?.pid === pid ? model : null} changingBrain=${changingBrain || visibleChat?.busy} catalog=${modelCatalog} onRuntime=${changeRuntime}/><//>
     ${(() => { const low = (meta.usage?.lines || []).filter((l) => l.low && !(ownAI && /credit/i.test(l.label))); if (!low.length) return '';
       const more = addMoreUrl(meta.usage, low[0].label), plans = HOSTED ? '/account/plans' : meta.usage.manage_url || meta.account_url;
       return html`<div class="update-ready plan-low" role="status"><span>${meta.usage.note || `Running low: ${low.map((l) => `${l.label.startsWith('Ken ') ? l.label : l.label.toLowerCase()}, ${l.left} left`).join('; ')}.`}</span>
@@ -2842,6 +2883,7 @@ function App() {
     ${connections && html`<${Safe} where="Settings"><${Settings} brain=${model?.backend} tab=${connections} onTab=${(t) => history.replaceState(null, '', '#/settings/' + t) || setConnections(t)} meta=${meta} setup=${setup} onConnected=${accountConnected} toast=${toast} onClose=${closeSettings} onAddTool=${(name)=>{location.hash='#/';send(`Add ${name} as a tool for you. Set it up whichever way works best (an MCP server, a command-line tool or its API), and ask me for anything you need, one thing at a time. Keys go in Keys, not in this chat.`,[],undefined,'home').catch((e)=>toast(e.message));}}/><//>`}
     ${projectDialog?.kind==='keys' && html`<${Safe} where="About"><${About} pid=${projectDialog.project.id} onPreview=${setPreview} onClose=${()=>setProjectDialog(null)}/><//>`}
     ${projectDialog?.kind==='rename' && html`<${Safe} where="RenameProject"><${RenameProject} project=${projectDialog.project} onClose=${()=>setProjectDialog(null)} onDone=${()=>{setProjectDialog(null);refreshChats();}}/><//>`}
+    ${projectDialog?.kind==='clear' && html`<${Safe} where="ClearChat"><${ClearChat} project=${projectDialog.project} clearing=${clearing} onClose=${()=>setProjectDialog(null)} onClear=${async()=>{const id=projectDialog.project.id;setProjectDialog(null);await clearThread(id);}}/><//>`}
     ${projectDialog?.kind==='remove' && html`<${Safe} where="RemoveProject"><${RemoveProject} project=${projectDialog.project} onClose=${()=>setProjectDialog(null)} onDone=${()=>{const gone=projectDialog.project.id;setProjectDialog(null);refreshChats();if(gone===pid)location.hash='#/';}}/><//>`}
     ${newProject && html`<${Safe} where="NewAgent"><${NewAgent} setup=${setup} onClose=${()=>setNewProject(false)} onCreated=${(p)=>{setNewProject(false);api('/api/chats').then(setChats).catch(()=>{});location.hash='#/p/'+p.id;}}/><//>`}
     ${reporting && html`<${Safe} where="ReportProblem"><${ReportProblem} onClose=${() => setReporting(false)}/><//>`}
