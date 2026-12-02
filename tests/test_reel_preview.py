@@ -119,7 +119,8 @@ async def test_an_agents_reel_has_a_preview_too(engine, aiohttp_client, monkeypa
         assert video_kit.reel_folder(engine.home, engine.home_cwd, name) is None
 
 
-def test_the_render_gives_the_preview_first_and_draws_only_when_final(tmp_path, monkeypatch):
+def test_every_render_makes_the_file_and_final_changes_nothing(tmp_path, monkeypatch):
+    # The browser preview went black for the owner (2026-12-02): every version is the real MP4 again.
     folder = tmp_path / "work" / "videos" / "day1"
     folder.mkdir(parents=True)
     (folder / "props.json").write_text(json.dumps({"durationSeconds": 5}))
@@ -129,7 +130,7 @@ def test_the_render_gives_the_preview_first_and_draws_only_when_final(tmp_path, 
     monkeypatch.setattr(video_kit, "_node", lambda home, folder, args: calls.append(args[0]) or 0)
     monkeypatch.delenv("KEN_KEEPALIVE_URL", raising=False)
     video_kit.render(tmp_path, folder, say=said.append)
-    assert calls == ["preview.mjs"] and "Not rendered yet" in said[-1] and "/reel/day1/" in said[-1]
+    assert calls == ["compose.mjs"]
     calls.clear()
     video_kit.render(tmp_path, folder, say=said.append, final=True)
     assert calls == ["compose.mjs"]

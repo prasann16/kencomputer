@@ -19,8 +19,7 @@ and never change their original file. `<ken>` below is the exact command in your
 | Cutting a talking video at the voice's real edges | `<ken> --video-cut <folder>` (`talking.md`) |
 | Anything drawn on screen: captions, the hook, titles, text, graphics, explainers | Remotion, through the kit: `props.json`, the toolbox, your own components (`graphics.md`) |
 | Looking at frames | `<ken> --video-stills <folder> <seconds...>` |
-| A link that plays the edit, nothing rendered | `<ken> --video-preview <folder>` |
-| The finished video, once they've watched the preview | `<ken> --video-render <folder> --final` |
+| The video file, the first version and every change | `<ken> --video-render <folder>` |
 | Voice, dubbing, music, sound effects, cleaning audio | `<ken> --eleven <command>` (ElevenLabs, see Voice and sound below) |
 
 ## How to edit a video
@@ -65,18 +64,15 @@ What kind of video it is decides the cut:
 - **Stills before rendering**: all the times in one command (`<ken> --video-stills <folder> 1.5 10.5 24`), then look at
   `checks/sheet.jpg` (safe zones tinted red). Look for cut-off text, text in a red zone, a graphic over a face,
   captions colliding with a graphic. Would a good editor be proud of this frame?
-- **Preview first**: `<ken> --video-render <folder>` gives the live preview link and draws nothing. Send that link
-  (one line on what you did) and end there; that's the first version and every change after it.
-- **Render** with `--final` once they've watched it and say it's right, or straight away if they asked for the video
-  file itself; `--plan` first says how much it would draw, and a fix later redraws only the seconds it changes. Then
+- **Render**: `<ken> --video-render <folder>` makes reel.mp4, the first version and every change after it. It keeps
+  every piece it drew, so a change redraws only what it changed; `--plan` first says how much it would draw. Then
   one look at the result: its length with ffprobe and a strip of frames
   (`ffmpeg -v error -y -i reel.mp4 -vf "fps=1/6,scale=216:-1,tile=8x1" -frames:v 1 checks/reel.jpg`).
   Don't send something you wouldn't post.
 - **Send** the finished video with one confident line on what you did and one question, never a file path or how you
   checked. Videos stay 7 days: say so.
 - **Changes later** ("bigger captions", "drop that bit"): change only that in `props.json` (or cut again with new
-  ranges), check stills of what changed, then send the preview link again (it reads `props.json` when opened, so
-  the same link shows each change: "same link, reload it") and render with `--final` once they say it's right. Note
+  ranges), check stills of what changed, render again and send the new file. Note
   every correction in their style note.
 
 ## Voice and sound (ElevenLabs)

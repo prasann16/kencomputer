@@ -10,7 +10,7 @@ its own Node, the kit's packages and the Chrome it draws with, all in <home>/too
     ken --video-colors <folder>                  the colours in the footage (most present first) and a light and a dark from the room
     ken --video-stills <folder> 1.5 9 24         a few frames of the reel, side by side in checks/sheet.jpg
     ken --video-preview <folder>                 a link that plays the reel live, nothing rendered (for edits)
-    ken --video-render <folder> [--final|--plan] the live preview link; --final: reel.mp4 (--plan: how much it would draw)
+    ken --video-render <folder> [--plan]      reel.mp4; a change redraws only what it changed (--plan: how much it would draw)
     ken --video-setup                            set up Remotion now (safe to repeat)
 """
 from __future__ import annotations
@@ -616,17 +616,9 @@ def render(home: Path, folder: Path, say=print, plan: bool = False, final: bool 
     """reel.mp4, ready to post. The fast way checks its own result; if that fails, or the reel has whip pans
     (chapters), which only the slow way does, or the disk has no room for what the fast way keeps, Chrome draws
     the whole reel instead: slower, always right, and it keeps nothing.
-    Without `final` it doesn't render: it gives the live preview link, so they watch the edit before minutes go into
-    drawing it (a reel that can't be previewed renders as before)."""
-    if not plan and not final:
-        try:
-            link = preview(home, folder, say)
-        except SystemExit as e:
-            say(f"No live preview for this one ({e}); rendering it.")
-        else:
-            say(f"Not rendered yet: send them {link} to watch it now. Render with --final once they've watched it and say "
-                "it's right, or if they asked for the video file itself. After a change, the same link shows it: reload.")
-            return folder / "reel.mp4"
+    Every version is the real file: the browser preview went black for the owner and couldn't be made to always play
+    (2026-12-02), and an MP4 plays everywhere. Speed comes from redrawing only what an edit changed. `final` is kept so
+    older instructions that pass --final still work; it changes nothing."""
     props = _props(folder)
     if not plan:
         _sdr_clips(folder, props, say)
