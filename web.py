@@ -16,6 +16,7 @@ import logging
 import os
 import secrets
 import re
+import tempfile
 import time
 import urllib.parse
 from pathlib import Path
@@ -1400,14 +1401,11 @@ class WebApp:
         data = await request.read()
         if not data:
             return _json({"error": "no audio"}, 400)
-        # The recording is kept in Home's files (a voice note is often the voiceover itself), not only its words.
-        folder = self.engine.files_dir(HOME)
-        folder.mkdir(parents=True, exist_ok=True)
+        # Only the words: the apps save the recording itself in the chat it's sent to. A copy kept here landed in Ken's
+        # own chat (with the transcript files next to it) whichever chat it was for.
         suffix = ".m4a" if "mp4" in (request.content_type or "") or "m4a" in (request.content_type or "") else ".webm"
-        kept, n = folder / f"voice-{time.strftime('%Y%m%d-%H%M%S')}{suffix}", 1
-        while kept.exists():
-            n += 1
-            kept = folder / f"voice-{time.strftime('%Y%m%d-%H%M%S')}-{n}{suffix}"
+        scratch = Path(tempfile.mkdtemp(prefix="voice-", dir=self.engine.home))
+        kept = scratch / f"voice{suffix}"
         kept.write_bytes(data)
         try:
             text = await asyncio.to_thread(self.transcribe, str(kept))
@@ -1417,9 +1415,11 @@ class WebApp:
         except Exception:
             log.exception("Voice transcription failed")
             return _json({"error": "Could not transcribe this recording. Try again."}, 500)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
         if not text or not text.strip():
             return _json({"error": "Couldn’t make out the words. Your recording is saved; try again."}, 422)
-        return _json({"text": text.strip(), "audio": kept.name})
+        return _json({"text": text.strip()})
 
     async def events(self, request):
         ws = web.WebSocketResponse(heartbeat=25)
