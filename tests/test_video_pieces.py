@@ -224,3 +224,20 @@ console.log(JSON.stringify({
     clips, kept = out["tied"]["clips"]
     assert kept == 1  # frames that depend on its length: the whole chip is drawn again (only the card stays)
     assert out["sameShort"]  # a short graphic is named as before: reels being edited now aren't redrawn by this change
+
+
+@needs_node
+def test_a_steady_chip_is_its_way_in_one_still_and_its_way_out(tmp_path):
+    # A chip that looks the same once it's in: its first piece, one image for the middle, its last 2 s. A clip removed
+    # or a longer ending keeps the same image, so only the chunks where it comes in or goes out are drawn again.
+    write(tmp_path, SRC)
+    out = node(tmp_path, """
+const chip = (end) => ({ type: "design", start: 0.1, end, props: { label: "DAY 2 / 24" } });
+const run = (end) => P.planClips({ graphics: [chip(end)], props: {}, total: Math.round(end * 30), dir: "g", lengthFree: () => true, steady: () => true });
+const a = run(60), b = run(72);
+console.log(JSON.stringify({ kinds: a.map((c) => c.still), same: a.filter((c) => b.some((d) => d.key === c.key)).map((c) => c.still),
+  covers: a.reduce((n, c) => n + c.b - c.a, 0), total: 1800 - 3 }));
+""")
+    assert out["kinds"][0] is False and out["kinds"][1] is True and not any(out["kinds"][2:])  # in, middle image, out
+    assert out["covers"] == out["total"]  # every frame of the chip is in exactly one of them
+    assert True in out["same"] and out["same"].count(False) >= 1  # the image and the way in are kept; only the end goes

@@ -9,8 +9,7 @@ its own Node, the kit's packages and the Chrome it draws with, all in <home>/too
                                                  cut to those words, in the order said (or `all`): cut.mp4 and props.json
     ken --video-colors <folder>                  the colours in the footage (most present first) and a light and a dark from the room
     ken --video-stills <folder> 1.5 9 24         a few frames of the reel, side by side in checks/sheet.jpg
-    ken --video-preview <folder>                 a link that plays the reel live, nothing rendered (for edits)
-    ken --video-render <folder> [--final|--plan] the live preview link; --final: reel.mp4 (--plan: how much it would draw)
+    ken --video-render <folder> [--plan]      reel.mp4; a change redraws only what it changed (--plan: how much it would draw)
     ken --video-setup                            set up Remotion now (safe to repeat)
 """
 from __future__ import annotations
@@ -19,15 +18,11 @@ import hashlib
 import json
 import os
 import platform
-import re
-import secrets
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
-import time
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -135,7 +130,7 @@ def _run(cmd: list[str], cwd: Path, home: Path) -> None:
         raise SystemExit(f"{' '.join(Path(c).name for c in cmd[:2])} failed:\n{(r.stderr or r.stdout)[-2000:]}")
 
 
-ENGINE = ("compose.mjs", "lib.mjs", "plan.mjs", "preview.mjs", "preview.tsx", "render.mjs", "stills.mjs", "tsconfig.json", "sfx")
+ENGINE = ("compose.mjs", "lib.mjs", "plan.mjs", "render.mjs", "stills.mjs", "tsconfig.json", "sfx")
 
 
 def _project(home: Path, folder: Path, say=print) -> None:
@@ -300,6 +295,68 @@ def _retime(t: float, pieces: list[list]) -> float:
     return best[1]
 
 
+def _shown(t0: float, t1: float, pieces: list, speed: float) -> list[tuple[float, float, float, float]]:
+    """The source seconds a cut's timeline shows from t0 to t1, in the order it shows them, each with the part it's in."""
+    out, pos = [], 0.0
+    for a, b, *_ in pieces:
+        length = (b - a) / speed
+        lo, hi = max(t0, pos), min(t1, pos + length)
+        if lo < hi:
+            out.append((a + (lo - pos) * speed, a + (hi - pos) * speed, a, b))
+        pos += length
+    return out
+
+
+def _on_new_cut(s: float, e: float, part: tuple[float, float], pieces: list, speed: float) -> list[tuple[float, float]]:
+    """Where source seconds s to e of an old part are on a new cut's timeline: (start, length), in the part that's the
+    old one now (the one sharing most of its seconds). Parts next to each other can share a moment of the source (the
+    breath at a cut), so going by the seconds alone could find a moment twice."""
+    best, pos, at = None, 0.0, []
+    for a, b, *_ in pieces:
+        shared = min(b, part[1]) - max(a, part[0])
+        if shared > 0 and (best is None or shared > best[0]):
+            best = (shared, a, b, pos)
+        pos += (b - a) / speed
+    if not best:
+        return []
+    _, a, b, pos = best
+    lo, hi = max(s, a), min(e, b)
+    return [(pos + (lo - a) / speed, (hi - lo) / speed)] if lo < hi else []
+
+
+def _move_with_the_cut(props: dict, old: dict, pieces: list, speed: float, duration: float) -> list[str]:
+    """Cutting again moves the graphics, push-ins and whip pans with what they were over, the way an editor's timeline
+    does: each starts where the first of its moment still in the cut now is, and lasts as long as what's left of it
+    (a clip removed from under it shortens it; a clip moved takes it along). One that ran to the end of the reel runs
+    to the new end. One over nothing that's still in the cut goes; returns what went."""
+    o_pieces, o_speed, o_end = old["pieces"], old.get("speed", 1.0), props.get("durationSeconds", 0)
+    gone = []
+
+    def move(item: dict) -> dict | None:
+        kept = [k for s, e, a, b in _shown(item["start"], item["end"], o_pieces, o_speed) for k in _on_new_cut(s, e, (a, b), pieces, speed)]
+        if not kept:
+            return None
+        start = kept[0][0]
+        end = duration if item["end"] >= o_end - 0.05 else min(duration, start + sum(n for _, n in kept))
+        return {**item, "start": round(start, 4), "end": round(max(end, start + 1 / FPS), 4)}
+
+    graphics = []
+    for g in props.get("graphics", []):
+        moved = move(g)
+        if moved:
+            graphics.append(moved)
+        else:
+            gone.append(f"{g.get('type')} at {g['start']:.1f}s")
+    if "graphics" in props:
+        props["graphics"] = graphics
+    if "zooms" in props:
+        props["zooms"] = [z for z in map(move, props["zooms"]) if z]
+    if "chapters" in props:
+        at = [move({"start": c, "end": c + 1 / FPS}) for c in props["chapters"]]
+        props["chapters"] = [c["start"] for c in at if c and c["start"] > 0]
+    return gone
+
+
 def _framing(pieces: list[list], speed: float) -> tuple[list[float], list[dict]]:
     """Where the jump cuts are, and each part's framing (normal or punched in). The framing comes from the part's
     own place in the source, not from how many cuts came before, so dropping one sentence doesn't change the look
@@ -350,10 +407,10 @@ def _parse_keep(spec: str, count: int) -> list[tuple[int, int]]:
         a, b = int(a), int(b or a)
         if not 0 <= a <= b < count:
             raise SystemExit(f"{part}: words are numbered 0 to {count - 1}.")
-        if keep and a <= keep[-1][1]:
-            raise SystemExit(f"{part}: keep their order. Ranges go in the order they were said, without overlapping.")
+        if any(a <= y and x <= b for x, y in keep):
+            raise SystemExit(f"{part}: overlaps another range. Each word can be kept once.")
         keep.append((a, b))
-    return keep
+    return keep  # in the order they play: a range moved earlier moves that clip
 
 
 CUT_VERSION = 3  # bump when the picture of a part changes, so no part from an older cut is reused
@@ -444,7 +501,7 @@ def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: boo
     words = json.loads(src.with_suffix(".words.json").read_text())
     if not spec:
         say(_listing(words))
-        say(f"\nCut with: --video-cut {folder} <word ranges, like 0-40,45-80, or all> [--speed 1.1]")
+        say(f"\nCut with: --video-cut {folder} <word ranges in the order they play, like 0-40,45-80, or all> [--speed 1.1]")
         return
     if not 0.8 <= speed <= 1.3:
         raise SystemExit("--speed should be between 0.8 and 1.3; faster sounds rushed.")
@@ -465,6 +522,11 @@ def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: boo
     # words earlier (spelling, emphasis) carry over when a reel is cut again.
     props_path = folder / "props.json"
     props = json.loads(props_path.read_text()) if props_path.exists() else {}
+    try:
+        old = json.loads((folder / "cutlist.json").read_text())
+        old = old if old.get("source") == _identity(src) and old.get("pieces") else None
+    except (OSError, ValueError):
+        old = None
     before = {w["i"]: w for w in props.get("words", []) if "i" in w}
     timed = []
     for i in dict.fromkeys(i for a, b in keep for i in range(a, b + 1)):
@@ -475,6 +537,7 @@ def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: boo
         timed.append(word)
     cuts, framing = _framing(pieces, speed)
     duration = sum(b - a for a, b, _ in pieces) / speed
+    gone = _move_with_the_cut(props, old, pieces, speed, duration) if old else []
     props.update({"video": "cut.mp4", "durationSeconds": round(duration, 4), "words": timed, "cuts": cuts, "framing": framing})
     if not zoom:
         props["style"] = {**props.get("style", {}), "zoomCuts": False}
@@ -484,6 +547,8 @@ def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: boo
                                                      "version": CUT_VERSION, "source": _identity(src), "video": _identity(out)}))
     say(f"{out}: {duration:.1f}s from {length:.1f}s. Its words, timed on the new video, are in {props_path}"
         " (fix any misheard word there).")
+    if old:
+        say("Graphics moved with what they were over." + (f" These were only over what's no longer in the cut, so they're gone: {', '.join(gone)}." if gone else ""))
     say("\nThe reel's script (/ marks a cut):\n" + " / ".join(" ".join(words[i]["w"] for i in range(a, b + 1)) for a, b in keep) + "\n")
     hard = _hard_edges(pieces, loud)
     if hard:
@@ -546,17 +611,9 @@ def render(home: Path, folder: Path, say=print, plan: bool = False, final: bool 
     """reel.mp4, ready to post. The fast way checks its own result; if that fails, or the reel has whip pans
     (chapters), which only the slow way does, or the disk has no room for what the fast way keeps, Chrome draws
     the whole reel instead: slower, always right, and it keeps nothing.
-    Without `final` it doesn't render: it gives the live preview link, so they watch the edit before minutes go into
-    drawing it (a reel that can't be previewed renders as before)."""
-    if not plan and not final:
-        try:
-            link = preview(home, folder, say)
-        except SystemExit as e:
-            say(f"No live preview for this one ({e}); rendering it.")
-        else:
-            say(f"Not rendered yet: send them {link} to watch it now. Render with --final once they've watched it and say "
-                "it's right, or if they asked for the video file itself. After a change, the same link shows it: reload.")
-            return folder / "reel.mp4"
+    Every version is the real file: the browser preview went black for the owner and couldn't be made to always play
+    (2026-12-02), and an MP4 plays everywhere. Speed comes from redrawing only what an edit changed. `final` is kept so
+    older instructions that pass --final still work; it changes nothing."""
     props = _props(folder)
     if not plan:
         _sdr_clips(folder, props, say)
@@ -644,98 +701,6 @@ def stills(home: Path, folder: Path, times: list[str], say=print) -> None:
         raise SystemExit("Usage: --video-stills <folder> <seconds...>")
 
 
-# A reel's watch link on the site hosting this Ken: <site>/watch/<computer>/<key>/ opens its live preview with no
-# sign-in (Telegram's browser and the phone app's aren't signed in), and the key gets only that reel, for a week.
-# The same reel keeps its key while most of the week is left, so after an edit the same link shows the change.
-REEL_LINKS = "reel-links.json"
-REEL_LINK_TTL = 7 * 86400
-
-
-def _reel_links(home: Path) -> dict:
-    try:
-        links = json.loads((home / REEL_LINKS).read_text())
-    except (OSError, ValueError):
-        return {}
-    now = time.time()
-    return {k: v for k, v in links.items() if isinstance(v, dict) and isinstance(v.get("reel"), str)
-            and isinstance(v.get("ts"), (int, float)) and now - v["ts"] < REEL_LINK_TTL} if isinstance(links, dict) else {}
-
-
-def share_reel(home: Path, name: str) -> str:
-    links = _reel_links(home)
-    for key, v in links.items():
-        if v["reel"] == name and time.time() - v["ts"] < REEL_LINK_TTL / 2:
-            return key
-    key = secrets.token_hex(12)
-    links[key] = {"reel": name, "ts": time.time()}
-    path = home / REEL_LINKS
-    path.write_text(json.dumps(links))
-    path.chmod(0o600)
-    return key
-
-
-def shared_reel(home: Path, key: str) -> str | None:
-    """The reel a watch link's key is for, while the link hasn't expired."""
-    if not re.fullmatch(r"[0-9a-f]{24}", key or ""):
-        return None
-    v = _reel_links(home).get(key)
-    return v["reel"] if v else None
-
-
-_REEL_PART = r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}"
-_AGENT_REEL = rf"agents/([a-z0-9][a-z0-9-]{{0,39}})/videos/({_REEL_PART})"
-
-
-def reel_name(home: Path, folder: Path) -> str:
-    """How a reel is named in its links: its folder's name for one in the workspace's videos folder, or
-    agents/<agent>/videos/<name> for one an agent made in its own."""
-    folder = Path(folder)
-    if folder.parent == home / "work" / "videos" and re.fullmatch(_REEL_PART, folder.name):
-        return folder.name
-    try:
-        name = folder.relative_to(home).as_posix()
-    except ValueError:
-        name = ""
-    if re.fullmatch(_AGENT_REEL, name):
-        return name
-    raise SystemExit(f"Only a reel in {home / 'work' / 'videos'} or in an agent's videos folder can be previewed; {folder} isn't one.")
-
-
-def reel_folder(home: Path, workspace: Path, name: str) -> Path | None:
-    """The folder a reel's name (reel_name) is for, or None for anything else."""
-    m = re.fullmatch(_AGENT_REEL, name or "")
-    if m:
-        return home / "agents" / m[1] / "videos" / m[2]
-    return workspace / "videos" / name if re.fullmatch(_REEL_PART, name or "") else None
-
-
-def preview_link(home: Path, folder: Path) -> str:
-    """Where the reel's live preview opens: its watch link on the site hosting this Ken, or the web app on this
-    computer. Reels in the workspace's videos folder and in agents' videos folders are served (web.py _reel_file)."""
-    name = reel_name(home, folder)
-    url = os.environ.get("KEN_KEEPALIVE_URL", "")
-    site = url.rsplit("/box/", 1)[0] if url.startswith("https://") and "/box/" in url else ""
-    computer = os.environ.get("AGENT37_INSTANCE_ID", "")
-    if site and computer.isalnum():
-        return f"{site}/watch/{computer}/{share_reel(home, name)}/"
-    base = site or f"http://127.0.0.1:{os.environ.get('KEN_WEB_PORT', '7777')}"
-    if "/" in name:  # an agent's reel: by its key, as the site opens it
-        return f"{base}/api/reel-shared/{share_reel(home, name)}/"
-    return f"{base}/reel/{urllib.parse.quote(name)}/"
-
-
-def preview(home: Path, folder: Path, say=print) -> str:
-    """The live preview: a page that plays the reel in the browser from props.json and the footage, nothing rendered.
-    It reads props.json when it opens, so after an edit the same link shows the change."""
-    link = preview_link(home, folder)
-    _sdr_clips(folder, _props(folder), say)
-    _project(home, folder, say)
-    if _node(home, folder, ["preview.mjs", str(folder)]):
-        raise SystemExit("The preview didn't build; the lines above say why.")
-    say(f"Live preview: {link}")
-    return link
-
-
 def main(argv: list[str], home: Path) -> None:
     say = lambda line: print(line, flush=True)
     folder = lambda: Path(os.path.expanduser(argv[1])).resolve()
@@ -751,8 +716,6 @@ def main(argv: list[str], home: Path) -> None:
         cut(folder(), " ".join(a for a in rest if a != "--no-zoom") or None, say, speed=speed, zoom=zoom)
     elif argv[0] == "--video-render" and len(argv) > 1:
         render(home, folder(), say, plan="--plan" in argv[2:], final="--final" in argv[2:])
-    elif argv[0] == "--video-preview" and len(argv) > 1:
-        preview(home, folder(), say)
     elif argv[0] == "--video-colors" and len(argv) > 1:
         colors(folder(), say)
     elif argv[0] == "--video-stills" and len(argv) > 1:
