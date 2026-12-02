@@ -14,7 +14,7 @@ if "--ken-mcp" in sys.argv[1:]:
     mcp_main()
     raise SystemExit(0)
 
-if sys.argv[1:2] in (["--video-setup"], ["--video-cut"], ["--video-preview"], ["--video-render"], ["--video-stills"], ["--video-colors"]):  # Ken sets up Remotion the first time it's needed
+if sys.argv[1:2] in (["--video-setup"], ["--video-cut"], ["--video-render"], ["--video-stills"], ["--video-colors"]):  # Ken sets up Remotion the first time it's needed
     import os
     from pathlib import Path
 
