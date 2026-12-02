@@ -680,7 +680,7 @@ ol.conn-steps li { margin: 2px 0; }
 .chat-skeleton i:nth-child(2) { animation-delay: .15s; } .chat-skeleton i:nth-child(3) { animation-delay: .3s; }
 .chat-skeleton i:nth-child(4) { animation-delay: .45s; } .chat-skeleton i:nth-child(5) { animation-delay: .6s; }
 @keyframes skeleton { 50% { opacity: .45; } }
-.conversation-thread > div[data-key] { animation: msg-in .22s ease-out both; }
+.conversation-thread > div[data-key] { animation: msg-in .22s ease-out backwards; }
 @keyframes msg-in { from { opacity: 0; transform: translateY(4px); } }
 @media (prefers-reduced-motion: reduce) { .chat-skeleton i, .conversation-thread > div[data-key] { animation: none; } }
 
