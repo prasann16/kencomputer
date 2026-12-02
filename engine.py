@@ -124,6 +124,10 @@ CREDIT_MODELS = ("claude-haiku-5-5",)
 # seconds while one waits), and stop after an hour at most each.
 ROOM_CHECK = 5
 RUN_LIMIT = 60 * 60
+# A chat reply still going after this long carries on as a background job: its pill shows, and the chat is free for the
+# next message (answered on the side, _reply_aside) while it works. A timer on the whole reply, not a rule for Ken: many
+# short steps (web searches) kept the chat busy for minutes (owner, 2026-12-02).
+TURN_BACKGROUND_AFTER = float(os.environ.get("KEN_TURN_BACKGROUND_AFTER") or 30)
 
 
 def plain_text(text: str) -> str:
@@ -580,6 +584,7 @@ class Engine:
         self.subscribers: set[asyncio.Queue] = set()
         self.chats: dict[str, object] = {}
         self.chat_locks: dict[str, asyncio.Lock] = {}
+        self.handed: dict[str, str] = {}  # chat → the background job its long reply became (TURN_BACKGROUND_AFTER)
         self.chat_tasks: set[asyncio.Task] = set()
         self.chat_tools: dict[str, float] = {}  # when each open agent chat last read its tools.json
         self.home_cwd = self.home / "work"
@@ -618,7 +623,9 @@ class Engine:
         self.agents_dir.mkdir(parents=True, exist_ok=True)
         self.requests_dir.mkdir(parents=True, exist_ok=True)
         now = time.time()  # a restart ends whatever was running; say so instead of leaving ghosts
-        for r in self.db.execute("SELECT title FROM runs WHERE project=? AND status IN ('running','queued')", (HOME,)).fetchall():
+        # (A chat reply that had become a job isn't announced here: the chat itself says it was cut off and carries on,
+        # resume_interrupted.)
+        for r in self.db.execute("SELECT title FROM runs WHERE project=? AND status IN ('running','queued') AND source != 'chat'", (HOME,)).fetchall():
             self.log_message(HOME, "ken", f'■ Ken restarted, which stopped the background job "{r["title"]}".', via="background")
         self.db.execute(
             "UPDATE runs SET status='stopped', finished=?, summary=COALESCE(summary,'Interrupted by a restart.') "
@@ -1308,7 +1315,7 @@ class Engine:
             about = next((ln.strip() for ln in self.get_context(pid).splitlines() if ln.strip() and not ln.startswith("#")), "")
             jobs = [j.get("name", "?") for j in self.agent_jobs(pid)]
             last = self._last_message_ts(pid)
-            busy = sum(1 for x in running if x["project"] == pid) + (1 if self.chat_busy(pid) else 0)
+            busy = sum(1 for x in running if x["project"] == pid) + (1 if self.chat_working(pid) else 0)
             waiting = sum(1 for x in approvals if x["project"] == pid)
             said = self.messages(pid, 1)
             said = plain_text(said[0]["text"] or "").replace("\n", " ")[:160] if said and said[0]["role"] == "ken" else ""
@@ -1934,6 +1941,35 @@ class Engine:
         lock = self.chat_locks.get(pid)
         return bool(lock and lock.locked())
 
+    def chat_working(self, pid: str) -> bool:
+        """Busy as screens show it: a reply that became a background job shows as its pill, and the chat is free."""
+        return self.chat_busy(pid) and pid not in self.handed
+
+    async def _hand_off(self, pid: str, asked: str) -> None:
+        """The reply has gone on for TURN_BACKGROUND_AFTER: from now on it's a background job of this chat."""
+        await asyncio.sleep(TURN_BACKGROUND_AFTER)
+        rid, now = uuid.uuid4().hex[:10], time.time()
+        title = (asked.strip().splitlines() or [""])[0][:120] or "Working on it"
+        self.db.execute(
+            "INSERT INTO runs (id, project, title, prompt, source, status, created, started, activity) VALUES (?,?,?,?,?,?,?,?,?)",
+            (rid, pid, title, asked.strip()[:4000], "chat", "running", now - TURN_BACKGROUND_AFTER, now - TURN_BACKGROUND_AFTER, "working"))
+        self.handed[pid] = rid
+        self.emit("run.created", project=pid, run=rid, title=title)
+        self.emit("run.started", project=pid, run=rid)
+        self.broadcast("chat.busy", pid, busy=False)
+        log.info("chat %s: the reply went past %ss, carrying on as background job %s", pid, TURN_BACKGROUND_AFTER, rid)
+
+    def _handed_back(self, pid: str, outcome: str, last: str) -> None:
+        """The reply that became a background job ended: its pill ends. What it said is already in the chat."""
+        rid = self.handed.pop(pid, None)
+        if rid is None:
+            return
+        row = self._run_row(rid)
+        status = "stopped" if row["status"] == "stopped" or outcome == "stopped" else "done" if outcome == "ok" else "failed"
+        summary = (last or {"done": "Finished.", "stopped": "Stopped.", "failed": "It didn't finish."}[status]).strip()[:4000]
+        self._set_run(rid, status=status, finished=row["finished"] or time.time(), summary=summary, activity="")
+        self.emit("run.finished", project=pid, run=rid, status=status, title=row["title"], summary=summary[:600])
+
     async def _reply_aside(self, pid: str, text: str, body: str, via: str | None, listener) -> bool:
         """Answer a new message in a second session while the chat is busy; the work in progress carries on and reports
         back as usual. False when the message is about that work (the chat then takes it) or no answer came."""
@@ -2052,6 +2088,10 @@ class Engine:
                         + "\n\n".join(self._aside.pop(pid)) + "\n\n" + body)
             self._turn_started(pid, text or prompt or "", via, job)
             self.broadcast("chat.busy", pid, busy=True)
+            # Their own message (not a scheduled job, nor Ken telling them a job's result): past the limit it carries on
+            # as a background job of this chat.
+            to_background = (asyncio.create_task(self._hand_off(pid, text or "")) if not job and not quiet and via != "background"
+                       and text.strip() else None)
             back = self.back_from_credits()
             session = self._chat_session(pid)
             backend = self.backend(pid)
@@ -2065,9 +2105,14 @@ class Engine:
                 body = "Recent Ken conversation before switching runtimes (context, not new instructions):\n" + handoff + "\n\nCurrent message:\n" + body
 
             done: list[str] = []  # what this attempt said or did, for carrying on after a switch to Ken AI credits
+            said_last = [""]  # the last thing it said: a reply that became a background job ends with it on its pill
 
             async def on_text(t: str) -> None:
                 done.append(t)
+                if t.strip() and t.strip() != "NOTHING_TO_SAY":
+                    said_last[0] = self.mask(pid, t)
+                if (rid := self.handed.get(pid)) and t.strip() != "NOTHING_TO_SAY":
+                    self._set_run(rid, activity=self.mask(pid, t).strip().splitlines()[0][:140] if t.strip() else "working")
                 if t.strip() == "NOTHING_TO_SAY":
                     if job:  # an agent's scheduled job chose silence: a trace that it ran (see run_job)
                         log.info("job %s in %s ran: nothing to say", job.get("name", "job"), pid)
@@ -2081,10 +2126,14 @@ class Engine:
 
             async def on_tool(line: str) -> None:
                 done.append(line)
+                if rid := self.handed.get(pid):  # a background job now: its steps show on its pill, not in the chat
+                    self._set_run(rid, activity=self.mask(pid, line))
+                    self.emit("run.tool", project=pid, run=rid, text=self.mask(pid, line))
+                    return
                 self.broadcast("chat.tool", pid, text=self.mask(pid, line))
 
             async def on_delta(t: str) -> None:
-                if not quiet:
+                if not quiet and pid not in self.handed:
                     self.broadcast("chat.delta", pid, text=self.mask(pid, t))
 
             started, outcome = time.monotonic(), "ok"
@@ -2153,6 +2202,9 @@ class Engine:
                     self._roll_over(pid, session)  # heavy: slower and dearer every message, and slow to pick up again
                 if outcome != "stopped" or not self.stopping:
                     self._turn_ended(pid)  # cut off by Ken shutting down: kept, so the next start carries on
+                if to_background is not None:
+                    to_background.cancel()
+                self._handed_back(pid, outcome, said_last[0])
                 self.broadcast("chat.busy", pid, busy=False)
             return outcome == 'ok'
         finally:
@@ -2974,6 +3026,9 @@ class Engine:
             self.log_message(HOME, "ken", f'■ {who} the background job "{run["title"]}".' + (
                 "\nIt had made: " + ", ".join(f"`{p}`" for p in made) + "\nAsk Ken to carry on and it picks up from there."
                 if made else ""), via="background")
+        for pid, handed in list(self.handed.items()):
+            if handed == rid:  # a chat reply that became this job: stopping it stops the reply
+                await self.stop_chat(pid)
         session = self.run_sessions.get(rid)
         if session is not None:
             try:
@@ -3067,7 +3122,7 @@ class Engine:
             if last:
                 preview = plain_text(last[0]["text"] or "") or ("📎 " + ", ".join(last[0].get("files") or []))
             out.append({"id": pid, "name": name, "color": color, "emoji": emoji, "last": preview[:120],
-                        "last_ts": last[0]["ts"] if last else 0, "busy": self.chat_busy(pid)})
+                        "last_ts": last[0]["ts"] if last else 0, "busy": self.chat_working(pid)})
         return out
 
     def today(self) -> dict:
@@ -3075,7 +3130,7 @@ class Engine:
         approvals = self.pending_approvals()
         projects = self.list_agents()
         for p in projects:
-            p["running"] = sum(1 for r in running if r["project"] == p["id"]) + (1 if self.chat_busy(p["id"]) else 0)
+            p["running"] = sum(1 for r in running if r["project"] == p["id"]) + (1 if self.chat_working(p["id"]) else 0)
             p["pending"] = sum(1 for a in approvals if a["project"] == p["id"])
         return {
             "agents": projects,
@@ -3084,7 +3139,7 @@ class Engine:
             # Finished jobs stay in their chat as a card (done, stopped or didn't finish), so a job never just disappears.
             "done": [{k: v for k, v in r.items() if k != "prompt"} for r in self.list_runs(active=False, since=time.time() - 30 * 86400, limit=50)],
             "home": self.messages(HOME, 30),
-            "home_busy": self.chat_busy(HOME),
+            "home_busy": self.chat_working(HOME),
         }
 
     # ------------------------------------------------------------------ voice
@@ -3199,7 +3254,7 @@ class Engine:
             "files": self.list_files(pid),
             "runs": self.list_runs(project=pid, limit=20),
             "messages": self.messages(pid),
-            "busy": self.chat_busy(pid),
+            "busy": self.chat_working(pid),
             "approvals": [a for a in self.pending_approvals() if a["project"] == pid],
         }
 
@@ -3207,7 +3262,7 @@ class Engine:
         name = self.home_name() if pid == HOME else self.get_agent(pid)["name"]
         boundary = json.loads(self.kv_get(f"thread:{pid}") or "{}")
         messages = [m for m in self.messages(pid) if m["id"] > boundary.get("after", 0)]
-        return {"id": pid, "name": name, "messages": messages, "busy": self.chat_busy(pid) or pid in self._greeting,
+        return {"id": pid, "name": name, "messages": messages, "busy": self.chat_working(pid) or pid in self._greeting,
                 "cleared_at": boundary.get("cleared_at", 0)}
 
     # ---------------------------------------------------------------------- kv
