@@ -625,6 +625,7 @@ class Engine:
             "WHERE status IN ('running','queued')", (now,),
         )
         self._bg.append(asyncio.create_task(self._watch_requests()))
+        self._bg.append(asyncio.create_task(self._watch_held()))
         from workspace import keep_tidy  # old uploads, raw videos and renders go by themselves (workspace.py)
         self._bg.append(asyncio.create_task(keep_tidy(self.home)))
         removing = self.home / "removing"  # a removed agent's files a restart stopped on their way to the Library
@@ -1570,17 +1571,60 @@ class Engine:
         self._adir(pid)
         return self.home / "credentials" / "agents" / pid
 
-    # A chat stays free: in one, a command is stopped after this long (Claude Code's own limit, so it isn't up to the
-    # AI), and anything longer goes to a background job, which has no such limit. A chat that waited minutes on a
-    # render (2026-12-02) couldn't answer anything meanwhile.
-    CHAT_COMMAND_MS = 30_000
+    # A chat stays free: a command still going after this long carries on by itself (held.py, brains.held_hooks) and
+    # the chat tells them when it ends (_watch_held). A chat that waited minutes on a render (2026-12-02) couldn't
+    # answer anything meanwhile. Background jobs have no limit.
+    HOLD_AFTER_S = 25
+
+    @property
+    def held_dir(self) -> Path:
+        return self.home / "held"
 
     def _session_env(self, pid: str, job: bool = False) -> dict:
         """What a chat's AI session runs with: its keys, and which chat it is (so `ken --library show` lands there)."""
         env = {**self._key_values(pid), "KEN_CHAT": pid}
         if not job:
-            env |= {"BASH_DEFAULT_TIMEOUT_MS": str(self.CHAT_COMMAND_MS), "BASH_MAX_TIMEOUT_MS": str(self.CHAT_COMMAND_MS)}
+            env |= {"KEN_HOLD_AFTER": str(self.HOLD_AFTER_S), "KEN_HELD_DIR": str(self.held_dir)}
         return env
+
+    async def _watch_held(self) -> None:
+        """Commands a chat left running (held.py): when one ends, that chat says what came of it."""
+        while True:
+            try:
+                for note in sorted(self.held_dir.glob("*.json")) if self.held_dir.is_dir() else []:
+                    await self._held_ended(note)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("held commands: %s", e)
+            await asyncio.sleep(2)
+
+    async def _held_ended(self, note: Path) -> None:
+        h = json.loads(note.read_text())
+        code, out = Path(h["code"]), Path(h["log"])
+        alive = True
+        try:
+            os.kill(int(h["pid"]), 0)
+        except (ProcessLookupError, PermissionError, ValueError):
+            alive = False
+        if alive and not code.exists():
+            return
+        status = code.read_text().strip() if code.exists() else "unknown (it was stopped)"
+        tail = out.read_text(errors="replace")[-4000:] if out.exists() else ""
+        note.unlink(missing_ok=True)
+        chat = h.get("chat") or HOME
+        try:
+            if chat != HOME:
+                self.get_agent(chat)
+        except KeyError:
+            chat = HOME
+        took = round(time.time() - float(h.get("started", time.time())))
+        await self.send_message(chat, "", log_user=False, via="background", prompt=(
+            f"(A command you ran earlier carried on in the background and has now ended, after about {took} s, exit "
+            f"code {status}.\nThe command: {h['command'][:1500]}\nIts last output:\n{tail}\n\nTell them what came of it now, "
+            "in a short message, with any links or files they'd want, as you normally would. Don't run it again.)"))
+        code.unlink(missing_ok=True)
+        out.unlink(missing_ok=True)
 
     def _key_values(self, pid: str) -> dict:
         try:
