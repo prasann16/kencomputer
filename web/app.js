@@ -568,6 +568,9 @@ function words(text) {
 // app's own sign-in, so it never lands on a sign-in page in the browser (where signing in another way made a second
 // account that got the app: 2026-12-02), and it comes back to this chat.
 const CONNECT_RE = /^https?:\/\/[^/]+\/account\/apps\/connect\/([a-z0-9_-]{1,60})(?:[?#].*)?$/;
+// A link to the apps page itself (…/account/apps): a button to Settings → Apps here, where they connect, add another
+// account or remove one, not the site's page in a new tab.
+const APPS_RE = /^https?:\/\/[^/]+\/account\/apps\/?(?:[?#].*)?$/;
 const APP_NAMES = { gmail: 'Gmail', googlecalendar: 'Google Calendar', googledrive: 'Google Drive', googlesheets: 'Google Sheets', googledocs: 'Google Docs',
   notion: 'Notion', slack: 'Slack', github: 'GitHub', linkedin: 'LinkedIn', twitter: 'X', instagram: 'Instagram', youtube: 'YouTube', outlook: 'Outlook', hubspot: 'HubSpot' };
 const appName = (slug) => APP_NAMES[slug] || slug.charAt(0).toUpperCase() + slug.slice(1);
@@ -583,6 +586,7 @@ async function connectApp(slug, button) {
 function link(href, label) {
   const app = HOSTED && href.match(CONNECT_RE);
   if (app) return html`<button class="btn sm primary connect-app" onClick=${(e) => connectApp(app[1], e.currentTarget)}>Connect ${appName(app[1])}</button>`;
+  if (HOSTED && APPS_RE.test(href)) return html`<button class="btn sm primary connect-app" onClick=${() => { location.hash = '#/settings/apps'; }}>Open Apps</button>`;
   return html`<a href=${href} target="_blank" rel="noopener">${label}</a>`;
 }
 function inline(text) {
