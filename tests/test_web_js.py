@@ -46,3 +46,18 @@ def test_new_agent_ideas_fit_each_welcome_profile():
     for profile in ("founder", "creator", "freelancer", "job", "student"):
         assert sum(profile in t for t in tags) >= 5, profile
     assert {p for t in tags for p in t} == {"founder", "creator", "freelancer", "job", "student"}
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_links_to_the_apps_page_are_buttons_in_chat():
+    # Ken links to …/account/apps (add another calendar) or …/account/apps/connect/<app>: both are buttons in the chat,
+    # never a page in a new tab where signing in another way made a second account (2026-12-02).
+    js = (WEB / "app.js").read_text()
+    pats = {k: re.search(rf"const {k} = (/.*/);", js).group(1) for k in ("APPS_RE", "CONNECT_RE")}
+    script = f"const A={pats['APPS_RE']}, C={pats['CONNECT_RE']}; const u=process.argv[1]; console.log(A.test(u)?'apps':C.test(u)?'connect':'link')"
+    said = lambda u: subprocess.run(["node", "-e", script, u], capture_output=True, text=True).stdout.strip()
+    assert said("https://kencomputer.dev/account/apps") == "apps"
+    assert said("https://kencomputer.dev/account/apps/?tab=1") == "apps"
+    assert said("https://kencomputer.dev/account/apps/connect/googlecalendar?for=x") == "connect"
+    assert said("https://kencomputer.dev/account/apps/done") == "link"
+    assert "location.hash = '#/settings/apps'" in js
