@@ -189,7 +189,7 @@ def held_hooks(env: dict) -> dict | None:
     seconds carries on by itself and the chat is free; Ken's engine tells the chat when it ends. Background jobs
     don't have it: their commands run as long as they take."""
     after, held = env.get("KEN_HOLD_AFTER"), env.get("KEN_HELD_DIR")
-    if not after or not held:
+    if not after or not held or sys.platform == "win32":  # held.py runs commands with bash; Windows Ken is parked
         return None
     from claude_agent_sdk import HookMatcher
 

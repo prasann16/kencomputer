@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import brains  # noqa: E402
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="held.py runs commands with bash")
 from test_engine import engine  # noqa: E402,F401
 
 
@@ -31,7 +33,7 @@ def test_a_quick_command_runs_as_if_directly(tmp_path):
 
 def test_a_long_command_carries_on_and_leaves_a_note(tmp_path):
     started = time.monotonic()
-    r = held(tmp_path, "echo starting; sleep 2; echo done > finished.txt", after=0.5)
+    r = held(tmp_path, f"echo starting; sleep 2; echo done > {tmp_path}/finished.txt", after=0.5)
     assert r.returncode == 0 and time.monotonic() - started < 2  # the chat got its answer before the command ended
     assert "starting" in r.stdout and "carries on in the background" in r.stdout
     note = json.loads(next(tmp_path.glob("*.json")).read_text())
