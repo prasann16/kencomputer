@@ -445,7 +445,7 @@ async def test_keys_reach_only_their_agent_and_never_the_screen(engine, tmp_path
         assert oct((store / "keys.json").stat().st_mode & 0o777) == "0o600" and oct(store.stat().st_mode & 0o777) == "0o700"
     session = engine._chat_session("reader")
     assert session is not first and session.env_fn() == {"STRIPE_KEY": "rk_live_supersecret123", "KEN_CHAT": "reader", "BASH_DEFAULT_TIMEOUT_MS": "30000", "BASH_MAX_TIMEOUT_MS": "30000"}
-    assert engine._chat_session("brand").env_fn() == {"KEN_CHAT": "brand"}
+    assert engine._chat_session("brand").env_fn() == {"KEN_CHAT": "brand", "BASH_DEFAULT_TIMEOUT_MS": "30000", "BASH_MAX_TIMEOUT_MS": "30000"}
     prompt = engine.system("reader")
     assert "$STRIPE_KEY" in prompt and "firebase.json" in prompt and "supersecret" not in prompt
     assert "$STRIPE_KEY" not in engine.system("brand")
