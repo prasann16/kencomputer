@@ -1570,9 +1570,17 @@ class Engine:
         self._adir(pid)
         return self.home / "credentials" / "agents" / pid
 
-    def _session_env(self, pid: str) -> dict:
+    # A chat stays free: in one, a command is stopped after this long (Claude Code's own limit, so it isn't up to the
+    # AI), and anything longer goes to a background job, which has no such limit. A chat that waited minutes on a
+    # render (2026-12-02) couldn't answer anything meanwhile.
+    CHAT_COMMAND_MS = 30_000
+
+    def _session_env(self, pid: str, job: bool = False) -> dict:
         """What a chat's AI session runs with: its keys, and which chat it is (so `ken --library show` lands there)."""
-        return {**self._key_values(pid), "KEN_CHAT": pid}
+        env = {**self._key_values(pid), "KEN_CHAT": pid}
+        if not job:
+            env |= {"BASH_DEFAULT_TIMEOUT_MS": str(self.CHAT_COMMAND_MS), "BASH_MAX_TIMEOUT_MS": str(self.CHAT_COMMAND_MS)}
+        return env
 
     def _key_values(self, pid: str) -> dict:
         try:
@@ -2647,7 +2655,7 @@ class Engine:
                 system=lambda: self.system(pid) + note,
                 model_fn=lambda: self.model_for(pid),
                 mcp_fn=lambda: self.agent_tools(pid),
-                env_fn=lambda: self._session_env(pid),
+                env_fn=lambda: self._session_env(pid, job=True),
             )
             session = new()
             self.run_sessions[rid] = session

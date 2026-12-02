@@ -41,17 +41,18 @@ async def test_undo_goes_back_to_the_clear_before(engine, aiohttp_client):  # no
     assert [m["text"] for m in view["messages"]] == ["second"] and view["cleared_at"] == first_clear
 
 
-async def test_a_dictated_voice_note_keeps_its_recording(engine, aiohttp_client):  # noqa: F811
-    """The words go to the message box, and the recording stays in Home's files (it may be the voiceover itself)."""
-    app, client = await signed_in(engine, aiohttp_client, transcribe=lambda path: "This is my voiceover.")
+async def test_hearing_a_voice_note_leaves_no_files_in_kens_chat(engine, aiohttp_client):  # noqa: F811
+    """Only the words come back: the apps save the recording in the chat it's for. A copy, and the transcript files a
+    transcription leaves next to it, used to show up in Ken's own chat whichever chat the note was for (2026-12-02)."""
+    def transcribe(path):
+        open(path.rsplit(".", 1)[0] + ".srt", "w").write("1\n")  # what a captioning transcriber leaves behind
+        return "This is my voiceover."
+    app, client = await signed_in(engine, aiohttp_client, transcribe=transcribe)
+    before = set(engine.files_dir(HOME).glob("*")) if engine.files_dir(HOME).exists() else set()
     r = await client.post("/api/voice", data=b"fake-audio", headers={"content-type": "audio/webm"})
-    assert r.status == 200
-    body = await r.json()
-    assert body["text"] == "This is my voiceover." and body["audio"].startswith("voice-")
-    kept = engine.files_dir(HOME) / body["audio"]
-    assert kept.read_bytes() == b"fake-audio"
-    r = await client.post("/api/voice", data=b"second", headers={"content-type": "audio/webm"})
-    assert (await r.json())["audio"] != body["audio"]  # two in the same second never overwrite each other
+    assert r.status == 200 and await r.json() == {"text": "This is my voiceover."}
+    after = set(engine.files_dir(HOME).glob("*")) if engine.files_dir(HOME).exists() else set()
+    assert after == before and not list(engine.home.glob("voice-*"))
 
 
 def test_a_telegram_voice_note_keeps_its_recording(tmp_path, monkeypatch):

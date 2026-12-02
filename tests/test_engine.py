@@ -924,3 +924,11 @@ async def test_every_chat_hears_whats_new_in_their_library_since_it_last_spoke(e
         raise RuntimeError("site down")
     engine.library_since = broken
     assert await engine.state(agent["id"])  # a slow or broken Library never stops a reply
+
+
+def test_a_chats_commands_stop_at_30_seconds_and_a_jobs_dont(engine):
+    # The chat stays free: Claude Code stops a command in a chat after 30 s, so long work goes to a background job.
+    from engine import HOME
+    chat, job = engine._session_env(HOME), engine._session_env(HOME, job=True)
+    assert chat["BASH_MAX_TIMEOUT_MS"] == chat["BASH_DEFAULT_TIMEOUT_MS"] == "30000" and chat["KEN_CHAT"] == HOME
+    assert "BASH_MAX_TIMEOUT_MS" not in job and job["KEN_CHAT"] == HOME
