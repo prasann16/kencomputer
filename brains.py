@@ -8,10 +8,14 @@ runtime plugs in by implementing Brain.session() and the Session methods.
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import re
+import shlex
+import sys
 import time
 from collections import deque
+from pathlib import Path
 from typing import Awaitable, Callable
 
 import runtimes
@@ -180,6 +184,30 @@ def spent_since(now: dict | None, before: dict | None) -> list[dict]:
     return rows
 
 
+def held_hooks(env: dict) -> dict | None:
+    """In a chat (its env has KEN_HOLD_AFTER), every command runs through held.py: one still going after that many
+    seconds carries on by itself and the chat is free; Ken's engine tells the chat when it ends. Background jobs
+    don't have it: their commands run as long as they take."""
+    after, held = env.get("KEN_HOLD_AFTER"), env.get("KEN_HELD_DIR")
+    if not after or not held or sys.platform == "win32":  # held.py runs commands with bash; Windows Ken is parked
+        return None
+    from claude_agent_sdk import HookMatcher
+
+    script = Path(__file__).with_name("held.py")
+
+    async def hold(data, _tool_use_id, _context):
+        tool = data.get("tool_input") or {}
+        command = tool.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return {}
+        wrapped = " ".join(shlex.quote(p) for p in (sys.executable, str(script), held, env.get("KEN_CHAT", "home"), after,
+                                                    base64.b64encode(command.encode()).decode()))
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                       "updatedInput": {**tool, "command": wrapped}}}
+
+    return {"PreToolUse": [HookMatcher(matcher="Bash", hooks=[hold])]}
+
+
 class ClaudeSession(Session):
     """A persistent Claude Code session (Agent SDK): no per-message cold start."""
 
@@ -218,6 +246,7 @@ class ClaudeSession(Session):
         self._on_credits = included_ai_in_use()
         credits = {"CLAUDE_CODE_OAUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""} if self._on_credits else {}
         model = self.model_fn()
+        env = {**(self.env_fn() if self.env_fn else {}), **credits, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
         options = ClaudeAgentOptions(
             system_prompt={"type": "preset", "preset": "claude_code", "append": system},
             permission_mode=self.brain.permission_mode,
@@ -225,7 +254,8 @@ class ClaudeSession(Session):
             mcp_servers=self.mcp_fn() if self.mcp_fn else {},
             # No Claude Code background helpers: their results arrive after Ken's reply has ended and are
             # lost. Long work goes to Ken's own background jobs, which report back (engine.start_run).
-            env={**(self.env_fn() if self.env_fn else {}), **credits, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
+            env=env,
+            hooks=held_hooks(env),
             include_partial_messages=True,
             cwd=self.cwd,
             model=model or None,

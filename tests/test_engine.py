@@ -444,8 +444,8 @@ async def test_keys_reach_only_their_agent_and_never_the_screen(engine, tmp_path
     if os.name != "nt":  # Windows has no owner-only file modes; the user's own folder keeps them private there
         assert oct((store / "keys.json").stat().st_mode & 0o777) == "0o600" and oct(store.stat().st_mode & 0o777) == "0o700"
     session = engine._chat_session("reader")
-    assert session is not first and session.env_fn() == {"STRIPE_KEY": "rk_live_supersecret123", "KEN_CHAT": "reader", "BASH_DEFAULT_TIMEOUT_MS": "30000", "BASH_MAX_TIMEOUT_MS": "30000"}
-    assert engine._chat_session("brand").env_fn() == {"KEN_CHAT": "brand", "BASH_DEFAULT_TIMEOUT_MS": "30000", "BASH_MAX_TIMEOUT_MS": "30000"}
+    assert session is not first and session.env_fn() == {"STRIPE_KEY": "rk_live_supersecret123", "KEN_CHAT": "reader", "KEN_HOLD_AFTER": "25", "KEN_HELD_DIR": str(engine.held_dir)}
+    assert engine._chat_session("brand").env_fn() == {"KEN_CHAT": "brand", "KEN_HOLD_AFTER": "25", "KEN_HELD_DIR": str(engine.held_dir)}
     prompt = engine.system("reader")
     assert "$STRIPE_KEY" in prompt and "firebase.json" in prompt and "supersecret" not in prompt
     assert "$STRIPE_KEY" not in engine.system("brand")
@@ -459,7 +459,7 @@ async def test_ken_itself_gets_keys_tools_and_an_editable_about(engine):
     engine.tools = lambda only, backend: {t: {} for t in sorted(only)}
     engine.set_key(HOME, "OPENAI_KEY", "sk-proj-abcdef123456")
     s = engine._chat_session(HOME)
-    assert s.env_fn() == {"OPENAI_KEY": "sk-proj-abcdef123456", "KEN_CHAT": "home", "BASH_DEFAULT_TIMEOUT_MS": "30000", "BASH_MAX_TIMEOUT_MS": "30000"} and set(s.mcp_fn()) == {"browser", "email", "calendar"}
+    assert s.env_fn() == {"OPENAI_KEY": "sk-proj-abcdef123456", "KEN_CHAT": "home", "KEN_HOLD_AFTER": "25", "KEN_HELD_DIR": str(engine.held_dir)} and set(s.mcp_fn()) == {"browser", "email", "calendar"}
     assert "$OPENAI_KEY" in engine.system(HOME) and "abcdef" not in engine.system(HOME)
     assert engine.mask(HOME, "sk-proj-abcdef123456") == "••••••"
     engine.set_tools_use(HOME, ["browser"])  # an old switch: Ken itself still uses everything connected
@@ -926,9 +926,8 @@ async def test_every_chat_hears_whats_new_in_their_library_since_it_last_spoke(e
     assert await engine.state(agent["id"])  # a slow or broken Library never stops a reply
 
 
-def test_a_chats_commands_stop_at_30_seconds_and_a_jobs_dont(engine):
-    # The chat stays free: Claude Code stops a command in a chat after 30 s, so long work goes to a background job.
+def test_a_chats_long_commands_carry_on_and_a_jobs_run_as_long_as_they_take(engine):
     from engine import HOME
     chat, job = engine._session_env(HOME), engine._session_env(HOME, job=True)
-    assert chat["BASH_MAX_TIMEOUT_MS"] == chat["BASH_DEFAULT_TIMEOUT_MS"] == "30000" and chat["KEN_CHAT"] == HOME
-    assert "BASH_MAX_TIMEOUT_MS" not in job and job["KEN_CHAT"] == HOME
+    assert chat["KEN_HOLD_AFTER"] == "25" and chat["KEN_HELD_DIR"] == str(engine.held_dir) and chat["KEN_CHAT"] == HOME
+    assert "KEN_HOLD_AFTER" not in job and job["KEN_CHAT"] == HOME
