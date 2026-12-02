@@ -873,3 +873,6 @@ ol.conn-steps li { margin: 2px 0; }
 .rename-row { gap: var(--s3); align-items: flex-end; }
 .rename-emoji { width: 76px; }
 .rename-emoji .np-input { text-align: center; font-size: 20px; }
+
+/* A Connect button in a message (a connect link from Ken): on its own line, so it reads as the thing to tap */
+.txt .connect-app { display: inline-flex; margin: 6px 0; }

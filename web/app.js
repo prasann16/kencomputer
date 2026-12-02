@@ -558,11 +558,32 @@ async function openFile(path) {
 const fileLink = (path, label) => html`<a class="file-link" href="#" title=${path} onClick=${(e) => { e.preventDefault(); openFile(path); }}>${label}</a>`;
 function words(text) {
   return text.split(URL_RE).map((part, j) => {
-    if (j % 2) return html`<a href=${part} target="_blank" rel="noopener">${part}</a>`;
+    if (j % 2) return link(part, part);
     return part.split(PATH_RE).map((p, k) => k % 2 ? fileLink(p, p.split('/').pop())
       : p.split(/\*\*([^*\n]+)\*\*/g).map((b, n) => (n % 2 ? html`<b>${b}</b>`
         : b.split(/(?<![*\w])\*([^*\s][^*\n]*?)\*(?![*\w])/g).map((t, q) => (q % 2 ? html`<i>${t}</i>` : t)))));
   });
+}
+// A connect link from Ken (…/account/apps/connect/<app>) is a Connect button here: it starts the connection with this
+// app's own sign-in, so it never lands on a sign-in page in the browser (where signing in another way made a second
+// account that got the app: 2026-12-02), and it comes back to this chat.
+const CONNECT_RE = /^https?:\/\/[^/]+\/account\/apps\/connect\/([a-z0-9_-]{1,60})(?:[?#].*)?$/;
+const APP_NAMES = { gmail: 'Gmail', googlecalendar: 'Google Calendar', googledrive: 'Google Drive', googlesheets: 'Google Sheets', googledocs: 'Google Docs',
+  notion: 'Notion', slack: 'Slack', github: 'GitHub', linkedin: 'LinkedIn', twitter: 'X', instagram: 'Instagram', youtube: 'YouTube', outlook: 'Outlook', hubspot: 'HubSpot' };
+const appName = (slug) => APP_NAMES[slug] || slug.charAt(0).toUpperCase() + slug.slice(1);
+async function connectApp(slug, button) {
+  if (button) { button.disabled = true; button.textContent = 'Opening…'; }
+  try {
+    const r = await fetch('/account/apps/connect.json', { method: 'POST', credentials: 'same-origin', body: new URLSearchParams({ app: slug, back: 'chat' }) });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok || !body.url) throw new Error(body.error || "Couldn't start connecting just now. Try again.");
+    location.href = body.url;
+  } catch (e) { notify(e.message); if (button) { button.disabled = false; button.textContent = `Connect ${appName(slug)}`; } }
+}
+function link(href, label) {
+  const app = HOSTED && href.match(CONNECT_RE);
+  if (app) return html`<button class="btn sm primary connect-app" onClick=${(e) => connectApp(app[1], e.currentTarget)}>Connect ${appName(app[1])}</button>`;
+  return html`<a href=${href} target="_blank" rel="noopener">${label}</a>`;
 }
 function inline(text) {
   return text.split(/(`[^`\n]+`)/g).map((seg, i) => {
@@ -571,7 +592,7 @@ function inline(text) {
     return parts.map((part, j) => {
       if (j % 3 === 1) return null;
       if (j % 3 === 2) { const label = parts[j - 1];
-        return /^https?:\/\//.test(part) ? html`<a href=${part} target="_blank" rel="noopener">${label}</a>` : isPath(part) || part.startsWith('/') ? fileLink(part, isPath(label) ? label.replace(/\/$/, '').split('/').pop() : label) : label; }
+        return /^https?:\/\//.test(part) ? link(part, label) : isPath(part) || part.startsWith('/') ? fileLink(part, isPath(label) ? label.replace(/\/$/, '').split('/').pop() : label) : label; }
       return words(part);
     });
   });
