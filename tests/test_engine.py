@@ -444,7 +444,7 @@ async def test_keys_reach_only_their_agent_and_never_the_screen(engine, tmp_path
     if os.name != "nt":  # Windows has no owner-only file modes; the user's own folder keeps them private there
         assert oct((store / "keys.json").stat().st_mode & 0o777) == "0o600" and oct(store.stat().st_mode & 0o777) == "0o700"
     session = engine._chat_session("reader")
-    assert session is not first and session.env_fn() == {"STRIPE_KEY": "rk_live_supersecret123", "KEN_CHAT": "reader"}
+    assert session is not first and session.env_fn() == {"STRIPE_KEY": "rk_live_supersecret123", "KEN_CHAT": "reader", "BASH_DEFAULT_TIMEOUT_MS": "30000", "BASH_MAX_TIMEOUT_MS": "30000"}
     assert engine._chat_session("brand").env_fn() == {"KEN_CHAT": "brand"}
     prompt = engine.system("reader")
     assert "$STRIPE_KEY" in prompt and "firebase.json" in prompt and "supersecret" not in prompt
@@ -459,7 +459,7 @@ async def test_ken_itself_gets_keys_tools_and_an_editable_about(engine):
     engine.tools = lambda only, backend: {t: {} for t in sorted(only)}
     engine.set_key(HOME, "OPENAI_KEY", "sk-proj-abcdef123456")
     s = engine._chat_session(HOME)
-    assert s.env_fn() == {"OPENAI_KEY": "sk-proj-abcdef123456", "KEN_CHAT": "home"} and set(s.mcp_fn()) == {"browser", "email", "calendar"}
+    assert s.env_fn() == {"OPENAI_KEY": "sk-proj-abcdef123456", "KEN_CHAT": "home", "BASH_DEFAULT_TIMEOUT_MS": "30000", "BASH_MAX_TIMEOUT_MS": "30000"} and set(s.mcp_fn()) == {"browser", "email", "calendar"}
     assert "$OPENAI_KEY" in engine.system(HOME) and "abcdef" not in engine.system(HOME)
     assert engine.mask(HOME, "sk-proj-abcdef123456") == "••••••"
     engine.set_tools_use(HOME, ["browser"])  # an old switch: Ken itself still uses everything connected
