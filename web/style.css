@@ -649,6 +649,9 @@ ol.conn-steps li { margin: 2px 0; }
 /* Report a problem: the flag in the header, the dialog's attachments, and the Stop pill while recording. */
 .report-link { display: inline-grid; place-items: center; width: 38px; height: 38px; padding: 0; border: 0; border-radius: var(--r-pill); background: none; color: var(--muted); }
 .report-link:hover { background: var(--well); color: var(--ink); }
+.chat-list-foot > .report-link { margin-left: auto; } /* Settings left; the flag and Discord together on the right */
+.chat-list-foot > .report-link + .report-link { margin-left: 0; }
+.report-link:has(> svg[fill="currentColor"]):hover { color: #5865f2; }
 .report-attach { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .report-files { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--s3); }
 .report-files figure { position: relative; margin: 0; }
