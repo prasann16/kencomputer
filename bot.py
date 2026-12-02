@@ -1236,6 +1236,8 @@ async def send_chunked(update: Update, text: str, quote: bool = True) -> None:
 
 async def keep_typing(update: Update, stop: asyncio.Event) -> None:
     while not stop.is_set():
+        if ENGINE is not None and HOME in ENGINE.handed:  # the reply became a background job: Ken isn't typing any more
+            return
         try:
             await update.effective_chat.send_action(ChatAction.TYPING)
         except Exception:
