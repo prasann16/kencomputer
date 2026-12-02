@@ -300,6 +300,68 @@ def _retime(t: float, pieces: list[list]) -> float:
     return best[1]
 
 
+def _shown(t0: float, t1: float, pieces: list, speed: float) -> list[tuple[float, float, float, float]]:
+    """The source seconds a cut's timeline shows from t0 to t1, in the order it shows them, each with the part it's in."""
+    out, pos = [], 0.0
+    for a, b, *_ in pieces:
+        length = (b - a) / speed
+        lo, hi = max(t0, pos), min(t1, pos + length)
+        if lo < hi:
+            out.append((a + (lo - pos) * speed, a + (hi - pos) * speed, a, b))
+        pos += length
+    return out
+
+
+def _on_new_cut(s: float, e: float, part: tuple[float, float], pieces: list, speed: float) -> list[tuple[float, float]]:
+    """Where source seconds s to e of an old part are on a new cut's timeline: (start, length), in the part that's the
+    old one now (the one sharing most of its seconds). Parts next to each other can share a moment of the source (the
+    breath at a cut), so going by the seconds alone could find a moment twice."""
+    best, pos, at = None, 0.0, []
+    for a, b, *_ in pieces:
+        shared = min(b, part[1]) - max(a, part[0])
+        if shared > 0 and (best is None or shared > best[0]):
+            best = (shared, a, b, pos)
+        pos += (b - a) / speed
+    if not best:
+        return []
+    _, a, b, pos = best
+    lo, hi = max(s, a), min(e, b)
+    return [(pos + (lo - a) / speed, (hi - lo) / speed)] if lo < hi else []
+
+
+def _move_with_the_cut(props: dict, old: dict, pieces: list, speed: float, duration: float) -> list[str]:
+    """Cutting again moves the graphics, push-ins and whip pans with what they were over, the way an editor's timeline
+    does: each starts where the first of its moment still in the cut now is, and lasts as long as what's left of it
+    (a clip removed from under it shortens it; a clip moved takes it along). One that ran to the end of the reel runs
+    to the new end. One over nothing that's still in the cut goes; returns what went."""
+    o_pieces, o_speed, o_end = old["pieces"], old.get("speed", 1.0), props.get("durationSeconds", 0)
+    gone = []
+
+    def move(item: dict) -> dict | None:
+        kept = [k for s, e, a, b in _shown(item["start"], item["end"], o_pieces, o_speed) for k in _on_new_cut(s, e, (a, b), pieces, speed)]
+        if not kept:
+            return None
+        start = kept[0][0]
+        end = duration if item["end"] >= o_end - 0.05 else min(duration, start + sum(n for _, n in kept))
+        return {**item, "start": round(start, 4), "end": round(max(end, start + 1 / FPS), 4)}
+
+    graphics = []
+    for g in props.get("graphics", []):
+        moved = move(g)
+        if moved:
+            graphics.append(moved)
+        else:
+            gone.append(f"{g.get('type')} at {g['start']:.1f}s")
+    if "graphics" in props:
+        props["graphics"] = graphics
+    if "zooms" in props:
+        props["zooms"] = [z for z in map(move, props["zooms"]) if z]
+    if "chapters" in props:
+        at = [move({"start": c, "end": c + 1 / FPS}) for c in props["chapters"]]
+        props["chapters"] = [c["start"] for c in at if c and c["start"] > 0]
+    return gone
+
+
 def _framing(pieces: list[list], speed: float) -> tuple[list[float], list[dict]]:
     """Where the jump cuts are, and each part's framing (normal or punched in). The framing comes from the part's
     own place in the source, not from how many cuts came before, so dropping one sentence doesn't change the look
@@ -350,10 +412,10 @@ def _parse_keep(spec: str, count: int) -> list[tuple[int, int]]:
         a, b = int(a), int(b or a)
         if not 0 <= a <= b < count:
             raise SystemExit(f"{part}: words are numbered 0 to {count - 1}.")
-        if keep and a <= keep[-1][1]:
-            raise SystemExit(f"{part}: keep their order. Ranges go in the order they were said, without overlapping.")
+        if any(a <= y and x <= b for x, y in keep):
+            raise SystemExit(f"{part}: overlaps another range. Each word can be kept once.")
         keep.append((a, b))
-    return keep
+    return keep  # in the order they play: a range moved earlier moves that clip
 
 
 CUT_VERSION = 3  # bump when the picture of a part changes, so no part from an older cut is reused
@@ -444,7 +506,7 @@ def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: boo
     words = json.loads(src.with_suffix(".words.json").read_text())
     if not spec:
         say(_listing(words))
-        say(f"\nCut with: --video-cut {folder} <word ranges, like 0-40,45-80, or all> [--speed 1.1]")
+        say(f"\nCut with: --video-cut {folder} <word ranges in the order they play, like 0-40,45-80, or all> [--speed 1.1]")
         return
     if not 0.8 <= speed <= 1.3:
         raise SystemExit("--speed should be between 0.8 and 1.3; faster sounds rushed.")
@@ -465,6 +527,11 @@ def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: boo
     # words earlier (spelling, emphasis) carry over when a reel is cut again.
     props_path = folder / "props.json"
     props = json.loads(props_path.read_text()) if props_path.exists() else {}
+    try:
+        old = json.loads((folder / "cutlist.json").read_text())
+        old = old if old.get("source") == _identity(src) and old.get("pieces") else None
+    except (OSError, ValueError):
+        old = None
     before = {w["i"]: w for w in props.get("words", []) if "i" in w}
     timed = []
     for i in dict.fromkeys(i for a, b in keep for i in range(a, b + 1)):
@@ -475,6 +542,7 @@ def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: boo
         timed.append(word)
     cuts, framing = _framing(pieces, speed)
     duration = sum(b - a for a, b, _ in pieces) / speed
+    gone = _move_with_the_cut(props, old, pieces, speed, duration) if old else []
     props.update({"video": "cut.mp4", "durationSeconds": round(duration, 4), "words": timed, "cuts": cuts, "framing": framing})
     if not zoom:
         props["style"] = {**props.get("style", {}), "zoomCuts": False}
@@ -484,6 +552,8 @@ def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: boo
                                                      "version": CUT_VERSION, "source": _identity(src), "video": _identity(out)}))
     say(f"{out}: {duration:.1f}s from {length:.1f}s. Its words, timed on the new video, are in {props_path}"
         " (fix any misheard word there).")
+    if old:
+        say("Graphics moved with what they were over." + (f" These were only over what's no longer in the cut, so they're gone: {', '.join(gone)}." if gone else ""))
     say("\nThe reel's script (/ marks a cut):\n" + " / ".join(" ".join(words[i]["w"] for i in range(a, b + 1)) for a, b in keep) + "\n")
     hard = _hard_edges(pieces, loud)
     if hard:

@@ -16,7 +16,7 @@ import { createTikTokStyleCaptions } from "@remotion/captions";
 import { openBrowser, renderFrames, renderMedia, selectComposition } from "@remotion/renderer";
 
 import { cachedBundle, oneAtATime, placements } from "./lib.mjs";
-import { baseHash, captionKey, encodePieces, FPS, H, hash, joinPieces, LONG_GRAPHIC, planClips, planPieces, probeJson, readCutlist, shapeKey, steadyFootage, TAIL, W } from "./plan.mjs";
+import { baseHash, captionKey, encodePieces, FPS, H, hash, joinPieces, LONG_GRAPHIC, PIECE, planClips, planPieces, probeJson, readCutlist, shapeKey, steadyFootage, TAIL, W } from "./plan.mjs";
 
 const args = process.argv.slice(2);
 const plan = args.includes("--plan");
@@ -91,13 +91,15 @@ const span = (g) => {
   return { a, length: Math.max(1, Math.round((g.end - g.start) * FPS)), shown: Math.min(total, a + Math.max(1, Math.round((g.end - g.start) * FPS))) - a };
 };
 const shapeFile = (g) => join(shapes, `${shapeKey(g, style)}.json`);
-const remembered = (g) => {
+const shapeOf = (g) => {
   try {
-    return JSON.parse(readFileSync(shapeFile(g), "utf8")).free === true;
+    const s = JSON.parse(readFileSync(shapeFile(g), "utf8"));
+    return s.v === 2 ? s : null;  // checked before "steady" was: ask again
   } catch {
     return null;
   }
 };
+const remembered = (g) => shapeOf(g)?.free ?? null;
 const toAsk = graphics.filter((g) => g.still !== true && span(g).a < total && span(g).shown >= LONG_GRAPHIC && remembered(g) === null);
 if (toAsk.length) {
   await lockOnce();
@@ -122,16 +124,32 @@ if (toAsk.length) {
         rmSync(dir, { recursive: true, force: true });
         return bytes;
       };
-      let free = true;
+      let free = true, steady = false;
       try {
         for (const at of [Math.floor(length / 2), length - TAIL - 1].filter((f) => f >= 0)) {
           if (!(await frameAt(length, at)).equals(await frameAt(length + 10 * FPS, at))) free = false;
         }
+        // Steady: every 10th frame from the end of its first piece to its tail looks the same.
+        if (free && length >= 2 * PIECE + TAIL) {
+          const inputProps = { ...props, graphics: [g], hook: undefined, title: undefined };
+          const composition = await selectComposition({ serveUrl, id: "GraphicsLayer", inputProps, puppeteerInstance: browser });
+          const dir = join(shapes, `.steady-${process.pid}`);
+          rmSync(dir, { recursive: true, force: true });
+          await renderFrames({
+            serveUrl, composition: { ...composition, props: inputProps }, inputProps, puppeteerInstance: browser, imageFormat: "png",
+            outputDir: dir, frameRange: [a + PIECE, a + Math.min(span(g).shown, length - TAIL) - 1], everyNthFrame: 10,
+            onStart: () => {}, onFrameUpdate: () => {}, concurrency, logLevel: "error",
+          });
+          const frames = readdirSync(dir).filter((f) => f.endsWith(".png")).map((f) => readFileSync(join(dir, f)));
+          steady = frames.length > 1 && frames.every((f) => f.equals(frames[0]));
+          rmSync(dir, { recursive: true, force: true });
+        }
       } catch (e) {
         free = false;
+        steady = false;
         console.log(`couldn't check graphic ${g.type} (${e.message}); drawing it whole`);
       }
-      writeFileSync(shapeFile(g), JSON.stringify({ free }));
+      writeFileSync(shapeFile(g), JSON.stringify({ free, steady, v: 2 }));
     }
   } finally {
     await browser.close({ silent: true });
@@ -141,7 +159,7 @@ if (toAsk.length) {
 
 // ---- Graphics: a clip per graphic and one for the hook (see planClips in plan.mjs).
 const hook = props.hook ?? props.title;
-const clips = planClips({ graphics, props, total, dir: join(layers, "graphics"), lengthFree: (g) => remembered(g) === true }).map((c) => {
+const clips = planClips({ graphics, props, total, dir: join(layers, "graphics"), lengthFree: (g) => remembered(g) === true, steady: (g) => shapeOf(g)?.steady === true }).map((c) => {
   const small = c.file.replace(/\.mov$/, ".webm");
   return { ...c, file: c.still || existsSync(c.file) || !existsSync(small) ? c.file : small };
 });

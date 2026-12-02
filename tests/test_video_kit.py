@@ -72,8 +72,9 @@ def test_keep_ranges_and_listing():
     assert v._parse_keep("all", 6) == [(0, 5)]
     with pytest.raises(SystemExit):
         v._parse_keep("3-9", 6)
-    with pytest.raises(SystemExit, match="keep their order"):
-        v._parse_keep("4-5,0-2", 6)
+    assert v._parse_keep("4-5,0-2", 6) == [(4, 5), (0, 2)]  # moved: plays in this order
+    with pytest.raises(SystemExit, match="overlaps"):
+        v._parse_keep("0-3,2-4", 6)
     w = [{"w": "Hi.", "s": 0, "e": 0.3}, {"w": "So", "s": 1.5, "e": 1.7}, {"w": "yes", "s": 1.7, "e": 2}]
     assert v._listing(w) == "[0:00.0] 0:Hi.\n   (pause 1.2s)\n[0:01.5] 1:So 2:yes"
 
@@ -195,3 +196,44 @@ def test_webpack_cache_is_off():
     """Its name includes outDir, which changes with every bundle, so it was never read and only filled the disk."""
     src = (KIT / "lib.mjs").read_text()
     assert "enableCaching: false" in src and 'rmSync(resolve("node_modules/.cache/webpack")' in src
+
+
+def test_cutting_again_moves_graphics_with_what_they_were_over():
+    # Three clips of the source, 10 s each at normal speed: 0-10 shows 100-110, 10-20 shows 200-210, 20-30 shows 300-310.
+    old = {"pieces": [[100, 110], [200, 210], [300, 310]], "speed": 1.0}
+    reel = lambda: {"durationSeconds": 30, "graphics": [
+        {"type": "chip", "start": 0.1, "end": 30},     # the whole reel
+        {"type": "card", "start": 12, "end": 15},      # over the middle clip
+        {"type": "list", "start": 22, "end": 26},      # over the last clip
+        {"type": "span", "start": 8, "end": 22}],      # across all three
+        "zooms": [{"start": 23, "end": 25}], "chapters": [20]}
+    at = lambda props: {g["type"]: (g["start"], g["end"]) for g in props["graphics"]}
+
+    # The middle clip removed: what was after it moves up 10 s; the card over it goes; the span loses its middle.
+    props = reel()
+    gone = v._move_with_the_cut(props, old, [[100, 110, True], [300, 310, True]], 1.0, 20)
+    assert gone == ["card at 12.0s"]
+    assert at(props) == {"chip": (0.1, 20), "list": (12, 16), "span": (8, 12)}
+    assert props["zooms"] == [{"start": 13, "end": 15}] and props["chapters"] == [10]
+
+    # The last two clips swapped: the list travels with its clip, the card with its.
+    props = reel()
+    v._move_with_the_cut(props, old, [[100, 110, True], [300, 310, True], [200, 210, True]], 1.0, 30)
+    assert at(props)["list"] == (12, 16) and at(props)["card"] == (22, 25)
+
+    # The ending 5 s longer: the chip still runs to the end; nothing else moves.
+    props = reel()
+    assert v._move_with_the_cut(props, old, [[100, 110, True], [200, 210, True], [300, 315, True]], 1.0, 35) == []
+    assert at(props) == {"chip": (0.1, 35), "card": (12, 15), "list": (22, 26), "span": (8, 22)}
+
+    # Faster speech (1.1x): the same moments, sooner.
+    props = reel()
+    v._move_with_the_cut(props, old, [[100, 110, True], [200, 210, True], [300, 310, True]], 1.1, 30 / 1.1)
+    assert at(props)["card"] == (round(12 / 1.1, 4), round(15 / 1.1, 4))
+
+    # Parts next to each other sharing a moment of the source (the breath at a cut, as in the Day 1 reel): a graphic
+    # follows its own part, not every part with those seconds in it.
+    old = {"pieces": [[100, 110.4], [110, 120], [200, 210]], "speed": 1.0}
+    props = {"durationSeconds": 30.4, "graphics": [{"type": "find", "start": 10.4, "end": 20.4}]}
+    v._move_with_the_cut(props, old, [[110, 120, True], [200, 210, True]], 1.0, 20)
+    assert props["graphics"] == [{"type": "find", "start": 0, "end": 10}]
