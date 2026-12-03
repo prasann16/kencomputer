@@ -56,3 +56,16 @@ def test_a_chat_left_open_gets_fresh_photo_links():
     assert "onError=${refreshLibrary}" in photos
     refresh = js.split("function refreshLibrary()", 1)[1].split("\n}", 1)[0]
     assert "fetch(LIB + 'list'" in refresh and "indexLibrary(l)" in refresh and "< 60000) return" in refresh
+
+
+def test_a_code_box_wraps_and_has_its_own_copy():
+    # A post Ken put in a code box couldn't be copied on a phone (one long line scrolling sideways). The box wraps
+    # and its Copy button takes only what's inside, whatever Ken writes in it.
+    js = (WEB / "app.js").read_text()
+    md = js.split("function md(text)", 1)[1].split("\n}", 1)[0]
+    assert "<${CodeBox} code=" in md
+    box = js.split("function CodeBox(", 1)[1].split("\n}", 1)[0]
+    assert "navigator.clipboard.writeText(code)" in box
+    css = (WEB / "style.css").read_text()
+    pre = next(l for l in css.splitlines() if l.startswith(".txt pre {"))
+    assert "white-space: pre-wrap" in pre and "overflow-x: auto" not in pre

@@ -626,7 +626,13 @@ function tables(text) {
 }
 function md(text) {
   return String(text || '').split(/```[^\n]*\n?([\s\S]*?)```/g).map((block, i) =>
-    i % 2 ? html`<pre><code>${block.replace(/\n$/, '')}</code></pre>` : prose(block));
+    i % 2 ? html`<${CodeBox} code=${block.replace(/\n$/, '')}/>` : prose(block));
+}
+// A code box in a message: its lines wrap (no sideways scrolling on a phone) and Copy takes just what's in it.
+function CodeBox({ code }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => navigator.clipboard.writeText(code).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }, () => {});
+  return html`<div class="code-box"><pre><code>${code}</code></pre><button type="button" class="code-copy" onClick=${copy}>${copied ? 'Copied' : 'Copy'}</button></div>`;
 }
 
 // A notes file as a page: headings, bullet and numbered lists and paragraphs, with the same inline markdown.
