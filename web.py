@@ -41,6 +41,16 @@ APPS_KEEP_S = 60
 _APPS_KEPT: dict = {}
 
 
+def read_only(path: Path) -> None:
+    """What they send stays as they sent it: readable, never overwritten. Ken once ran an ffmpeg command with two inputs
+    in the wrong order and wrote another video over the clip they had just uploaded (owner, 2026-12-03). Ken still
+    reads, cuts and copies it; a command that tries to write over it fails instead."""
+    try:
+        path.chmod(0o444)
+    except OSError:
+        pass
+
+
 def load_token(home: Path) -> str:
     """The app's access token. A hosting service that signs people in itself sets KEN_WEB_TOKEN and sends it
     as a Bearer token on every request it forwards; otherwise Ken makes one and keeps it in ~/.ken/web-token."""
@@ -914,6 +924,7 @@ class WebApp:
                         f.write(chunk)
                 dest = self.engine.new_file_path(pid, part.filename)
                 temp.replace(dest)
+                read_only(dest)
             except BaseException:
                 temp.unlink(missing_ok=True)
                 raise
@@ -992,6 +1003,7 @@ class WebApp:
             return _json({"error": "Part of the file is missing. Try attaching it again."}, 409)
         dest = self.engine.new_file_path(pid, info["name"])
         part.replace(dest)
+        read_only(dest)
         meta.unlink(missing_ok=True)
         if not attach and request.query.get("attach") != "1":
             self._spawn(self.engine.files_dropped(pid, [dest.name]))
@@ -1012,6 +1024,7 @@ class WebApp:
                 return _json({"error": f"{src.name} is too big to attach."}, 413)
             dest = self.engine.new_file_path(pid, src.name)
             await asyncio.to_thread(shutil.copyfile, src, dest)
+            read_only(dest)
             saved.append(dest.name)
         if request.query.get("attach") != "1":
             self._spawn(self.engine.files_dropped(pid, saved))
