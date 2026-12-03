@@ -134,4 +134,4 @@ def test_link_gives_an_app_a_public_address_for_a_file(monkeypatch, tmp_path, ca
 def test_the_posting_skill_hands_files_over_our_way():
     skill = (Path(__file__).resolve().parent.parent / "skills" / "posting" / "SKILL.md").read_text()
     assert "--library link <file>" in skill and "--apps-file" in skill and "%23" in skill
-    assert "Never upload their files to other file-hosting sites" in skill
+    assert "first choice for every app" in skill and "Never serve files from this computer" in skill
