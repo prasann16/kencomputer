@@ -125,7 +125,10 @@ a.clear-button { text-decoration: none; }
 /* Markdown inside messages */
 .txt code, .bubble code, .well code { padding: 1px 6px; border-radius: 6px; background: var(--track); font: .86em var(--mono); }
 .bubble code { background: color-mix(in srgb, currentColor 16%, transparent); }
-.txt pre { max-width: 100%; margin: var(--s2) 0; padding: var(--s4) var(--s5); overflow-x: auto; border-radius: var(--r-md); background: var(--well); font: var(--text-sm)/1.65 var(--mono); white-space: pre; }
+.txt pre { max-width: 100%; margin: var(--s2) 0; padding: var(--s4) var(--s5); border-radius: var(--r-md); background: var(--well); font: var(--text-sm)/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.code-box { position: relative; }
+.code-box pre { padding-top: calc(var(--s4) + 26px); }
+.code-copy { position: absolute; top: var(--s2); right: var(--s2); min-height: 28px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--bg); color: var(--ink); font: inherit; font-size: var(--text-sm); cursor: pointer; }
 .txt pre code { padding: 0; background: none; font-size: inherit; }
 /* Tables wrap only between words (not letter by letter on a phone) and scroll sideways when too wide. */
 .table { max-width: 100%; margin: var(--s1) 0; overflow-x: auto; white-space: normal; overflow-wrap: normal; }
