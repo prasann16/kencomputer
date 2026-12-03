@@ -931,3 +931,28 @@ def test_a_chats_long_commands_carry_on_and_a_jobs_run_as_long_as_they_take(engi
     chat, job = engine._session_env(HOME), engine._session_env(HOME, job=True)
     assert chat["KEN_HOLD_AFTER"] == "25" and chat["KEN_HELD_DIR"] == str(engine.held_dir) and chat["KEN_CHAT"] == HOME
     assert "KEN_HOLD_AFTER" not in job and job["KEN_CHAT"] == HOME
+
+async def test_an_upload_appears_in_the_chat_only_once_it_has_all_arrived(engine, tmp_path, aiohttp_client):
+    # Ken, already working in a chat, looked at a clip that was still arriving and saw 7 MB of it (owner, 2026-12-03):
+    # a small upload comes in under a hidden name and takes its real one in one step at the end.
+    import aiohttp
+    from web import WebApp
+    app = WebApp(engine, tmp_path, rev="abc")
+    client = await aiohttp_client(app.build())
+    await client.get(f"/login?token={app.token}", allow_redirects=False)
+    files = engine.files_dir(HOME)
+    seen_mid_way = []
+
+    async def body():
+        yield b"a" * 200_000
+        await asyncio.sleep(0.2)
+        seen_mid_way.append(sorted(p.name for p in files.iterdir() if p.is_file()) if files.exists() else [])
+        yield b"b" * 200_000
+
+    form = aiohttp.FormData()
+    form.add_field("file", body(), filename="clip.mp4", content_type="video/mp4")
+    r = await client.post("/api/chats/home/files?attach=1", data=form)
+    assert r.status == 200 and (await r.json())["saved"] == ["clip.mp4"]
+    assert seen_mid_way == [[]]  # nothing under a real name while it was arriving
+    assert (files / "clip.mp4").read_bytes() == b"a" * 200_000 + b"b" * 200_000
+    assert not list(files.rglob("*.arriving"))  # nothing left behind
