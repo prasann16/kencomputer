@@ -2514,8 +2514,9 @@ def library_prompt() -> str:
         f"when you're done. After you've looked at one, save a line on what's in it: `{KEN_CMD} --library note <id> "
         "<what's in it>`, so the next search finds it. Something you made that they'll want to keep (a finished reel): "
         f"`{KEN_CMD} --library add <file>`. To show them the ones you picked (so they see the photos, not names or ids): "
-        f"`{KEN_CMD} --library show <id> …`, then say what you chose and why. Never remove anything from it; they do "
-        "that in the app's Library."
+        f"`{KEN_CMD} --library show <id> …`, then say what you chose and why. An app that fetches a file from a link "
+        f"(posting to Instagram, Threads or TikTok): `{KEN_CMD} --library link <file>` gives one that works for 24 hours; "
+        "never put their files on other hosting sites. Never remove anything from it; they do that in the app's Library."
     ) + (roll_prompt() if ROLL_ON else "")
 
 

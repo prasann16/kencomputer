@@ -1,6 +1,7 @@
 """Their Library on Ken's side (library.py): reading when and where a photo or video was taken, naming the place here
 (offline), what Ken's search shows, and staying out of the way where there's no Library."""
 import json
+from pathlib import Path
 
 import library
 from places import place_name
@@ -112,3 +113,25 @@ def test_library_since_counts_what_came_in(monkeypatch):
     assert bot.library_since(1_790_000_000) == ""
     monkeypatch.setattr(bot, "LIBRARY_ON", False)
     assert bot.library_since(1_790_000_000) == ""
+
+
+def test_link_gives_an_app_a_public_address_for_a_file(monkeypatch, tmp_path, capsys):
+    # Posting to Instagram (or Threads, TikTok) takes a link to the file, not the file: Ken keeps it in their Library and
+    # gets a link anyone can open for a while, instead of a stranger's file host (owner, 2026-12-03).
+    f = tmp_path / "reel.mp4"
+    f.write_bytes(b"video")
+    asked = []
+    monkeypatch.setattr(library, "add", lambda p: "0123456789abcdef")
+    monkeypatch.setattr(library, "call", lambda path, body=None, **kw: asked.append(path) or {"url": "https://site/m/abc.123.sig", "hours": 24})
+    assert library.main(["link", str(f)], tmp_path) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == "https://site/m/abc.123.sig" and "24 hours" in out
+    assert asked == ["link?id=0123456789abcdef"]
+    assert library.main(["link", "0123456789abcdef", "--hours", "48"], tmp_path) == 0  # one already in their Library
+    assert asked[-1] == "link?id=0123456789abcdef&hours=48"
+
+
+def test_the_posting_skill_hands_files_over_our_way():
+    skill = (Path(__file__).resolve().parent.parent / "skills" / "posting" / "SKILL.md").read_text()
+    assert "--library link <file>" in skill and "--apps-file" in skill and "%23" in skill
+    assert "Never upload their files to other file-hosting sites" in skill

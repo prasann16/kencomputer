@@ -306,7 +306,9 @@ def main(args: list[str], home: Path) -> int:
        ken --library thumb <id> [<id> …]                → its small thumbnail, to look at quickly
        ken --library note <id> <what's in it>
        ken --library add <file> [<file> …]              → saved into their Library
-       ken --library show <id> [<id> …]                 → those photos or clips appear in the chat, for them to see"""
+       ken --library show <id> [<id> …]                 → those photos or clips appear in the chat, for them to see
+       ken --library link <file or id> [--hours N]      → a link anyone can open for 24 hours (or N, up to 72): for apps
+                                                          that fetch the file themselves, like posting to Instagram"""
     if not args or args[0] in ("-h", "--help", "help"):
         print(main.__doc__)
         return 0
@@ -377,6 +379,15 @@ def main(args: list[str], home: Path) -> int:
         if cmd == "note" and len(rest) >= 2:
             call("note", {"id": rest[0], "note": " ".join(rest[1:])})
             print("Noted.")
+            return 0
+        if cmd == "link" and rest:
+            hours = next((rest[i + 1] for i, a in enumerate(rest) if a == "--hours" and i + 1 < len(rest)), "")
+            what = rest[0]
+            item_id = what if re.fullmatch(r"[0-9a-f]{16}", what) else add(Path(what))
+            r = call(f"link?id={item_id}" + (f"&hours={urllib.parse.quote(hours)}" if hours else ""))
+            print(r["url"])
+            print(f"Anyone with this link can open it for {r.get('hours', 24)} hours. Use it only to hand the file to an app "
+                  "(it's kept in their Library).")
             return 0
         if cmd == "add" and rest:
             for f in rest:
