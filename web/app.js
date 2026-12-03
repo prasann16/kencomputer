@@ -447,8 +447,8 @@ function LibraryPage({ toast, show = 'all', onChanged }) {
           <span class="lib-check" role="checkbox" aria-checked=${picked.has(it.id)} onClick=${(e) => { e.stopPropagation(); toggle(it.id); }}>${picked.has(it.id) ? Icon.check : ''}</span>
         </button>`)}</div></section>`; })}`}
     ${picked.size > 0 && html`<div class="lib-bar" role="toolbar">${confirming
-      ? html`<span>Remove ${picked.size === 1 ? 'this' : `these ${picked.size}`}?</span><button onClick=${() => setConfirming(false)}>Cancel</button><button class="strong" onClick=${() => remove([...picked])}>Remove</button>`
-      : html`<span>${picked.size} selected</span><button onClick=${() => download(chosen)}>Download</button><button onClick=${() => setConfirming(true)}>Remove</button><button class="strong ink" onClick=${() => { attachFromLibrary(chosen.map(libItem)); location.hash = '#/'; }}>Use with Ken</button>`}</div>`}
+      ? html`<span>Delete ${picked.size === 1 ? 'this' : `these ${picked.size}`} for good? It can’t be undone.</span><button onClick=${() => setConfirming(false)}>Cancel</button><button class="strong" onClick=${() => remove([...picked])}>Delete</button>`
+      : html`<span>${picked.size} selected</span><button onClick=${() => download(chosen)}>Download</button><button onClick=${() => setConfirming(true)}>Delete</button><button class="strong ink" onClick=${() => { attachFromLibrary(chosen.map(libItem)); location.hash = '#/'; }}>Use with Ken</button>`}</div>`}
     ${over && html`<div class="lib-drop" aria-hidden="true"><span>Drop to add</span></div>`}
     ${item && html`<${LibraryViewer} items=${shown} at=${open} onAt=${setOpen} onClose=${() => setOpen(null)} onDownload=${(it) => download([it])} onRemove=${(it) => remove([it.id])}/>`}
   </div>`;
@@ -472,8 +472,8 @@ function LibraryViewer({ items, at, onAt, onClose, onDownload, onRemove }) {
     <div class="lib-v-media">${it.kind === 'video' ? html`<video key=${it.id} src=${it.url} poster=${it.thumb || undefined} controls playsinline autoplay onClick=${(e) => e.stopPropagation()}></video>` : html`<img key=${it.id} src=${src} alt="" onClick=${(e) => e.stopPropagation()}/>`}</div>
     <div class="lib-v-foot" onClick=${(e) => e.stopPropagation()}>
       <span class="lib-v-cap"><b>${it.place || (it.kind === 'video' ? 'Video' : 'Photo')}</b><small>${it.when}</small></span>
-      ${asking ? html`<span class="lib-v-acts"><button onClick=${() => setAsking(false)}>Cancel</button><button class="strong" onClick=${() => onRemove(it)}>Remove</button></span>`
-        : html`<span class="lib-v-acts"><button onClick=${() => onDownload(it)}>${Glyph('download')} Download</button>${onRemove && html`<button onClick=${() => setAsking(true)}>${Glyph('trash')} Remove</button>`}<button class="strong ink" onClick=${() => { attachFromLibrary([libItem(it)]); onClose(); location.hash = '#/'; }}>Use with Ken</button></span>`}
+      ${asking ? html`<span class="lib-v-acts"><button onClick=${() => setAsking(false)}>Cancel</button><span>Delete for good?</span><button class="strong" onClick=${() => onRemove(it)}>Delete</button></span>`
+        : html`<span class="lib-v-acts"><button onClick=${() => onDownload(it)}>${Glyph('download')} Download</button>${onRemove && html`<button onClick=${() => setAsking(true)}>${Glyph('trash')} Delete</button>`}<button class="strong ink" onClick=${() => { attachFromLibrary([libItem(it)]); onClose(); location.hash = '#/'; }}>Use with Ken</button></span>`}
     </div>
   </div>`;
 }
