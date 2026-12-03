@@ -257,6 +257,12 @@ def apps_mcp() -> dict:
     url, token = os.environ.get("KEN_APPS_MCP_URL", ""), os.environ.get("KEN_APPS_MCP_TOKEN", "")
     if not url.startswith("https://") or not token:
         return {}
+    # Through this computer's own server, which hands files over to the tools (web.py apps_mcp, apps_files.py), when
+    # it's there; straight to the host otherwise.
+    local = KEN_HOME / "web-token"
+    if "/box/apps-mcp" in url and local.is_file() and (mine := local.read_text().strip()):
+        port = os.environ.get("KEN_WEB_PORT", "7777")
+        return {"apps": {"type": "http", "url": f"http://127.0.0.1:{port}/api/apps-mcp", "headers": {"Authorization": f"Bearer {mine}"}}}
     return {"apps": {"type": "http", "url": url, "headers": {"Authorization": f"Bearer {token}"}}}
 
 

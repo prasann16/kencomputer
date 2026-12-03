@@ -408,7 +408,11 @@ def test_a_missing_file_or_a_refusal_is_said_plainly(own_apps, monkeypatch, caps
 
 def test_the_file_line_is_in_kens_instructions_only_where_files_work(own_apps, monkeypatch):
     import bot
+    # Through this computer's own server when it's there (it hands files over: apps_files.py), else straight there.
+    (bot.KEN_HOME / "web-token").unlink(missing_ok=True)
     assert bot.apps_mcp()["apps"]["url"] == f"{SITE}/box/apps-mcp"
+    (bot.KEN_HOME / "web-token").write_text("t" * 30 + "\n")
+    assert bot.apps_mcp()["apps"] == {"type": "http", "url": "http://127.0.0.1:7777/api/apps-mcp", "headers": {"Authorization": "Bearer " + "t" * 30}}
     assert "--apps-file <path> <TOOL_SLUG>" in bot.build_system()
     monkeypatch.setenv("KEN_APPS_MCP_URL", "https://api.agent37.com/mcp/composio")
     assert "--apps-file" not in bot.build_system()
