@@ -19,6 +19,9 @@ class Long(FakeSession):
         if "busy in the main chat" in self.system():  # the side reply to a new message
             await on_text("4")
             return "4"
+        if "name pieces of work" in self.system():  # its pill's name
+            await on_text("Finding contract leads.")
+            return "Finding contract leads."
         self.busy = True
         try:
             await on_text("Looking now.")
@@ -62,7 +65,7 @@ async def test_a_long_reply_becomes_a_job_and_the_chat_is_free(engine, long_repl
     assert engine.chat_working(HOME) and not engine.list_runs(active=True)  # a short reply: just the chat
     await asyncio.sleep(0.2)
     [run] = engine.list_runs(active=True)
-    assert run["project"] == HOME and run["source"] == "chat" and run["title"] == "find me contract leads"
+    assert run["project"] == HOME and run["source"] == "chat" and run["title"] == "Finding contract leads"  # named, not their words
     assert not engine.chat_working(HOME) and engine.chat_view(HOME)["busy"] is False  # screens: the pill, a free chat
     ev = long_replies()
     assert any(e["type"] == "chat.busy" and e.get("busy") is False for e in ev)

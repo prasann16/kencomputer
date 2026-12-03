@@ -585,6 +585,7 @@ class Engine:
         self.chats: dict[str, object] = {}
         self.chat_locks: dict[str, asyncio.Lock] = {}
         self.handed: dict[str, str] = {}  # chat → the background job its long reply became (TURN_BACKGROUND_AFTER)
+        self._naming: set[asyncio.Task] = set()  # those jobs' names being written (_name_handed)
         self.chat_tasks: set[asyncio.Task] = set()
         self.chat_tools: dict[str, float] = {}  # when each open agent chat last read its tools.json
         self.home_cwd = self.home / "work"
@@ -1958,6 +1959,44 @@ class Engine:
         self.emit("run.started", project=pid, run=rid)
         self.broadcast("chat.busy", pid, busy=False)
         log.info("chat %s: the reply went past %ss, carrying on as background job %s", pid, TURN_BACKGROUND_AFTER, rid)
+        # Its own task: the reply ending (which cancels this one) mustn't cut the naming short.
+        naming = asyncio.create_task(self._name_handed(pid, rid, asked))
+        self._naming.add(naming)
+        naming.add_done_callback(self._naming.discard)
+
+    async def _name_handed(self, pid: str, rid: str, asked: str) -> None:
+        """Its pill gets a short name for the work, the way Ken names the jobs it starts itself: their message alone
+        reads oddly ("oh you did continue sorry"). Until the name comes, or if it doesn't, the pill shows their message."""
+        context = "\n".join(f"{m['role']}: {m.get('text', '')[:600]}" for m in self.messages(pid, limit=8))
+        cwd = self.home_cwd if pid == HOME else self.workdir(self.get_agent(pid))
+        session = self.brain_for(pid).session(
+            cwd=str(cwd), system=lambda: "You name pieces of work for a to-do list. Reply with only the name.",
+            model_fn=lambda: self.model_for(pid), mcp_fn=lambda: {}, env_fn=lambda: self._session_env(pid))
+        said: list[str] = []
+
+        async def on_text(t: str) -> None:
+            said.append(t)
+
+        try:
+            await asyncio.wait_for(until_idle(session, session.ask(
+                f"Conversation:\n{context}\n\nThe assistant is now working on their last message: {asked[:1000]}\n\n"
+                "Name that work in 3 to 6 plain words, like a task on a to-do list (for example: Redesigning the story "
+                "image, Posting to LinkedIn and X, Finding contract leads). Only the name: no quotes, no full stop.",
+                on_text)), 90)
+        except Exception as e:
+            log.warning("naming background job %s failed: %s", rid, e)
+        finally:
+            self.record_usage(session, pid, "chat")
+            await session.close()
+        name = next((line for line in " ".join(said).strip().splitlines() if line.strip()), "").strip().strip('"\'*.').strip()
+        if not name or len(name) > 80 or name == "NOTHING_TO_SAY":
+            return
+        try:
+            self._run_row(rid)
+        except KeyError:
+            return  # gone meanwhile (its chat removed)
+        self._set_run(rid, title=name)
+        self.emit("run.named", project=pid, run=rid, title=name)
 
     def _handed_back(self, pid: str, outcome: str, last: str) -> None:
         """The reply that became a background job ended: its pill ends. What it said is already in the chat."""
