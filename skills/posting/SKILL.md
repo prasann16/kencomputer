@@ -17,19 +17,22 @@ description: Posting to their own social accounts through their connected apps (
 
 ## Handing over a photo or video
 
-- **The app wants a link to the file** (Instagram's `image_url` or `video_url`, Threads, TikTok, Facebook, LinkedIn's
-  `video_url`): `<ken> --library link <file>` keeps it in their Library and prints a link anyone can open for 24 hours.
-  Pass that link. Never upload their files to other file-hosting sites.
-- **The app wants the file itself** (YouTube uploads, LinkedIn pictures, email attachments): `<ken> --apps-file <file>
-  <TOOL_NAME>` prints the object to pass as the tool's file field. If it says that isn't available, their apps need the
-  one-time update: ask them to tap Update in Settings → Apps.
+First look at the tool's fields:
+- **It has a file field** (like `video_file`, `image_file`, `file`): `<ken> --apps-file <file> <TOOL_NAME>` prints the
+  object to pass in it. This is the first choice for every app (Instagram posts and stories, YouTube, LinkedIn
+  pictures, attachments). If it says that isn't available, their apps need the one-time update: ask them to tap Update
+  in Settings → Apps.
+- **It only takes a link** (like `video_url`, `image_url`): `<ken> --library link <file>` keeps it in their Library and
+  prints a link anyone can open for 24 hours. Pass that link.
+- Never serve files from this computer, open ports or tunnels, or put their files on other file-hosting sites.
 
 ## Each app
 
 - **Instagram**: needs a Business or Creator account (if the tools say it isn't one, tell them how to switch in the
-  Instagram app: Settings → Account type). Two steps: make the post with the link, wait until the video has finished
-  processing (check its status), then publish it.
-- **LinkedIn**: a video goes up from its link first, then the post that uses it. A picture goes through `--apps-file`.
+  Instagram app: Settings → Account type). Two steps: make the post or story (with the file, or the link), wait until
+  the video has finished processing (check its status), then publish it.
+- **LinkedIn**: a video goes up first (its file, or its link), then the post that uses it. A picture goes through
+  `--apps-file`.
 - **X**: posting and reading their bookmarks only, and no links in posts.
 - **YouTube**: `--apps-file` with the upload tool. Shorts are vertical and under 3 minutes. Use the privacy they asked
   for (unlisted when unsure).
