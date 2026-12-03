@@ -155,6 +155,7 @@ import httpx
 from dotenv import load_dotenv
 
 import crash
+import llm_bridge
 import runtimes
 
 from brains import ClaudeBrain
@@ -197,7 +198,9 @@ if os.name == "nt":
     os.environ.pop("TZ", None)
 elif os.environ.get("TZ"):
     tzset()  # a time zone saved in .env (set from the app on a computer in the cloud)
-use_included_ai()  # a plan's included AI, unless they've connected their own Claude
+# A plan's included AI, unless they've connected their own Claude. Or, for evals and, later, model choice: another
+# model through Ken's translator when KEN_BRIDGE_MODEL and AGENT37_LLM_PROXY_URL are both set (llm_bridge.py).
+use_included_ai()
 
 ALLOWED_USER_ID = int(os.environ.get("ALLOWED_USER_ID", "0"))
 WORKSPACE = Path(os.environ.get("WORKSPACE", str(KEN_HOME / "work")))
@@ -2607,7 +2610,7 @@ async def start_engine() -> WebApp | None:
     codex_setup = CodexOnboarding(KEN_HOME, lambda: brain_connected("codex"), voice_ready)
     await codex_setup.refresh()
     setup = BrainOnboarding({
-        "claude": Onboarding(KEN_HOME, lambda: bool(os.environ.get("ANTHROPIC_API_KEY") or get_oauth_token() or included_ai_key()),
+        "claude": Onboarding(KEN_HOME, lambda: bool(os.environ.get("ANTHROPIC_API_KEY") or get_oauth_token() or included_ai_key() or llm_bridge.on()),
                              lambda: brain_connected("claude"), voice_ready),
         "codex": codex_setup,
     }, lambda: ENGINE.backend(HOME), fresh=lambda: not BORN_FLAG.exists())

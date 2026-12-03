@@ -244,7 +244,9 @@ class ClaudeSession(Session):
         # On Ken AI credits while their own Claude stays connected (picked in Settings → AI): their own sign-in and key
         # are blanked for Claude Code (it treats an empty one as not set), so only the credits are used or charged.
         self._on_credits = included_ai_in_use()
-        credits = {"CLAUDE_CODE_OAUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""} if self._on_credits else {}
+        # The same on another model through Ken's translator (llm_bridge.py): their own Claude is never used or charged.
+        import llm_bridge
+        credits = {"CLAUDE_CODE_OAUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""} if self._on_credits or llm_bridge.on() else {}
         model = self.model_fn()
         env = {**(self.env_fn() if self.env_fn else {}), **credits, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
         options = ClaudeAgentOptions(

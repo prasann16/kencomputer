@@ -24,6 +24,7 @@ from typing import Callable
 
 from aiohttp import WSMsgType, web
 
+import llm_bridge
 import runtimes
 from engine import HOME, Engine, _library_on
 
@@ -246,7 +247,11 @@ class WebApp:
         auth = request.headers.get("Authorization", "")
         if auth.startswith("Bearer "):
             given = auth[7:]
-        return bool(given) and hmac.compare_digest(given.encode(), self.token.encode())
+        if bool(given) and hmac.compare_digest(given.encode(), self.token.encode()):
+            return True
+        # Claude Code talking to Ken's model bridge (llm_bridge.py) sends its key as x-api-key, not as a Bearer token.
+        key = request.headers.get("x-api-key", "") if request.path.startswith("/api/llm/") else ""
+        return bool(key) and hmac.compare_digest(key.encode(), self.token.encode())
 
     @web.middleware
     async def auth_mw(self, request: web.Request, handler):
@@ -1468,6 +1473,9 @@ class WebApp:
         r.add_get("/api/library", self.library)
         r.add_post("/api/chats", self.new_chat)
         r.add_route("*", "/api/apps-mcp", self.apps_mcp)
+        # Claude Code on another model (llm_bridge.py): it's pointed here and its requests are translated on the way.
+        r.add_post("/api/llm/v1/messages", llm_bridge.messages)
+        r.add_post("/api/llm/v1/messages/count_tokens", llm_bridge.count)
         r.add_get("/api/chats/{pid}", self.chat)
         r.add_get("/api/chats/{pid}/runtime", self.chat_runtime)
         r.add_put("/api/chats/{pid}/runtime", self.chat_runtime)
