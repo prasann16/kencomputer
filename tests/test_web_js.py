@@ -76,5 +76,12 @@ def test_a_bar_over_the_chat_until_their_apps_are_moved_and_reconnected():
     # /account/apps/status.json) that opens Settings → Apps, with Later for the day. Asked again on coming back.
     js = (WEB / "app.js").read_text()
     assert "fetch('/account/apps/status.json'" in js and "addEventListener('visibilitychange', back)" in js
-    bar = js.split('<div class="apps-bar"', 1)[1].split("</div>`}", 1)[0]
+    bar = js.split('${appsNote && !appsLater && html`<div class="apps-bar"', 1)[1].split("</div>`}", 1)[0]
     assert "openSettings('apps')" in bar and "'Update apps'" in bar and "'Reconnect'" in bar and "apps-bar-later" in bar
+
+
+def test_settings_shows_the_apps_bar_too_except_on_the_apps_tab():
+    js = (WEB / "app.js").read_text()
+    assert "current !== 'apps' && html`<${AppsNote}" in js
+    note = js.split("function AppsNote(", 1)[1].split("\n}", 1)[0]
+    assert "fetch('/account/apps/status.json'" in note and "onClick=${onGo}" in note
