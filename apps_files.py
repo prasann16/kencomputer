@@ -18,7 +18,7 @@ ROOTS = (Path(os.environ.get("KEN_HOME", str(Path.home() / ".ken"))).expanduser(
 
 
 def _local_file(value: object) -> Path | None:
-    if not isinstance(value, str) or not value.startswith(("/", "~/")) or "\n" in value or len(value) > 1000:
+    if not isinstance(value, str) or "\n" in value or len(value) > 1000 or not (value.startswith("~") or Path(value).is_absolute()):
         return None
     try:
         p = Path(value).expanduser().resolve()
