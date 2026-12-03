@@ -901,17 +901,21 @@ class WebApp:
                 break
             if not part.filename:
                 continue
-            dest = self.engine.new_file_path(pid, part.filename)
+            # Arrives under a hidden name and takes its real one only once it's all here, in one step: Ken, already
+            # working in this chat, saw a clip half-arrived ("only about 7 MB reached me", owner, 2026-12-03).
+            temp = self._pieces(pid) / f"{secrets.token_hex(8)}.arriving"
             size = 0
             try:
-                with open(dest, "wb") as f:
+                with open(temp, "wb") as f:
                     while chunk := await part.read_chunk(1 << 16):
                         size += len(chunk)
                         if size > MAX_UPLOAD:
                             raise web.HTTPRequestEntityTooLarge(max_size=MAX_UPLOAD, actual_size=size)
                         f.write(chunk)
+                dest = self.engine.new_file_path(pid, part.filename)
+                temp.replace(dest)
             except BaseException:
-                dest.unlink(missing_ok=True)
+                temp.unlink(missing_ok=True)
                 raise
             saved.append(dest.name)
         if saved and request.query.get("attach") != "1":
