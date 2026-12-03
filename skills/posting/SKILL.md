@@ -33,7 +33,9 @@ First look at the tool's fields:
   the video has finished processing (check its status), then publish it.
 - **LinkedIn**: a video goes up first (its file, or its link), then the post that uses it. A picture goes through
   `--apps-file`.
-- **X**: posting and reading their bookmarks only, and no links in posts.
+- **X**: posting and reading their bookmarks only, and no links in posts. Reading bookmarks costs real money (X's
+  price, from their credits): one read is their 10 newest, about 5¢. Say that before reading, read once per ask, and
+  read more only when they ask for more ("another 5¢").
 - **YouTube**: `--apps-file` with the upload tool. Shorts are vertical and under 3 minutes. Use the privacy they asked
   for (unlisted when unsure).
 - **TikTok, Threads**: only if connected. If not, say so and offer the post ready to upload themselves.
