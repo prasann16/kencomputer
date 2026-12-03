@@ -874,4 +874,7 @@ ol.conn-steps li { margin: 2px 0; }
 .rename-emoji .np-input { text-align: center; font-size: 20px; }
 
 /* A Connect button in a message (a connect link from Ken): on its own line, so it reads as the thing to tap */
-.txt .connect-app { display: inline-flex; margin: 6px 0; }
+.txt .connect-card { display: flex; align-items: center; gap: var(--s3); width: fit-content; max-width: 100%; margin: var(--s2) 0; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); }
+.txt .connect-card img { width: 22px; height: 22px; border-radius: 5px; flex: none; }
+.txt .connect-name { font-weight: 600; font-size: var(--text-sm); margin-right: var(--s2); }
+.txt .connect-card .connect-app { min-height: 30px; padding: 0 14px; border: 1px solid var(--ink); border-radius: var(--r-pill); background: var(--ink); color: var(--bg); font-size: var(--text-sm); }

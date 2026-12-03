@@ -589,11 +589,12 @@ async function connectApp(slug, button) {
     const body = await r.json().catch(() => ({}));
     if (!r.ok || !body.url) throw new Error(body.error || "Couldn't start connecting just now. Try again.");
     location.href = body.url;
-  } catch (e) { notify(e.message); if (button) { button.disabled = false; button.textContent = `Connect ${appName(slug)}`; } }
+  } catch (e) { notify(e.message); if (button) { button.disabled = false; button.textContent = 'Connect'; } }
 }
 function link(href, label) {
   const app = HOSTED && href.match(CONNECT_RE);
-  if (app) return html`<button class="btn sm primary connect-app" onClick=${(e) => connectApp(app[1], e.currentTarget)}>Connect ${appName(app[1])}</button>`;
+  // A card on its own line (the app's logo and name, then Connect), not a black pill in the middle of a sentence.
+  if (app) return html`<span class="connect-card"><img src=${'/app-logos/' + app[1]} alt="" width="22" height="22" loading="lazy"/><span class="connect-name">${appName(app[1])}</span><button class="btn sm connect-app" aria-label=${'Connect ' + appName(app[1])} onClick=${(e) => connectApp(app[1], e.currentTarget)}>Connect</button></span>`;
   return html`<a href=${href} target="_blank" rel="noopener">${label}</a>`;
 }
 function inline(text) {
