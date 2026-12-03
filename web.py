@@ -736,6 +736,36 @@ class WebApp:
             text = f.read(100001)
         return _json({"text": text[:100000], "truncated": len(text) > 100000})
 
+    async def apps_mcp(self, request):
+        """Ken's apps tools, on their way to the host's apps server (KEN_APPS_MCP_URL): a file on this computer named
+        in a call becomes what the tool can take (apps_files.py), so no AI has to work out how. Everything else passes
+        through as it is, answers streamed back."""
+        import aiohttp
+        import apps_files
+        url, token = os.environ.get("KEN_APPS_MCP_URL", ""), os.environ.get("KEN_APPS_MCP_TOKEN", "")
+        if not url.startswith("https://") or not token:
+            return _json({"error": "no apps server"}, 404)
+        body = await request.read()
+        if request.method == "POST" and body:
+            try:
+                msg = json.loads(body)
+                if await asyncio.to_thread(apps_files.rewrite, msg):
+                    body = json.dumps(msg).encode()
+            except ValueError:
+                pass
+        keep = ("Accept", "Content-Type", "Mcp-Session-Id", "Mcp-Protocol-Version", "Last-Event-ID")
+        headers = {k: request.headers[k] for k in keep if k in request.headers}
+        headers["Authorization"] = f"Bearer {token}"
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=30)) as s:
+            async with s.request(request.method, url, data=body or None, headers=headers) as up:
+                out = web.StreamResponse(status=up.status, headers={k: v for k, v in up.headers.items()
+                                                                     if k.lower() in ("content-type", "mcp-session-id", "cache-control")})
+                await out.prepare(request)
+                async for chunk in up.content.iter_any():
+                    await out.write(chunk)
+                await out.write_eof()
+                return out
+
     async def new_chat(self, request):
         b = await self._body(request)
         try:
@@ -1437,6 +1467,7 @@ class WebApp:
         r.add_get("/api/chats", self.chats)
         r.add_get("/api/library", self.library)
         r.add_post("/api/chats", self.new_chat)
+        r.add_route("*", "/api/apps-mcp", self.apps_mcp)
         r.add_get("/api/chats/{pid}", self.chat)
         r.add_get("/api/chats/{pid}/runtime", self.chat_runtime)
         r.add_put("/api/chats/{pid}/runtime", self.chat_runtime)
