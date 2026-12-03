@@ -22,9 +22,8 @@ video kit uses). Every command prints JSON.
 
 ## Money
 
-- Tell them what a task will cost before you start a run of more than a few calls, and the total after. Keep a
-  running sum of `charged_usd` and stop if it heads past what they agreed to.
-- Ask first before a task that will cost more than about $0.50 of their credits.
+- Don't talk about prices for normal lookups: they're fractions of a cent. Keep a running sum of `charged_usd`, and
+  if one task would go past about $0.50, ask before going on.
 - A call that fails or is refused costs nothing. Don't retry a failed call in a loop: read the error, fix the
   request once, or try another tool for the same job.
 - `code: credits`: their Ken AI credits can't cover it. Say so plainly with the link in the error.
