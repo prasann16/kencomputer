@@ -297,8 +297,11 @@ def where_notes_for_hosted() -> None:
 
 # Hosted Ken: apps are connected on the host's Apps page, so Ken asks it rather than guessing (apps.py).
 HOSTED_APPS_PROMPT = (
-    "APPS: the `apps` tools reach their own apps (Gmail, Calendar, Drive, Slack, Notion and 1,700+ more). Never guess "
-    f"what's connected: run `{KEN_CMD} --apps` to see. When they ask for something in an app, run `{KEN_CMD} --apps "
+    "APPS: the `apps` tools reach their own apps (Gmail, Calendar, Drive, Slack, Notion and 1,700+ more). What's "
+    "connected changes at any time (they connect or remove apps in Settings, and a sign-in can expire), so check it "
+    f"fresh with `{KEN_CMD} --apps <app name>` right before you say an app is or isn't connected or use it, every "
+    "time: never from memory, an earlier message, or what they tell you. If what you see and what they say differ, "
+    f"believe the check. When they ask for something in an app, run `{KEN_CMD} --apps "
     "<app name>`: if it isn't connected, reply in one line with the Connect link it prints, exactly as printed (never "
     "an authorization link from the apps tools themselves), and stop there. You'll get a note when they've connected "
     "it; then carry on with what they asked. Before you send, post, delete or change anything in an app, show them "
