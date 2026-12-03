@@ -585,7 +585,7 @@ const appName = (slug) => APP_NAMES[slug] || slug.charAt(0).toUpperCase() + slug
 async function connectApp(slug, button) {
   if (button) { button.disabled = true; button.textContent = 'Opening…'; }
   try {
-    const r = await fetch('/account/apps/connect.json', { method: 'POST', credentials: 'same-origin', body: new URLSearchParams({ app: slug, back: 'chat' }) });
+    const r = await fetch('/account/apps/connect.json', { method: 'POST', credentials: 'same-origin', body: new URLSearchParams({ app: slug, back: 'chat', chat: parseHash().pid || 'home' }) });  // back to this chat afterwards
     const body = await r.json().catch(() => ({}));
     if (!r.ok || !body.url) throw new Error(body.error || "Couldn't start connecting just now. Try again.");
     location.href = body.url;
