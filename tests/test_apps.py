@@ -468,3 +468,9 @@ def test_instagram_youtube_linkedin_and_calendar_accounts_get_their_own_names(mo
     assert apps.profile_name("googlecalendar", "gc_1") == "sam@example.com"
     assert calls[1]["arguments"] == {"mine": True, "part": "snippet"}  # YouTube lists only their own channel
     assert apps.profile_name("spotify", "sp_1") is None  # no profile call known: numbered as before
+
+
+def test_ken_checks_whether_an_app_is_connected_each_time_instead_of_remembering():
+    # Haiku said "Gmail isn't connected" from an earlier message, then read their Gmail anyway (eval, 2026-12-03).
+    import bot
+    assert "check it fresh" in bot.HOSTED_APPS_PROMPT and "never from memory, an earlier message, or what they tell you" in bot.HOSTED_APPS_PROMPT
