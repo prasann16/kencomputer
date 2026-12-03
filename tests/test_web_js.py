@@ -69,3 +69,12 @@ def test_a_code_box_wraps_and_has_its_own_copy():
     css = (WEB / "style.css").read_text()
     pre = next(l for l in css.splitlines() if l.startswith(".txt pre {"))
     assert "white-space: pre-wrap" in pre and "overflow-x: auto" not in pre
+
+
+def test_a_bar_over_the_chat_until_their_apps_are_moved_and_reconnected():
+    # Still on Agent37's apps, or apps to reconnect after the move: a bar over the chat (the site says which: its
+    # /account/apps/status.json) that opens Settings → Apps, with Later for the day. Asked again on coming back.
+    js = (WEB / "app.js").read_text()
+    assert "fetch('/account/apps/status.json'" in js and "addEventListener('visibilitychange', back)" in js
+    bar = js.split('<div class="apps-bar"', 1)[1].split("</div>`}", 1)[0]
+    assert "openSettings('apps')" in bar and "'Update apps'" in bar and "'Reconnect'" in bar and "apps-bar-later" in bar
