@@ -46,3 +46,13 @@ def test_new_agent_ideas_fit_each_welcome_profile():
     for profile in ("founder", "creator", "freelancer", "job", "student"):
         assert sum(profile in t for t in tags) >= 5, profile
     assert {p for t in tags for p in t} == {"founder", "creator", "freelancer", "job", "student"}
+
+
+def test_a_chat_left_open_gets_fresh_photo_links():
+    # Library photo links run out after a day. A chat left open overnight showed only the words, no photo, even on
+    # new replies: the tab kept the old links. A picture that won't load (or the tab coming back) must fetch fresh ones.
+    js = (WEB / "app.js").read_text()
+    photos = js.split("function LibraryPhotos(", 1)[1].split("\nfunction ", 1)[0]
+    assert "onError=${refreshLibrary}" in photos
+    refresh = js.split("function refreshLibrary()", 1)[1].split("\n}", 1)[0]
+    assert "fetch(LIB + 'list'" in refresh and "indexLibrary(l)" in refresh and "< 60000) return" in refresh

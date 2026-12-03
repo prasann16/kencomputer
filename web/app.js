@@ -261,10 +261,21 @@ function useLibraryQueue() {
 // Their Library by id, for showing a message's photos (kept fresh wherever the list is loaded).
 const libraryIndex = new Map();
 const libraryWatch = new Set();
+let libraryAt = 0;
 function indexLibrary(r) {
+  libraryAt = Date.now();
   for (const g of r?.groups || []) for (const it of g.items) libraryIndex.set(it.id, it);
   libraryWatch.forEach((w) => w());
 }
+// The site's photo links last a day: a chat left open longer asks for fresh ones when a picture won't load,
+// or when the tab comes back after hours away.
+let libraryFetching = false;
+function refreshLibrary() {
+  if (libraryFetching || Date.now() - libraryAt < 60000) return;
+  libraryFetching = true;
+  fetch(LIB + 'list', { credentials: 'same-origin' }).then((r) => r.ok ? r.json() : null).then((l) => l && indexLibrary(l)).catch(() => {}).finally(() => { libraryFetching = false; });
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && libraryAt && Date.now() - libraryAt > 6 * 3600000) refreshLibrary(); });
 function useLibraryIndex() {
   const [, bump] = useState(0);
   useEffect(() => { const w = () => bump((n) => n + 1); libraryWatch.add(w); return () => libraryWatch.delete(w); }, []);
@@ -285,7 +296,7 @@ function LibraryPhotos({ items }) {
   return html`<div class=${'msg-photos n' + shown.length}>${shown.map((it, i) => {
     const full = index.get(it.id), pic = full ? (full.thumb || libraryPicture.get(full.id)) : null;
     return html`<button class="msg-photo" aria-label=${(it.kind === 'video' ? 'Video' : 'Photo') + (it.place ? ', ' + it.place : '')} onClick=${() => full && setOpen(known.indexOf(full))}>
-      ${pic ? html`<img src=${pic} alt="" loading="lazy"/>` : it.kind === 'file' ? html`<span class="lib-file">${Glyph('file')}<small>${it.name}</small></span>` : ''}
+      ${pic ? html`<img src=${pic} alt="" loading="lazy" onError=${refreshLibrary}/>` : it.kind === 'file' ? html`<span class="lib-file">${Glyph('file')}<small>${it.name}</small></span>` : ''}
       ${it.kind === 'video' && full?.duration && html`<span class="lib-dur">${runtime(full.duration)}</span>`}
       ${i === 3 && items.length > 4 && html`<span class="msg-more">+${items.length - 4}</span>`}</button>`;
   })}${open !== null && html`<${LibraryViewer} items=${known} at=${open} onAt=${setOpen} onClose=${() => setOpen(null)} onDownload=${(it) => { location.href = it.url + '?download'; }}/>`}</div>`;
