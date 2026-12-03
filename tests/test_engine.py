@@ -956,3 +956,8 @@ async def test_an_upload_appears_in_the_chat_only_once_it_has_all_arrived(engine
     assert seen_mid_way == [[]]  # nothing under a real name while it was arriving
     assert (files / "clip.mp4").read_bytes() == b"a" * 200_000 + b"b" * 200_000
     assert not list(files.rglob("*.arriving"))  # nothing left behind
+    import os, stat
+    assert not (files / "clip.mp4").stat().st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH)  # read-only
+    if os.name != "nt" and os.geteuid() != 0:
+        with pytest.raises(PermissionError):
+            open(files / "clip.mp4", "wb")  # nothing can write over what they sent
