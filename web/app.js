@@ -1836,6 +1836,16 @@ function PhoneSteps({ toast, onPaired }) {
 // Hosted Ken: apps are connected on the host's Apps page; this shows which are, and links there.
 // Hosted Ken's Settings → Apps: connected apps, search, and Connect, right here. The site serves Ken, so its
 // /account/*.json answers on this same address. Connect goes to the app's own sign-in, which comes back here.
+
+// Settings' own copy of the chat's apps bar: their apps need the move to the new system, or reconnecting (the site's
+// /account/apps/status.json). Opens the Apps tab, where the card and the Reconnect list are.
+function AppsNote({ onGo }) {
+  const [note, setNote] = useState(null);
+  useEffect(() => { fetch('/account/apps/status.json', { credentials: 'same-origin' }).then((r) => r.ok ? r.json() : null).then((s) => setNote(s && (s.upgrade || s.reconnect?.length) ? s : null)).catch(() => {}); }, []);
+  if (!note) return null;
+  return html`<div class="apps-bar" role="status">${note.upgrade ? 'Ken has moved to a new system for connecting your apps. Update once to keep them working: it takes a minute.' : `Reconnect ${note.reconnect.join(', ')} so Ken can use ${note.reconnect.length > 1 ? 'them' : 'it'} again.`}<button class="btn primary" onClick=${onGo}>${note.upgrade ? 'Update apps' : 'Reconnect'}</button></div>`;
+}
+
 function HostedApps() {
   const [data, setData] = useState(null), [error, setError] = useState(''), [q, setQ] = useState(''), [busy, setBusy] = useState('');
   const say = new URLSearchParams(location.search);
@@ -2174,6 +2184,7 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
   if (!Object.keys(meta).length) return html`<div class="settings-page" role="region" aria-label="Settings"><div class="sp-wrap"><header class="sp-top"><button class="sp-brand" title="Back to Ken" onClick=${onClose}><img src="/ken.svg" alt="" width="26" height="26"/>Ken</button><button class="btn primary sm" onClick=${onClose}>Back to Ken</button></header><h1 class="sp-title">Settings</h1><${WaitingForKen}/></div></div>`;
   return html`<div class="settings-page" role="region" aria-label="Settings"><div class="sp-wrap">
   <header class="sp-top"><button class="sp-brand" title="Back to Ken" onClick=${onClose}><img src="/ken.svg" alt="" width="26" height="26"/>Ken</button><button class="btn primary sm" onClick=${onClose}>Back to Ken</button></header><h1 class="sp-title">Settings</h1>
+  ${HOSTED && current !== 'apps' && html`<${AppsNote} onGo=${() => { setTab('apps'); setError(''); }}/>`}
   <nav class="sp-tabs" role="tablist" aria-label="Settings">${tabsList.map(([id, label]) => html`<button role="tab" aria-selected=${current === id} class=${current === id ? 'on' : ''} onClick=${() => { setTab(id); setError(''); }}>${label}</button>`)}</nav>
   ${HOSTED && current === 'plan' && (meta.usage ? html`<${PlanUsage} usage=${meta.usage} accountUrl=${meta.account_url}/>` : meta.account_url && html`<p class="np-note"><a class="text-action" href="/account/card?back=ken">Plan and billing</a></p>`)}
   ${section('claude', 'AI that Ken uses', html`<p class="np-help">${HOSTED ? 'Ken runs on your own Claude or ChatGPT when one is connected, and on Ken AI credits when not or when you pick them.' : 'Ken runs on your Claude or ChatGPT subscription.'}</p>
