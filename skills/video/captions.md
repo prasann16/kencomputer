@@ -26,6 +26,8 @@ Two engines. Pick by the language, not by habit.
   would take most of an hour. Each word still appears as it's said, without the reel's little rise; only Inter,
   Montserrat and Instrument Serif. No graphics: anything else drawn on it is `--video-render`. Never burn an SRT in
   with your own ffmpeg command.
+- **The full video with captions and a reel from it**: two folders (`videos/<name>-full/` and `videos/<name>/`), each
+  with its own copy of `source.*` and its words, because each cut replaces its folder's `cut.mp4` and `props.json`.
 - **Another language's subtitles:** translate the SRT yourself line by line, keeping every timestamp, or take the
   `.srt` a dub writes.
 

@@ -177,7 +177,9 @@ export function footage(work, props, a, b, fileHash) {
   }
   // Frames past the end of the cut hold its last frame; how many is part of what the piece shows.
   const end = Math.round(pos * FPS);
-  return ["cut", cutlist.version ?? 0, cutlist.source, speed, under, Math.max(0, b - Math.max(a, end)), a >= end];
+  // Where the vertical frame sat across a wide video (--x); the middle keeps the names pieces always had.
+  const x = cutlist.x ?? 0.5;
+  return ["cut", cutlist.version ?? 0, cutlist.source, speed, under, Math.max(0, b - Math.max(a, end)), a >= end, ...(x !== 0.5 ? [x] : [])];
 }
 
 const E = (x) => `(1-pow(1-clip(${x},0,1),3))`;

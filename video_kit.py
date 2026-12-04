@@ -574,7 +574,7 @@ def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: boo
 
 
 # How long an edit takes on this computer, said before they're promised a time. Rates measured on a 4-CPU Ken computer
-# (Dec 2026), scaled by this one's CPUs: cutting runs about 3x real time at 1080x1920 (slower from 4K or HDR, which
+# (Dec 2026), scaled by this one's CPUs: cutting runs about 2x real time at 1080x1920 (slower from 4K or HDR, which
 # are scaled and converted first), the reel's render about 4 minutes for a minute of reel with graphics, and
 # --video-captions about 1.6x real time.
 def _estimate(src: Path) -> str:
@@ -585,7 +585,8 @@ def _estimate(src: Path) -> str:
     except (subprocess.CalledProcessError, ValueError):
         return ""
     w, h = int(stream.get("width") or 0), int(stream.get("height") or 0)
-    if stream.get("tags", {}).get("rotate") in ("90", "-90", "270"):
+    turned = [str(stream.get("tags", {}).get("rotate", ""))] + [str(d.get("rotation", "")) for d in stream.get("side_data_list") or []]
+    if any(r.lstrip("-") in ("90", "270") for r in turned):  # phones film sideways and say so (tag or side data)
         w, h = h, w
     slow = 4 / max(1, min(8, os.cpu_count() or 4))
     heavy = 2.5 if w * h > 2_500_000 else 1.0
@@ -593,7 +594,7 @@ def _estimate(src: Path) -> str:
     minutes = lambda sec: max(1, round(sec * slow / 60))
     shape = "wider than 9:16, so the vertical frame is cut from it (--x moves it)" if w > h * 9 / 16 * 1.05 else "vertical"
     return (f"\nThis video: {length / 60:.1f} min, {w}x{h}, {shape}{', HDR' if video.is_hdr(stream) else ''}. Rough time here: "
-            f"cutting all of it about {minutes(length / 3 * heavy)} min (a part of it, less); a reel's render about "
+            f"cutting all of it about {minutes(length / 2 * heavy)} min (a part of it, less); a reel's render about "
             f"{minutes(240)} min per minute of reel; captions burned into the whole cut with --video-captions about "
             f"{minutes(length / 1.6)} min. Say these times, not a guess.")
 

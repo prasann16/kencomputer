@@ -267,7 +267,7 @@ def test_long_video_captions_keep_the_reels_place_and_size():
     assert style.startswith("Style: Cap,Montserrat Black,60,") and style.endswith(",90,90,700,1")
 
 
-@pytest.mark.skipif(not v.has_filter("ass"), reason="this ffmpeg has no libass")
+@pytest.mark.skipif(not v.has_filter("ass"), reason="no ffmpeg with libass")
 def test_long_video_captions_burn_in(tmp_path):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=270x480:r=30", "-f", "lavfi", "-i",
                     "sine=f=300", "-t", "2", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(tmp_path / "cut.mp4")], check=True)
@@ -278,6 +278,7 @@ def test_long_video_captions_burn_in(tmp_path):
     assert max(frame) > 200  # white caption text over the gray
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 def test_the_vertical_frame_can_sit_anywhere_across_a_wide_video(tmp_path):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=960x540:r=30[l];color=c=blue:s=960x540:r=30[r];[l][r]hstack",
                     "-f", "lavfi", "-i", "sine=f=300", "-t", "2", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(tmp_path / "source.mp4")], check=True)
