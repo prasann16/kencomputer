@@ -478,9 +478,9 @@ function LibraryViewer({ items, at, onAt, onClose, onDownload, onRemove }) {
   </div>`;
 }
 
-// ⋯ on a chat in the sidebar (on hover, wide screens): Edit (its Brain), Rename, Clear, Delete. It opens to the right of
+// ⋯ on a chat in the sidebar (on hover, wide screens): Brain, Rename, Clear, Delete. It opens to the right of
 // the sidebar, like a messaging app's: fixed to the window, because the list scrolls and would clip it. Ken itself
-// can't be renamed or deleted, so it only has Edit and Clear.
+// can't be renamed or deleted, so it only has Brain and Clear.
 const MENU_ICONS = {
   edit: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M8 15v4',
   rename: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z',
@@ -490,7 +490,7 @@ const MENU_ICONS = {
   open: 'M3 7V5h7l2 3h9v12H3V7Z',
   settings: 'm9 3-1 3-3 1-2 5 2 5 3 1 1 3h6l1-3 3-1 2-5-2-5-3-1-1-3H9ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
 };
-// One row of either menu: an icon and a label; `as` is 'a' for a link (Edit, Chat).
+// One row of either menu: an icon and a label; `as` is 'a' for a link (Brain, Chat).
 const MenuRow = ({ icon, label, onClick, danger, href, disabled }) => {
   const svg = html`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${MENU_ICONS[icon]}/></svg>${label}`;
   const cls = 'pop-row' + (danger ? ' danger' : '');
@@ -510,18 +510,18 @@ function RowMenu({ name, onPick, agent }) {
   useEffect(() => { if (!open) return; const close = () => setOpen(false); addEventListener('scroll', close, true); addEventListener('resize', close); return () => { removeEventListener('scroll', close, true); removeEventListener('resize', close); }; }, [open]);
   const item = (id, label, danger) => html`<${MenuRow} icon=${id} label=${label} danger=${danger} onClick=${() => pick(id)}/>`;
   return html`<div class="pop row-more" ref=${box}><button class="proj-more" aria-label=${`${name} options`} title="Options" aria-haspopup="menu" aria-expanded=${open} onClick=${toggle}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
-    ${open && at && html`<div class="pop-menu side-menu" role="menu" style=${at}>${item('edit', 'Edit')}${agent && item('rename', 'Rename…')}${item('clear', 'Clear…')}${window.kenDesktop?.openFolder && agent && item('open', 'Open in Finder')}${agent && item('delete', 'Delete…', true)}</div>`}</div>`;
+    ${open && at && html`<div class="pop-menu side-menu" role="menu" style=${at}>${item('edit', 'Brain')}${agent && item('rename', 'Rename…')}${item('clear', 'Clear…')}${window.kenDesktop?.openFolder && agent && item('open', 'Open in Finder')}${agent && item('delete', 'Delete…', true)}</div>`}</div>`;
 }
 
 // ⋯ at the top of a chat on a phone: everything the wide bar and the sidebar's ⋯ offer, so nothing is hidden on a small
-// screen: its model, Edit, Rename, Clear, Settings and Delete.
+// screen: its model, Brain, Rename, Clear, Settings and Delete.
 function ChatMenu({ pid, brain, model, catalog, onRuntime, changingBrain, connected, onClear, clearing, onPick, onSettings }) {
   const [open, setOpen, box] = usePopover();
   const pick = (id) => { setOpen(false); onPick(id); };
   return html`<div class="pop narrow-only" ref=${box}><button class="proj-more" aria-label="Chat options" title="Chat options" aria-haspopup="menu" aria-expanded=${open} onClick=${() => setOpen(!open)}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
     ${open && html`<div class="pop-menu" role="menu">
       ${model && !model.credits && html`<div class="pop-model narrow-only"><${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/></div>`}
-      <${MenuRow} icon=${brain ? 'chat' : 'edit'} label=${brain ? 'Chat' : 'Edit'} href=${chatHref(pid, !brain)} onClick=${() => setOpen(false)}/>
+      <${MenuRow} icon=${brain ? 'chat' : 'edit'} label=${brain ? 'Chat' : 'Brain'} href=${chatHref(pid, !brain)} onClick=${() => setOpen(false)}/>
       ${onPick && html`<${MenuRow} icon="rename" label="Rename…" onClick=${() => pick('rename')}/>`}
       ${connected && !brain && html`<${MenuRow} icon="clear" label="Clear…" disabled=${clearing} onClick=${() => { setOpen(false); onClear(); }}/>`}
       ${onPick && window.kenDesktop?.openFolder && html`<${MenuRow} icon="open" label="Open in Finder" onClick=${() => pick('open')}/>`}
@@ -1551,7 +1551,7 @@ function ChatHeader({ onClear, clearing, model, catalog, onRuntime, changingBrai
     ${brain && html`<a class="clear-button wide-only" href=${chatHref(pid)}>‹ Back to chat</a>`}
     ${status && html`<span class="ken-status" role="status"><i></i>${status}${onRetry && html` · <button class="text-action" onClick=${onRetry}>Try again</button>`}</span>`}
     <div class="chat-tools">${!brain && !title && phone !== null && phone !== undefined && html`<${PhoneButton} linked=${phone} onOpen=${onPhone}/>`}
-      ${!brain && html`<span class="chat-tools wide-only"><a class="clear-button chat-brain" href=${chatHref(pid, true)} title="Its goal, memory and files">Edit</a>${model && html`<${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/>`}${connected && html`<button class="clear-button" disabled=${clearing} title="Start a fresh conversation; keep memory and files" onClick=${onClear}>Clear</button>`}</span>`}
+      ${!brain && html`<span class="chat-tools wide-only"><a class="clear-button chat-brain" href=${chatHref(pid, true)} title="Its goal, memory and files">Brain</a>${model && html`<${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/>`}${connected && html`<button class="clear-button" disabled=${clearing} title="Start a fresh conversation; keep memory and files" onClick=${onClear}>Clear</button>`}</span>`}
       <${ChatMenu} pid=${pid} brain=${brain} model=${model} catalog=${catalog} onRuntime=${onRuntime} changingBrain=${changingBrain} connected=${connected} onClear=${onClear} clearing=${clearing} onSettings=${onSettings} onPick=${title ? onProjectMenu : null}/><button class="clear-button wide-only" onClick=${onSettings}>Settings</button></div>
   </header>`;
 }
@@ -2170,6 +2170,14 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
   useEffect(() => { api('/api/limits').then(setLimits).catch(() => {}); }, []);  // their plans' limits, from replies (no AI call)
   useEffect(() => { api('/api/privacy').then(setPrivacy).catch(() => {}); if (!HOSTED) api('/api/about/home').then((a) => setTools(a.tools)).catch((e) => setTools(e)); }, []);
   const share = async (on) => { setError(''); try { setPrivacy(await api('/api/privacy', { method: 'PUT', json: { share: on } })); } catch (e) { setError(e.message); } };
+  // Hosted: emails with Ken's scheduled results (the morning brief…), on or off (the site keeps it; off by default with the phone app).
+  const [jobEmails, setJobEmails] = useState(null);
+  useEffect(() => { if (HOSTED) fetch('/account/emails.json', { credentials: 'same-origin' }).then((r) => r.ok ? r.json() : Promise.reject()).then(setJobEmails).catch(() => {}); }, []);
+  const emailJobs = async (on) => {
+    setError('');
+    try { const r = await fetch('/account/emails', { method: 'POST', credentials: 'same-origin', body: new URLSearchParams({ on: on ? '1' : '0' }) }); if (!r.ok) throw new Error(); setJobEmails(await r.json()); toast(on ? "Ken's scheduled results will come by email too." : "No more emails with Ken's scheduled results."); }
+    catch { setError("Couldn't change that just now. Try again in a minute."); }
+  };
   const row = (icon, title, text, right, body) => html`<div class="conn"><div class="conn-row"><span class="conn-icon">${icon}</span><div class="conn-text"><b>${title}</b><span>${text}</span></div><div class="conn-right">${right}</div></div>${body}</div>`;
   const on = (label) => html`<span class="conn-on"><i></i>${label}</span>`;
   const icon = (d) => html`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d=${d}/></svg>`;
@@ -2227,6 +2235,9 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
       meta.logout_url && html`<a class="btn sm light" href=${meta.logout_url}>Sign out</a>`)}
     ${row(icon('M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z'), 'Appearance', 'Light, dark, or the same as your computer.',
       html`<div class="segmented" role="radiogroup" aria-label="Appearance">${[['system', 'Auto'], ['light', 'Light'], ['dark', 'Dark']].map(([id, label]) => html`<button role="radio" aria-checked=${appearance === id} onClick=${() => window.kenTheme.setPreference(id)}>${label}</button>`)}</div>`)}
+    ${jobEmails && row(icon('M3 6h18v12H3zM3 6l9 7 9-7'), 'Email me scheduled results',
+      jobEmails.app ? "Like the morning brief. You already get them on the Ken app." : 'Like the morning brief, to your sign-in email.',
+      html`<input class="job-switch" type="checkbox" role="switch" aria-label="Email me scheduled results" checked=${jobEmails.on} onChange=${(e) => emailJobs(e.target.checked)}/>`)}
     ${privacy && row(icon('M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'), 'Share anonymous crash reports and usage',
       html`Helps fix bugs and shows which features get used: counts like “a job ran” and how much AI each one used. Never what you say, your files or your logins. <a class="text-action" href="https://kencomputer.dev/privacy" target="_blank" rel="noopener">Exactly what's sent</a>`,
       html`<input class="job-switch" type="checkbox" role="switch" aria-label=${privacy.share ? 'On' : 'Off'} checked=${privacy.share} onChange=${(e) => share(e.target.checked)}/>`)}
