@@ -14,7 +14,7 @@ if "--ken-mcp" in sys.argv[1:]:
     mcp_main()
     raise SystemExit(0)
 
-if sys.argv[1:2] in (["--video-setup"], ["--video-cut"], ["--video-render"], ["--video-stills"], ["--video-colors"]):  # Ken sets up Remotion the first time it's needed
+if sys.argv[1:2] in (["--video-setup"], ["--video-cut"], ["--video-render"], ["--video-captions"], ["--video-stills"], ["--video-colors"]):  # Ken sets up Remotion the first time it's needed
     import os
     from pathlib import Path
 
@@ -335,8 +335,8 @@ def video_prompt() -> str:
         return ""
     return (
         "VIDEO: `ffmpeg` is installed, for cutting only: trims, joins, crops to 9:16, converting. Anything drawn "
-        "on a video (captions, subtitles, hook text, titles, graphics) is always Remotion, through the video "
-        "skill's kit, never ffmpeg (no subtitles or drawtext filter). To turn a video or podcast into clips: "
+        "on a video (captions, subtitles, hook text, titles, graphics) goes through the video skill's kit (Remotion; "
+        "captions on a long video: its --video-captions), never your own ffmpeg subtitles or drawtext filter. To turn a video or podcast into clips: "
         "`transcribe_media` gives the transcript with timestamps; pick the strongest moments; cut each one with "
         "ffmpeg, then caption it with the kit. Never change the original; save clips next to it. "
         "Show them the clips before anything is posted. "

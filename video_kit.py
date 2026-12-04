@@ -5,11 +5,13 @@ what's in it, so a fix redraws only what changed. Remotion is set up the first t
 its own Node, the kit's packages and the Chrome it draws with, all in <home>/tools (about 750 MB).
 
     ken --video-cut <folder>                     the numbered transcript of <folder>/source.*, to pick what to keep
-    ken --video-cut <folder> 0-40,45-80 [--speed 1.1] [--no-zoom]
+    ken --video-cut <folder> 0-40,45-80 [--speed 1.1] [--no-zoom] [--x 0.3]
                                                  cut to those words, in the order said (or `all`): cut.mp4 and props.json
     ken --video-colors <folder>                  the colours in the footage (most present first) and a light and a dark from the room
     ken --video-stills <folder> 1.5 9 24         a few frames of the reel, side by side in checks/sheet.jpg
     ken --video-render <folder> [--plan]      reel.mp4; a change redraws only what it changed (--plan: how much it would draw)
+    ken --video-captions <folder> [--out x.mp4]  captioned.mp4: cut.mp4 with its words burned in by ffmpeg, minutes
+                                                 instead of an hour for a long video (captions only, no graphics)
     ken --video-setup                            set up Remotion now (safe to repeat)
 """
 from __future__ import annotations
@@ -23,6 +25,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
 
@@ -426,7 +429,7 @@ def _jobs() -> int:
     return max(1, min(4, (os.cpu_count() or 2) // 2))
 
 
-def _cut_video(folder: Path, src: Path, pieces: list[list], speed: float, say=print) -> int:
+def _cut_video(folder: Path, src: Path, pieces: list[list], speed: float, say=print, x: float = 0.5) -> int:
     """cut.mp4 from the parts. Each part's picture is encoded on its own and kept in .cut/ by what it is (the source,
     where, how fast), so cutting again (a new ending, a sentence dropped, the same words) only encodes the parts that
     are new, and the parts are joined as they are. The sound is made whole every time, so no join clicks. Returns how
@@ -436,7 +439,9 @@ def _cut_video(folder: Path, src: Path, pieces: list[list], speed: float, say=pr
     store = folder / ".cut"
     store.mkdir(exist_ok=True)
     source = _identity(src)
-    files = [store / (hashlib.sha256(json.dumps([CUT_VERSION, source, a, b, speed]).encode()).hexdigest()[:24] + ".mp4")
+    # Where the 9:16 frame sits across a wider video (0 left edge, 0.5 middle, 1 right edge); the middle keeps the
+    # names parts always had, so cuts made before this was a choice are still reused.
+    files = [store / (hashlib.sha256(json.dumps([CUT_VERSION, source, a, b, speed, *([x] if x != 0.5 else [])]).encode()).hexdigest()[:24] + ".mp4")
              for a, b, _ in pieces]
     todo = [(a, b, f) for (a, b, _), f in zip(pieces, files) if not f.exists()]
     # HDR phone footage is tone-mapped to normal colours in each part, after the crop so it's done at 1080x1920
@@ -459,7 +464,7 @@ def _cut_video(folder: Path, src: Path, pieces: list[list], speed: float, say=pr
         # no missing frames. Phones tag their videos "rotate 90°"; the frames come out upright, so the tag is dropped.
         r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", str(src), "-an", "-vf",
                             f"setpts=(PTS-STARTPTS)/{speed},fps={FPS},scale=1080:1920:force_original_aspect_ratio=increase:out_range=tv,"
-                            f"crop=1080:1920,setsar=1,{colour},sidedata=delete:type=DISPLAYMATRIX,tpad=stop_mode=clone:stop={n}",
+                            f"crop=1080:1920:(iw-1080)*{x}:(ih-1920)/2,setsar=1,{colour},sidedata=delete:type=DISPLAYMATRIX,tpad=stop_mode=clone:stop={n}",
                             "-frames:v", str(n), "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-g", str(2 * FPS), *tags, str(tmp)],
                            capture_output=True, text=True)
         if r.returncode:
@@ -494,20 +499,31 @@ def _cut_video(folder: Path, src: Path, pieces: list[list], speed: float, say=pr
     return len(pieces) - len(todo)
 
 
-def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: bool = True) -> None:
-    """Without `spec`, the numbered transcript to choose from. With it, cut.mp4 (vertical 1080x1920, 30 fps,
-    loudness-normalised) and props.json with every kept word timed on it, keeping anything else already there."""
+def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: bool = True, x: float | None = None) -> None:
+    """Without `spec`, the numbered transcript to choose from and how long the edit will take. With it, cut.mp4
+    (vertical 1080x1920, 30 fps, loudness-normalised) and props.json with every kept word timed on it, keeping anything
+    else already there. `x` is where the vertical frame sits across a wider video (0 left, 0.5 middle, 1 right);
+    left out, it stays where the last cut of this video put it."""
     src = _source(folder)
     words = json.loads(src.with_suffix(".words.json").read_text())
     if not spec:
         say(_listing(words))
-        say(f"\nCut with: --video-cut {folder} <word ranges in the order they play, like 0-40,45-80, or all> [--speed 1.1]")
+        say(f"\nCut with: --video-cut {folder} <word ranges in the order they play, like 0-40,45-80, or all> [--speed 1.1] [--x 0.5]")
+        say(_estimate(src))
         return
     if not 0.8 <= speed <= 1.3:
         raise SystemExit("--speed should be between 0.8 and 1.3; faster sounds rushed.")
     length = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(src)],
                                   capture_output=True, text=True, check=True).stdout.strip())
     keep = _parse_keep(spec, len(words))
+    if x is None:
+        try:
+            last = json.loads((folder / "cutlist.json").read_text())
+            x = float(last.get("x", 0.5)) if last.get("source") == _identity(src) else 0.5
+        except (OSError, ValueError):
+            x = 0.5
+    if not 0 <= x <= 1:
+        raise SystemExit("--x is where the vertical frame sits across the video: 0 (left edge) to 1 (right edge), 0.5 the middle.")
     loud = _loud(src)
     pieces = _pieces(words, keep, _quiet_runs(loud), loud, length)
     if not pieces:
@@ -515,7 +531,7 @@ def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: boo
     # Whole frames per part, so every cut lands exactly on a frame.
     pieces = [[a, round(min(length, a + max(1, round((b - a) / speed * FPS)) / FPS * speed), 4), real] for a, b, real in pieces]
     out = folder / "cut.mp4"
-    done = _cut_video(folder, src, pieces, speed, say)
+    done = _cut_video(folder, src, pieces, speed, say, x)
     say(f"Cut {src.name} into {len(pieces)} parts" + (f" ({done} of them kept from the last cut)" if done else "") + ".")
 
     # Every word in a kept range is on the new timeline, so nothing they say goes uncaptioned. Fixes made to the
@@ -544,7 +560,7 @@ def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: boo
     props_path.write_text(json.dumps(props, indent=1))
     # What cut.mp4 is made of, so a render can tell which seconds of the reel stayed the same after cutting again.
     (folder / "cutlist.json").write_text(json.dumps({"keep": spec, "speed": speed, "pieces": [[a, b] for a, b, _ in pieces],
-                                                     "version": CUT_VERSION, "source": _identity(src), "video": _identity(out)}))
+                                                     "version": CUT_VERSION, "source": _identity(src), "video": _identity(out), "x": x}))
     say(f"{out}: {duration:.1f}s from {length:.1f}s. Its words, timed on the new video, are in {props_path}"
         " (fix any misheard word there).")
     if old:
@@ -555,6 +571,165 @@ def cut(folder: Path, spec: str | None, say=print, speed: float = 1.0, zoom: boo
         near = lambda t: min(range(len(words)), key=lambda i: min(abs(words[i]["s"] - t), abs(words[i]["e"] - t)))
         say("These cuts land mid-speech and will sound abrupt; cut at a pause instead, or keep the word: "
             + ", ".join(f"near {near(t)}:{words[near(t)]['w']} ({_stamp(t)})" for t in hard))
+
+
+# How long an edit takes on this computer, said before they're promised a time. Rates measured on a 4-CPU Ken computer
+# (Dec 2026), scaled by this one's CPUs: cutting runs about 2x real time at 1080x1920 (slower from 4K or HDR, which
+# are scaled and converted first), the reel's render about 4 minutes for a minute of reel with graphics, and
+# --video-captions about 1.6x real time.
+def _estimate(src: Path) -> str:
+    stream = video.video_stream(src)
+    try:
+        length = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(src)],
+                                      capture_output=True, text=True, check=True).stdout.strip())
+    except (subprocess.CalledProcessError, ValueError):
+        return ""
+    w, h = int(stream.get("width") or 0), int(stream.get("height") or 0)
+    turned = [str(stream.get("tags", {}).get("rotate", ""))] + [str(d.get("rotation", "")) for d in stream.get("side_data_list") or []]
+    if any(r.lstrip("-") in ("90", "270") for r in turned):  # phones film sideways and say so (tag or side data)
+        w, h = h, w
+    slow = 4 / max(1, min(8, os.cpu_count() or 4))
+    heavy = 2.5 if w * h > 2_500_000 else 1.0
+    heavy *= 1.5 if video.is_hdr(stream) else 1.0
+    minutes = lambda sec: max(1, round(sec * slow / 60))
+    shape = "wider than 9:16, so the vertical frame is cut from it (--x moves it)" if w > h * 9 / 16 * 1.05 else "vertical"
+    return (f"\nThis video: {length / 60:.1f} min, {w}x{h}, {shape}{', HDR' if video.is_hdr(stream) else ''}. Rough time here: "
+            f"cutting all of it about {minutes(length / 2 * heavy)} min (a part of it, less); a reel's render about "
+            f"{minutes(240)} min per minute of reel; captions burned into the whole cut with --video-captions about "
+            f"{minutes(length / 1.6)} min. Say these times, not a guess.")
+
+
+def _ass_time(t: float) -> str:
+    cs = max(0, round(t * 100))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def _ass_colour(css: str, alpha: int = 0) -> str:
+    """#RRGGBB as ASS's &HAABBGGRR."""
+    css = css.lstrip("#")
+    if len(css) == 3:
+        css = "".join(c * 2 for c in css)
+    try:
+        r, g, b = int(css[0:2], 16), int(css[2:4], 16), int(css[4:6], 16)
+    except ValueError:
+        r = g = b = 255
+    return f"&H{alpha:02X}{b:02X}{g:02X}{r:02X}"
+
+
+BUNDLED_FONTS = {"inter": "Inter", "montserrat": "Montserrat Black", "montserrat black": "Montserrat Black", "instrument serif": "Instrument Serif"}
+
+
+def _pages(words: list[dict], within_ms: float) -> list[list[dict]]:
+    """Words grouped into the pages the reel shows, the way @remotion/captions' TikTok-style pages do it: a word
+    joins the page while it starts within `within_ms` of the page's first word."""
+    pages: list[list[dict]] = []
+    for w in words:
+        if pages and (w["start"] - pages[-1][0]["start"]) * 1000 < within_ms:
+            pages[-1].append(w)
+        else:
+            pages.append([w])
+    return pages
+
+
+def captions_ass(props: dict, width: int, height: int) -> tuple[str, str]:
+    """The ASS file that draws the reel's captions as the kit's Remotion captions look (each word appears as it's
+    said, emphasized words larger in the accent), and the font it asked for that isn't one of the bundled ones (or "")."""
+    style = props.get("style") or {}
+    asked = str(style.get("font") or "Inter")
+    font = BUNDLED_FONTS.get(asked.strip().lower(), "Inter")
+    missing = "" if asked.strip().lower() in BUNDLED_FONTS else asked
+    scale = width / 1080
+    size = round((style.get("captionSize") or 62) * 1.2 * scale)  # ASS sizes run smaller than CSS pixels
+    text = _ass_colour(str(style.get("textColor") or "#FFFFFF"))
+    accent = _ass_colour(str(style.get("accent") or style.get("textColor") or "#FFFFFF"))
+    bold = -1 if (style.get("captionWeight") or 600) >= 600 else 0
+    margin_v = round((style.get("captionY") or 610) * height / 1920)
+    side = max(0, round((width - 900 * scale) / 2))
+    head = (
+        "[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n"
+        f"PlayResX: {width}\nPlayResY: {height}\n\n"
+        "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, "
+        "Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
+        "MarginR, MarginV, Encoding\n"
+        f"Style: Cap,{font},{size},{text},{text},&H00000000,&H90000000,{bold},0,0,0,100,100,0,0,1,0,{max(1, round(3 * scale))},2,"
+        f"{side},{side},{margin_v},1\n\n"
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    words = [w for w in props.get("words", []) if str(w.get("text", "")).strip()]
+    pages = _pages(words, style.get("wordsPerPageMs") or 1100)
+    upper = bool(style.get("uppercase"))
+    lines = []
+    for i, page in enumerate(pages):
+        start = page[0]["start"]
+        nxt = pages[i + 1][0]["start"] if i + 1 < len(pages) else float("inf")
+        end = min(nxt, page[-1]["end"] + 0.4)
+        if end - start < 0.15:
+            continue
+        shown = []
+        for w in page:
+            word = str(w["text"]).strip().replace("{", "(").replace("}", ")").replace("\\", "/")
+            if w.get("emph"):
+                word = f"{{\\1c{accent}\\fscx130\\fscy130}}{word}{{\\1c{text}\\fscx100\\fscy100}}"
+            elif upper:
+                word = word.upper()
+            shown.append(word)
+        # One line per word said so far: the words still to come are laid out but fully transparent (shadow too), so
+        # the page doesn't move as it fills in.
+        for k, w in enumerate(page):
+            a = start if k == 0 else max(start, w["start"])
+            b = end if k + 1 == len(page) else max(a, min(end, page[k + 1]["start"]))
+            if b - a < 0.01:
+                continue
+            later = " ".join(shown[k + 1:])
+            body = " ".join(shown[:k + 1]) + (f" {{\\alpha&HFF&}}{later}" if later else "")
+            lines.append(f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},Cap,,0,0,0,,{body}")
+    return head + "\n".join(lines) + "\n", missing
+
+
+def _filter_path(path: Path) -> str:
+    """A path inside an ffmpeg filter argument (Windows drive colons and backslashes escaped)."""
+    return str(path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+
+
+def has_filter(name: str) -> bool:
+    if not shutil.which("ffmpeg"):
+        return False
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True)
+    return any(line.split()[1:2] == [name] for line in r.stdout.splitlines())
+
+
+def captions(folder: Path, say=print, out_name: str = "captioned.mp4") -> Path:
+    """cut.mp4 with its words burned in by ffmpeg in one pass: for a long video (a full talk, a 5-minute version) where
+    drawing every caption in Chrome would take most of an hour. Same words, size, place and colours as the reel's
+    captions; each word appears as it's said, without the reel's little rise. Graphics aren't drawn here."""
+    props = _props(folder)
+    src = folder / props.get("video", "cut.mp4")
+    if not src.exists():
+        raise SystemExit(f"No {src.name}: cut the video first with --video-cut.")
+    if not has_filter("ass"):
+        raise SystemExit("This computer's ffmpeg can't draw captions (no libass). Use --video-render instead.")
+    stream = video.video_stream(src)
+    width, height = int(stream.get("width") or 1080), int(stream.get("height") or 1920)
+    ass, missing = captions_ass(props, width, height)
+    sub = folder / "captions.ass"
+    sub.write_text(ass, encoding="utf-8")
+    if missing:
+        say(f"{missing} isn't one of the fonts this can use (Inter, Montserrat, Instrument Serif); using Inter.")
+    if props.get("graphics"):
+        say("Graphics aren't drawn by --video-captions, only the captions; --video-render draws both.")
+    fonts = SOURCE / "template" / "src" / "fonts"
+    out = folder / out_name
+    tmp = out.with_suffix(".part.mp4")
+    started = time.monotonic()
+    r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vf",
+                        f"ass='{_filter_path(sub)}':fontsdir='{_filter_path(fonts)}'", "-c:v", "libx264", "-preset", "veryfast",
+                        "-crf", "19", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(tmp)],
+                       capture_output=True, text=True)
+    if r.returncode:
+        tmp.unlink(missing_ok=True)
+        raise SystemExit(f"ffmpeg failed:\n{r.stderr[-2000:]}")
+    tmp.replace(out)
+    say(f"Captioned {out} in {round(time.monotonic() - started)}s ({out.stat().st_size / 1e6:.1f} MB).")
+    return out
 
 
 def _props(folder: Path) -> dict:
@@ -712,10 +887,18 @@ def main(argv: list[str], home: Path) -> None:
             i = rest.index("--speed")
             speed = float(rest[i + 1])
             del rest[i:i + 2]
+        x = None
+        if "--x" in rest:
+            i = rest.index("--x")
+            x = float(rest[i + 1])
+            del rest[i:i + 2]
         zoom = "--no-zoom" not in rest
-        cut(folder(), " ".join(a for a in rest if a != "--no-zoom") or None, say, speed=speed, zoom=zoom)
+        cut(folder(), " ".join(a for a in rest if a != "--no-zoom") or None, say, speed=speed, zoom=zoom, x=x)
     elif argv[0] == "--video-render" and len(argv) > 1:
         render(home, folder(), say, plan="--plan" in argv[2:], final="--final" in argv[2:])
+    elif argv[0] == "--video-captions" and len(argv) > 1:
+        rest = argv[2:]
+        captions(folder(), say, rest[rest.index("--out") + 1] if "--out" in rest else "captioned.mp4")
     elif argv[0] == "--video-colors" and len(argv) > 1:
         colors(folder(), say)
     elif argv[0] == "--video-stills" and len(argv) > 1:

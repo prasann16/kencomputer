@@ -81,10 +81,10 @@ def test_the_footage_is_named_by_what_the_cut_kept(tmp_path):
     video = tmp_path / "cut.mp4"
     video.write_bytes(b"x" * 100)
 
-    def cutlist(pieces):
+    def cutlist(pieces, **more):
         st = video.stat()
         (tmp_path / "cutlist.json").write_text(json.dumps({"pieces": pieces, "speed": 1, "version": 1, "source": {"name": "source.mp4"},
-                                                           "video": {"name": "cut.mp4", "size": st.st_size, "mtime": round(st.st_mtime, 3)}}))
+                                                           "video": {"name": "cut.mp4", "size": st.st_size, "mtime": round(st.st_mtime, 3)}, **more}))
 
     script = 'const f = (a, b) => JSON.stringify(P.footage(".", { video: "cut.mp4" }, a, b, () => "whole-file"));\n' \
              'console.log(JSON.stringify([f(0, 90), f(270, 360), f(450, 540)]));'
@@ -94,6 +94,11 @@ def test_the_footage_is_named_by_what_the_cut_kept(tmp_path):
     shorter = node(tmp_path, script)
     assert shorter[0] == first[0] and shorter[1] == first[1] and shorter[2] != first[2]
     assert '"cut"' in first[0]
+    cutlist([[0, 10], [20, 25]], x=0.5)  # the middle, said out loud: the same names
+    assert node(tmp_path, script) == shorter
+    cutlist([[0, 10], [20, 25]], x=0.2)  # the frame moved across a wide video: every piece is new
+    moved = node(tmp_path, script)
+    assert all(m != s for m, s in zip(moved, shorter))
     video.write_bytes(b"y" * 120)  # changed by hand: named by its bytes instead
     assert '"whole-file"' in node(tmp_path, script)[0]
 
