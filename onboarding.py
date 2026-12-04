@@ -122,6 +122,12 @@ def use_included_ai() -> bool:
     credits in Settings → AI (KEN_USE_CREDITS: their own sign-in stays saved), and back off it otherwise. Returns
     whether the included AI is in use. KEN_USE_CREDITS=0: their own Claude stopped working and was forgotten; Ken AI
     credits wait until they pick them (or connect again), never by themselves."""
+    # For evals and, later, model choice: with KEN_BRIDGE_MODEL and a model gateway set, Claude Code runs on that model
+    # through Ken's own translator (llm_bridge.py), over the included AI and their own Claude. Checked here, not once
+    # at start-up, because this runs again on every status check and would point Claude Code back. Neither set: as ever.
+    import llm_bridge
+    if llm_bridge.point_claude_code():
+        return False
     # KEN_CREDITS_FOR_NOW: Ken switched for them while their own plan is at its limit (engine.py), until it resets.
     own = own_claude() and "1" not in (os.environ.get("KEN_USE_CREDITS"), os.environ.get("KEN_CREDITS_FOR_NOW"))
     key = included_ai_key()
