@@ -299,6 +299,26 @@ def files_ready() -> bool:
     return hosted() and "/box/apps-mcp" in os.environ.get("KEN_APPS_MCP_URL", "")
 
 
+_FIELDS: dict[str, tuple[float, dict]] = {}
+
+
+def file_fields(tool: str) -> dict:
+    """Which of a tool's inputs take a file and which take a link, from its schema, as the host reads it
+    (/box/apps-fields): {"files": ["video_file", "child_video_files[]"…], "links": ["video_url"…]}. Kept for an hour
+    per tool; raises when the host can't say (then nothing is handed over)."""
+    tool = tool.upper()
+    hit = _FIELDS.get(tool)
+    if hit and time.time() - hit[0] < 3600:
+        return hit[1]
+    req = urllib.request.Request(_url().replace("/box/apps", "/box/apps-fields") + "?tool=" + urllib.parse.quote(tool), headers={
+        "Authorization": f"Bearer {os.environ['KEN_KEEPALIVE_TOKEN']}", "User-Agent": "Ken"})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        got = json.loads(r.read())
+    fields = {"files": list(got.get("files") or []), "links": list(got.get("links") or [])}
+    _FIELDS[tool] = (time.time(), fields)
+    return fields
+
+
 def stage_file(path: str, tool: str, app: str = "") -> dict:
     """Put a file on this computer where the apps tools can read it: the host asks Composio for an upload address,
     the file goes straight there, and what comes back ({"name", "mimetype", "s3key"}) is the tool's file argument."""
