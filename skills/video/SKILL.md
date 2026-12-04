@@ -14,12 +14,13 @@ and never change their original file. `<ken>` below is the exact command in your
 
 | For | Use |
 |---|---|
-| Cutting: trims, joins, crops to 9:16, speed, converting | ffmpeg. Only cutting: never burn text or captions in with it (no `subtitles` or `drawtext` filter) |
+| Cutting: trims, joins, crops to 9:16, speed, converting | ffmpeg. Only cutting: never burn text in with your own `subtitles` or `drawtext` filter |
 | Their words, timed | `transcribe_media` (free); ElevenLabs Scribe for Hindi, Hinglish, accents, noisy audio (`captions.md`) |
 | Cutting a talking video at the voice's real edges | `<ken> --video-cut <folder>` (`talking.md`) |
 | Anything drawn on screen: captions, the hook, titles, text, graphics, explainers | Remotion, through the kit: `props.json`, the toolbox, your own components (`graphics.md`) |
 | Looking at frames | `<ken> --video-stills <folder> <seconds...>` |
 | The video file, the first version and every change | `<ken> --video-render <folder>` |
+| Captions on a long video (over about 2 minutes: a full talk, the whole video "with captions") | `<ken> --video-captions <folder>` (`captions.md`) |
 | Voice, dubbing, music, sound effects, cleaning audio | `<ken> --eleven <command>` (ElevenLabs, see Voice and sound below) |
 
 ## How to edit a video
@@ -35,7 +36,8 @@ and never change their original file. `<ken>` below is the exact command in your
    wait.** Only words that say to skip it skip it ("just do it", "no need to check"), in this message or in your
    memory. A change to something already made needs no plan.
 4. **On their yes, the whole edit is a background job**: the folder, what they asked, `plan.md`. Tell them in one line
-   it's running and roughly how long. Never cut, design or render in the chat itself.
+   it's running and how long: `<ken> --video-cut <folder>` ends with the rough time for this video on this computer,
+   so say that, never a guess. Never cut, design or render in the chat itself.
 5. **The job** cuts (ffmpeg, or `--video-cut` for talking), designs in Remotion, checks stills, renders, watches the
    result, then sends the finished video. Nothing is named or sent while it's still being made.
 

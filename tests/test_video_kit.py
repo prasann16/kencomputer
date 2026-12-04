@@ -237,3 +237,59 @@ def test_cutting_again_moves_graphics_with_what_they_were_over():
     props = {"durationSeconds": 30.4, "graphics": [{"type": "find", "start": 10.4, "end": 20.4}]}
     v._move_with_the_cut(props, old, [[110, 120, True], [200, 210, True]], 1.0, 20)
     assert props["graphics"] == [{"type": "find", "start": 0, "end": 10}]
+
+
+# ---- Captions burned in by ffmpeg, for long videos.
+def timed(*texts, gap=0.4):
+    return [{"text": t, "start": round(i * gap, 3), "end": round(i * gap + 0.3, 3)} for i, t in enumerate(texts)]
+
+
+def test_long_video_captions_page_like_the_reel():
+    pages = v._pages(timed("a", "b", "c", "d", "e"), 1100)
+    assert [[w["text"] for w in p] for p in pages] == [["a", "b", "c"], ["d", "e"]]
+
+
+def test_long_video_captions_show_each_word_as_it_is_said():
+    words = timed("Most", "of", "you")
+    words[2]["emph"] = True
+    ass, missing = v.captions_ass({"words": words, "style": {"accent": "#FFD400"}}, 1080, 1920)
+    lines = [l for l in ass.splitlines() if l.startswith("Dialogue:")]
+    # One state per word; the words still to come are there but fully transparent, so the line doesn't move.
+    assert len(lines) == 3
+    assert lines[0].endswith("Most {\\alpha&HFF&}of {\\1c&H0000D4FF\\fscx130\\fscy130}you{\\1c&H00FFFFFF\\fscx100\\fscy100}")
+    assert "alpha" not in lines[2] and missing == ""
+    assert v.captions_ass({"words": words, "style": {"font": "Space Grotesk"}}, 1080, 1920)[1] == "Space Grotesk"
+
+
+def test_long_video_captions_keep_the_reels_place_and_size():
+    ass, _ = v.captions_ass({"words": timed("hi"), "style": {"captionY": 700, "captionSize": 50, "font": "Montserrat"}}, 1080, 1920)
+    style = next(l for l in ass.splitlines() if l.startswith("Style: Cap,"))
+    assert style.startswith("Style: Cap,Montserrat Black,60,") and style.endswith(",90,90,700,1")
+
+
+@pytest.mark.skipif(not v.has_filter("ass"), reason="this ffmpeg has no libass")
+def test_long_video_captions_burn_in(tmp_path):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=270x480:r=30", "-f", "lavfi", "-i",
+                    "sine=f=300", "-t", "2", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(tmp_path / "cut.mp4")], check=True)
+    (tmp_path / "props.json").write_text(json.dumps({"video": "cut.mp4", "durationSeconds": 2, "words": timed("one", "two")}))
+    out = v.captions(tmp_path, say=lambda *_: None)
+    frame = subprocess.run(["ffmpeg", "-v", "error", "-ss", "0.6", "-i", str(out), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                           capture_output=True, check=True).stdout
+    assert max(frame) > 200  # white caption text over the gray
+
+
+def test_the_vertical_frame_can_sit_anywhere_across_a_wide_video(tmp_path):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=960x540:r=30[l];color=c=blue:s=960x540:r=30[r];[l][r]hstack",
+                    "-f", "lavfi", "-i", "sine=f=300", "-t", "2", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(tmp_path / "source.mp4")], check=True)
+    (tmp_path / "source.words.json").write_text(json.dumps(words((0.2, 0.6), (0.8, 1.2))))
+    colour = lambda: subprocess.run(["ffmpeg", "-v", "error", "-ss", "0.5", "-i", str(tmp_path / "cut.mp4"), "-frames:v", "1", "-vf", "scale=1:1",
+                                     "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+    v.cut(tmp_path, "all", say=lambda *_: None, x=0.0)
+    left = colour()
+    assert left[0] > left[2]  # red: the left half
+    v.cut(tmp_path, "all", say=lambda *_: None)  # no --x: it stays where it was
+    assert colour() == left
+    v.cut(tmp_path, "all", say=lambda *_: None, x=1.0)
+    right = colour()
+    assert right[2] > right[0]  # blue: the right half
+    assert json.loads((tmp_path / "cutlist.json").read_text())["x"] == 1.0

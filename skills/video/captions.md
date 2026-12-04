@@ -18,8 +18,14 @@ Two engines. Pick by the language, not by habit.
   brand names first). This is the default for Reels/Shorts.
 - **An SRT to upload** (YouTube, LinkedIn, X): send the `.srt`. Uploaded captions stay searchable and can be
   switched off by viewers.
-- **Captions on the video itself** are always Remotion (`graphics.md`), even for plain ones: never burn an SRT
-  in with ffmpeg. Give it the words from `--eleven captions` or `transcribe_media`.
+- **Captions on the video itself** are Remotion (`graphics.md`) for a reel. Give it the words from
+  `--eleven captions` or `transcribe_media`.
+- **A long video with captions** (over about 2 minutes: the full talk, "the whole video with captions"): cut it as
+  usual (`--video-cut <folder> all` for all of it), then `<ken> --video-captions <folder>`. It burns the same captions
+  (their words, size, place, colours, emphasis) into `captioned.mp4` with ffmpeg in a few minutes, where Remotion
+  would take most of an hour. Each word still appears as it's said, without the reel's little rise; only Inter,
+  Montserrat and Instrument Serif. No graphics: anything else drawn on it is `--video-render`. Never burn an SRT in
+  with your own ffmpeg command.
 - **Another language's subtitles:** translate the SRT yourself line by line, keeping every timestamp, or take the
   `.srt` a dub writes.
 

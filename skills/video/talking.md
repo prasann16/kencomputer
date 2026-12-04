@@ -46,6 +46,11 @@ Pick the words to keep as numbered ranges, in the order they were said, and cut:
 
     <ken> --video-cut videos/<short-name> 12-40,45-80,96-130 --speed 1.1
 
+**Filmed wider than vertical** (a laptop, a landscape camera): the cut takes a 9:16 frame from the middle. If
+they're not in the middle, look at a frame and pass where the frame should sit across the video: `--x 0.3` (0 the
+left edge, 1 the right edge). Later cuts of the same video keep it. Never track a face or crop frame by frame
+yourself: one `--x` per video is what the kit does, in minutes.
+
 It finds where their voice really starts and stops, so no word gets clipped, and holds a second after the last
 word so the ending settles. It writes `cut.mp4` (vertical 1080x1920) and `props.json` with every kept word timed on
 the new video, and prints the reel's script with `/` at each cut. Footage filmed in HDR (iPhones do by default) is
