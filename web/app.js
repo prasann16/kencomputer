@@ -834,7 +834,14 @@ function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop,
   const ta = useRef(null);
   const picker = useRef(null);
   const id = useRef('c' + Math.random().toString(36).slice(2, 8)).current;
-  const recorder = useRecorder((blob,peaks,seconds)=>onVoice(blob,peaks,seconds),toast);
+  // A voice note takes what's attached with it: one message, so Ken hears the note about those files. Read through a
+  // ref, since the recorder keeps the callback from when it started.
+  const attached = useRef({}); attached.current = { files, libItems };
+  const recorder = useRecorder((blob,peaks,seconds)=>{
+    const { files: sentFiles, libItems: sentLib } = attached.current;
+    setFiles([]); setLibItems([]);
+    onVoice(blob,peaks,seconds,{ files: sentFiles, library: sentLib.length ? sentLib : undefined });
+  },toast);
   const recording = recorder.status === 'recording', voiceBusy = recorder.status !== 'idle';
   const commands = text.startsWith('/') && !text.includes(' ') ? COMMANDS.filter(([name])=>name.startsWith(text) && !(HOSTED && MAC_ONLY.includes(name))) : [];
   const [commandIndex,setCommandIndex]=useState(0);
@@ -856,7 +863,7 @@ function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop,
   };
   useEffect(() => { if (dropped) attach(dropped); }, [dropped]);
   const send = async () => {
-    if (recording) { if(recorder.heard)recorder.finish(true); return; }
+    if (recording) { if(recorder.heard && !uploading)recorder.finish(true); return; }
     const t = text.trim();
     if ((!t && !files.length && !libItems.length) || sendingRef.current || uploading || voiceBusy) return;
     const sentFiles = files, sentLib = libItems;
@@ -894,7 +901,7 @@ function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop,
       ${onTalk && !voiceBusy && html`<button class="icon-btn talk-button" aria-label="Talk with Ken" title="Talk with Ken (voice mode)" onClick=${onTalk}>${Icon.talk}</button>`}
       ${busy && !ready && !voiceBusy && onStop
         ? html`<button class="icon-btn hot" aria-label="Stop reply" title="Stop this reply" onClick=${() => Promise.resolve(onStop()).catch((e) => toast(e.message))}>${Icon.stop}</button>`
-        : (ready || voiceBusy) && html`<button class="icon-btn hot" aria-label="Send" disabled=${recording ? !recorder.heard : (!ready || sending || voiceBusy || uploading > 0)} onClick=${send}>${Icon.send}</button>`}
+        : (ready || voiceBusy) && html`<button class="icon-btn hot" aria-label="Send" disabled=${recording ? (!recorder.heard || uploading > 0) : (!ready || sending || voiceBusy || uploading > 0)} onClick=${send}>${Icon.send}</button>`}
     </div>
   </div>`;
 }
@@ -2822,20 +2829,22 @@ function App() {
   };
   const voiceDrafts = () => {try{return JSON.parse(sessionStorage.getItem('ken-voice-outbox')||'{}');}catch{return {};}};
   const saveVoiceDraft = (id,data) => {const saved=voiceDrafts();if(data)saved[id]=data;else delete saved[id];sessionStorage.setItem('ken-voice-outbox',JSON.stringify(saved));};
-  const sendVoice = (blob, peaks=[], seconds=0, restore=null) => {
+  // `attached`: the files and Library photos that were in the message box, going with the note as one message.
+  const sendVoice = (blob, peaks=[], seconds=0, attached={}, restore=null) => {
     const target=restore?.project||pid, id=restore?.id||crypto.randomUUID(), audio={blob,peaks:waveformPeaks(peaks),seconds,url:URL.createObjectURL(blob),name:restore?.name||null,transcript:restore?.transcript??null};
-    const persist=()=>{if(audio.name)saveVoiceDraft(id,{id,project:target,name:audio.name,peaks:audio.peaks,seconds:audio.seconds,transcript:audio.transcript});};
+    const extra=attached.files||[], library=attached.library?.length?attached.library:undefined;
+    const persist=()=>{if(audio.name)saveVoiceDraft(id,{id,project:target,name:audio.name,peaks:audio.peaks,seconds:audio.seconds,transcript:audio.transcript,files:extra,library});};
     const retryVoice = async () => {
       if(inFlight.current.has(id))return;
       inFlight.current.add(id);
-      const note={id,client_id:id,ts:Date.now()/1000,project:target,role:'you',text:audio.transcript||'',files:audio.name?[audio.name]:[],audio,retryVoice,delivery:'listening'};
+      const note={id,client_id:id,ts:Date.now()/1000,project:target,role:'you',text:audio.transcript||'',files:audio.name?[audio.name,...extra]:extra,...(library?{library}:{}),audio,retryVoice,delivery:'listening'};
       setOutbox(all=>[...all.filter(m=>m.client_id!==id),note]);
       try {
         // Saving a recording and listening to it are independent. Start both now.
         const results=await Promise.allSettled([
           (async()=>{
             if(!audio.name){const file=new File([blob],`voice-${id}.webm`,{type:blob.type});audio.name=(await upload(target,[file],true))[0];if(!audio.name)throw new Error('Couldn’t save this recording. Try again.');}
-            persist();setOutbox(all=>all.map(m=>m.client_id===id?{...m,files:[audio.name]}:m));
+            persist();setOutbox(all=>all.map(m=>m.client_id===id?{...m,files:[audio.name,...extra]}:m));
           })(),
           (async()=>{
             if(audio.transcript===null){const result=await api('/api/voice',{body:blob,timeout:690000});if(!result.text)throw new Error('No speech detected');audio.transcript=result.text;persist();}
@@ -2843,7 +2852,7 @@ function App() {
           })(),
         ]);
         for(const result of results)if(result.status==='rejected')throw result.reason;
-        const result=await api(`/api/chats/${target}/messages`,{json:{text:audio.transcript,files:[audio.name],client_id:id,voice:{seconds:audio.seconds,peaks:audio.peaks}},timeout:15000});
+        const result=await api(`/api/chats/${target}/messages`,{json:{text:audio.transcript,files:[audio.name,...extra],client_id:id,voice:{seconds:audio.seconds,peaks:audio.peaks},...(library?{library}:{})},timeout:15000});
         accept(result.message);load({extras:false});saveVoiceDraft(id,null);
       } catch(e) {
         if(!received.current.has(id))setOutbox(all=>all.map(m=>m.client_id===id?{...m,delivery:'voice-failed',voiceError:e.message}:m));
@@ -2855,7 +2864,7 @@ function App() {
   useEffect(()=>{
     if(restoredVoice.current)return;restoredVoice.current=true;
     for(const note of Object.values(voiceDrafts())){
-      fetch(`/api/chats/${note.project}/files/${encodeURIComponent(note.name)}`).then(r=>{if(!r.ok)throw Error();return r.blob();}).then(blob=>sendVoice(blob,note.peaks,note.seconds,note)).catch(()=>toast('A saved voice note could not be reopened. The original file is still in your chat folder.'));
+      fetch(`/api/chats/${note.project}/files/${encodeURIComponent(note.name)}`).then(r=>{if(!r.ok)throw Error();return r.blob();}).then(blob=>sendVoice(blob,note.peaks,note.seconds,note,note)).catch(()=>toast('A saved voice note could not be reopened. The original file is still in your chat folder.'));
     }
   },[]);
   const command = async (text) => {
