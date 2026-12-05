@@ -69,9 +69,12 @@ async function api(path, opts = {}) {
       : 'Can’t reach Ken right now. Check your connection and try again.');
   }
   if (r.status === 401) { location.reload(); throw new Error('signed out'); }
-  const data = await r.json().catch(() => ({}));
+  // An answer that isn't Ken's data (the host's page while Ken's computer wakes or updates) is an error, never an
+  // empty object the page then trusts; a list asked for (opts.list) must be a list. Whatever asked shows its way out.
+  const data = r.status === 204 ? {} : await r.json().catch(() => undefined);  // 204: done, nothing to say
+  if (r.ok && (data === undefined || (opts.list && !Array.isArray(data)))) throw Object.assign(new Error('Ken is waking up. Try again in a moment.'), { status: r.status });
   // A code from the host (e.g. "container_unreachable" while Ken's computer wakes) is never shown as is.
-  const said = typeof data.error === 'string' && !/^[a-z0-9_.-]+$/.test(data.error) ? data.error : '';
+  const said = typeof data?.error === 'string' && !/^[a-z0-9_.-]+$/.test(data.error) ? data.error : '';
   if (!r.ok) throw Object.assign(new Error(said || (r.status >= 500 ? 'Ken is waking up. Try again in a moment.' : r.statusText)), { status: r.status });
   return data;
 }
@@ -2534,7 +2537,15 @@ function NewAgent({ onClose, onCreated, setup }) {
 // The last look at each chat and at setup, kept in this browser so opening Ken shows them at once (then refreshed from
 // Ken). Only the newest messages; the site clears it when they sign out.
 const CACHE_MESSAGES = 40;
-const cached = (key) => { try { return JSON.parse(localStorage.getItem('ken-cache:' + key) || 'null'); } catch { return null; } };
+// What was kept, or null. The chat list only comes back as a list: a bad copy kept once never breaks the page again
+// on every load.
+const LISTS = new Set(['chats']);
+const cached = (key) => {
+  try {
+    const v = JSON.parse(localStorage.getItem('ken-cache:' + key) || 'null');
+    return LISTS.has(key) && !Array.isArray(v) ? null : v;
+  } catch { return null; }
+};
 const keep = (key, value) => { try { localStorage.setItem('ken-cache:' + key, JSON.stringify(value)); } catch {} };
 STORED_VIDEO = !!cached('library-on');
 // On a phone-width screen with agents, Ken opens on the list of chats: go there before anything is drawn.
@@ -2602,7 +2613,7 @@ function App() {
   const checkTalk = () => voiceStatus().then(setTalk);
   const [projectMeta,setProjectMeta]=useState(null);
   const loadProjectMeta=(id)=>{ if(id==='home'){setProjectMeta(null);return;} api(`/api/agents/${id}`).then((v)=>setProjectMeta(v.agent)).catch(()=>setProjectMeta(null)); };
-  const refreshChats=()=>api('/api/chats').then(setChats).catch(()=>{});
+  const refreshChats=()=>api('/api/chats', { list: true }).then(setChats).catch(()=>{});
   // ⋯ and right-click on a project: a native menu in the Mac app.
   const projectMenu=async(picked,id)=>{
     const native=window.kenDesktop;
@@ -2707,8 +2718,8 @@ function App() {
       if (failing < 60000) { if (failing > 8000) setReconnecting(true); setTimeout(() => load({ extras }), 3000); return; }
       setReconnecting(false); setLoadError(e.message);
     });
-    api('/api/chats').then(setChats).catch(() => {});
-    if(extras){api('/api/today').then(setToday).catch(() => {});api('/api/library').then(setLibrary).catch(() => {});}
+    api('/api/chats', { list: true }).then(setChats).catch(() => {});
+    if(extras){api('/api/today').then(setToday).catch(() => {});api('/api/library', { list: true }).then(setLibrary).catch(() => {});}
   }, []);
   const loadMeta = () => api('/api/meta').then((m) => {
     HOSTED = !!m.hosted; HOSTED_BROWSER = !!m.browser; setMeta(m);
@@ -2953,7 +2964,7 @@ function App() {
     ${projectDialog?.kind==='rename' && html`<${Safe} where="RenameProject"><${RenameProject} project=${projectDialog.project} onClose=${()=>setProjectDialog(null)} onDone=${()=>{setProjectDialog(null);refreshChats();}}/><//>`}
     ${projectDialog?.kind==='clear' && html`<${Safe} where="ClearChat"><${ClearChat} project=${projectDialog.project} clearing=${clearing} onClose=${()=>setProjectDialog(null)} onClear=${async()=>{const id=projectDialog.project.id;setProjectDialog(null);await clearThread(id);}}/><//>`}
     ${projectDialog?.kind==='remove' && html`<${Safe} where="RemoveProject"><${RemoveProject} project=${projectDialog.project} onClose=${()=>setProjectDialog(null)} onDone=${()=>{const gone=projectDialog.project.id;setProjectDialog(null);refreshChats();if(gone===pid)location.hash='#/';}}/><//>`}
-    ${newProject && html`<${Safe} where="NewAgent"><${NewAgent} setup=${setup} onClose=${()=>setNewProject(false)} onCreated=${(p)=>{setNewProject(false);api('/api/chats').then(setChats).catch(()=>{});location.hash='#/p/'+p.id;}}/><//>`}
+    ${newProject && html`<${Safe} where="NewAgent"><${NewAgent} setup=${setup} onClose=${()=>setNewProject(false)} onCreated=${(p)=>{setNewProject(false);api('/api/chats', { list: true }).then(setChats).catch(()=>{});location.hash='#/p/'+p.id;}}/><//>`}
     ${reporting && html`<${Safe} where="ReportProblem"><${ReportProblem} onClose=${() => setReporting(false)}/><//>`}
     ${toastMsg && html`<div class="toast" role="status">${toastMsg}${toastAction && html` · <button class="toast-action" onClick=${() => { setToastMsg(''); toastAction.run(); }}>${toastAction.label}</button>`}</div>`}
   </div>`;
