@@ -28,6 +28,7 @@ import runtimes
 from engine import HOME, Engine, _library_on
 
 log = logging.getLogger("ken")
+FIRST_TASK = "onboarding-first-task"  # the client_id the site's welcome sends its first task with (ken-hosted onboarding.ts)
 
 WEB_DIR = Path(__file__).parent / "web"
 COOKIE = "ken_token"
@@ -235,6 +236,7 @@ class WebApp:
         self._storing = asyncio.Semaphore(1)  # watching copies go up to the site one at a time (_store)
         self._store_off_until = 0.0  # the site said no (their Library is off): don't ask again for a while
         self.rev = rev
+        self._first_task_released = False  # the welcome's held first task went to Ken (_release_first_task)
         self.transcribe = transcribe
         self.commands = commands or {}
         self.setup = setup
@@ -378,9 +380,8 @@ class WebApp:
                 return _json(self.setup.skip_phone())
             if b.get("action") == "ai":  # the first screen: how Ken should think ("credits", "claude", "codex")
                 ai = str(b.get("ai", ""))
-                result = self.setup.choose_ai(ai)
-                if ai == "credits" and self.engine.backend(HOME) != "claude":
-                    await self.engine.set_runtime(HOME, backend="claude")  # Ken AI credits run on Claude
+                result = await self._choose_ai(ai)
+                self._release_first_task()
                 return _json(self.setup.status() if ai == "credits" else result)
             if b.get("action") == "token":  # a Claude token made with `claude setup-token` on another computer
                 return _json(await self.setup.save_token(str(b.get("token", ""))))
@@ -795,6 +796,7 @@ class WebApp:
         # later in Settings, greets on Start.)
         greeting = pid == HOME and self.engine.new_install() and self._brain_connected(pid) and not self._asking_ai()
         if greeting:
+            self._release_first_task()
             self._spawn(self.engine.first_contact())  # Ken speaks first, the same as on the phone
         view = self.engine.chat_view(pid)
         if greeting and not view.get("messages"):
@@ -817,6 +819,28 @@ class WebApp:
     def _asking_ai(self) -> bool:
         """The first screen is asking how Ken should think: nothing starts (and no credits are used) until they choose."""
         return bool(self.setup and getattr(self.setup, "ask_ai", None) and self.setup.ask_ai())
+
+    async def _choose_ai(self, ai: str) -> dict:
+        result = self.setup.choose_ai(ai)
+        if ai == "credits" and self.engine.backend(HOME) != "claude":
+            await self.engine.set_runtime(HOME, backend="claude")  # Ken AI credits run on Claude
+        return result
+
+    def _release_first_task(self) -> None:
+        """The welcome's first task, held while they chose how Ken thinks (post_message), goes to Ken once: when they
+        choose, or on the next look at the chat if that was missed (a restart, a lost answer). Not once Ken has spoken."""
+        if self._first_task_released or self._asking_ai():
+            return
+        row = self.engine.db.execute(
+            "SELECT data FROM events WHERE project=? AND type='message' AND json_extract(data, '$.held') LIMIT 1", (HOME,)).fetchone()
+        if not row or self.engine.db.execute(
+                "SELECT 1 FROM events WHERE project=? AND type='message' AND json_extract(data, '$.role')='ken' LIMIT 1", (HOME,)).fetchone():
+            return
+        self._first_task_released = True
+        held = json.loads(row["data"])
+        from engine import clean_library
+        self._spawn(self.engine.send_message(HOME, held.get("text", ""), held.get("files") or [], log_user=False, via="app",
+                                             steer=True, library=clean_library(held.get("library"))))
 
     def _brain_connected(self, pid):
         if not self.setup:
@@ -883,7 +907,14 @@ class WebApp:
             if any(not isinstance(p, (int, float)) or not math.isfinite(p) or not 0 <= p <= 1 for p in voice["peaks"]):
                 return _json({"error": "invalid voice waveform"}, 400)
             extra["voice"] = {"seconds": seconds, "peaks": voice["peaks"]}
+        if pid == HOME and self._asking_ai():
+            if client_id == FIRST_TASK:
+                # The welcome's first task arrives before they've picked how Ken thinks: it waits in the chat and
+                # goes to Ken the moment they choose (_release_first_task), on what they chose.
+                return _json({"ok": True, "message": self.engine.log_message(pid, "you", text, files=files, via="app", held=True, **extra)})
+            await self._choose_ai("credits")  # wrote without choosing (an app without the screen): Ken AI credits
         message = self.engine.log_message(pid, "you", text, files=files, via="app", **extra)
+        self._release_first_task()
         # A voice note's files are its recording and anything attached with it: Ken gets them all, and knows the
         # recording is the note it already has in words (see send_message).
         self._spawn(self.engine.send_message(pid, text, files, log_user=False, via="app", steer=True, library=library))

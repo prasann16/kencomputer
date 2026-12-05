@@ -314,6 +314,7 @@ a.clear-button { text-decoration: none; }
 .think-option.primary span { color: var(--primary-ink); opacity: .75; }
 .think-option:hover:not(:disabled) { opacity: .85; }
 .think-option:disabled { opacity: .5; cursor: default; }
+.connect .think-or { margin: var(--s3) 0 0; font-size: var(--text-sm); color: var(--muted); text-align: center; }
 .connect .first-connect-note, .connect .connect-code-note { font-size: var(--text-sm); color: var(--faint); }
 .connect .text-action { font-size: var(--text-ui); color: var(--muted); }
 .connect-input { width: min(320px, 100%); text-align: center; }
