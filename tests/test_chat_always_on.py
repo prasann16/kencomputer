@@ -7,6 +7,8 @@ website deploy (ken-hosted's build runs it on the screens it ships). Each case i
   extras_fail  every request but the chat itself fails (settings, limits, lists, apps...): chat still shows and sends
   restarting   Ken answers nothing for 8 seconds (waking, updating): the chat appears once it's back, no error bar
   noisy_page   a browser extension throws "Script error." over and over: no error bar, no flood of reports (2026-11-12)
+  not_data     the list of chats comes back as the host's web page (Ken's computer waking), and a bad copy of it was
+               kept in the browser: the page never trusts either, the chat shows and sends (blank page, 2026-12-05)
   quiet_page   an open, connected page stops re-asking every 15 seconds (98% of the site's requests, 2026-11-12), and
                a new message from Ken still shows at once over the live line
 
@@ -87,6 +89,8 @@ class Ken:
             return aioweb.Response(status=502, text="Ken is restarting")
         if self.case == "extras_fail" and path.startswith("/api/") and not path.startswith(CHAT) and path != "/api/ui-error":
             return aioweb.json_response({"error": "broken on purpose"}, status=500)
+        if self.case == "not_data" and path == "/api/chats":
+            return aioweb.Response(text="<!doctype html><title>Updating Ken</title>", content_type="text/html")
         if self.case == "pictures" and path == "/api/file":
             await asyncio.sleep(1.5)  # pictures arrive after the chat has been placed
         return await handler(request)
@@ -266,5 +270,22 @@ async def test_an_open_page_listens_instead_of_asking(tmp_path):
         assert await chrome.until("document.body.textContent.includes('Pushed over the live line')", 5), \
             "a new message from Ken didn't show without asking"
         assert not chrome.errors, chrome.errors
+    finally:
+        await close()
+
+
+async def test_a_chat_list_that_isnt_a_list_never_breaks_the_page(tmp_path):
+    ken, chrome, close = await open_chat("not_data", tmp_path)
+    try:
+        assert await chrome.until(f"{MESSAGES} >= 12", 10), "the chat didn't show"
+        # A bad copy of the list kept from before (an object, not a list), then the page is opened again.
+        await chrome.eval("localStorage.setItem('ken-cache:chats', JSON.stringify({ error: 'waking' }))")
+        await chrome.call("Page.reload")
+        await asyncio.sleep(1)
+        assert await chrome.until(f"{MESSAGES} >= 12", 10), "the chat didn't show after a bad list was kept"
+        await sends_and_gets_a_reply(chrome)
+        assert not chrome.errors, chrome.errors
+        assert not await chrome.eval(ERROR_BAR)
+        assert ken.reports == 0, f"{ken.reports} error reports"
     finally:
         await close()
