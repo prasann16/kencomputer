@@ -1270,11 +1270,11 @@ def ai_settings_url() -> str:
 
 def ai_question() -> str:
     where = ai_settings_url()
-    return ("Before I start: how should I think? Connect your Claude or ChatGPT subscription in Settings"
-            + (f" ({where})" if where else "") + ", or reply \"free\" to try me free on Ken AI credits.")
+    return ("Before I start: reply \"credits\" and I'll get going on Ken AI credits, nothing else to buy. Already pay "
+            "for Claude or ChatGPT? I can use it instead: connect it in Settings" + (f" ({where})" if where else "") + ".")
 
 
-FREE_REPLY = re.compile(r"\W*(try( it| me)?\s+)?free\W*", re.I)
+FREE_REPLY = re.compile(r"\W*((try( it| me)?\s+)?free|(use\s+)?(ken\s+)?(ai\s+)?credits)\W*", re.I)
 
 
 async def handle_prompt(update: Update, prompt: str, context: str = "", said: str | None = None,
