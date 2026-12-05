@@ -9,6 +9,8 @@ website deploy (ken-hosted's build runs it on the screens it ships). Each case i
   noisy_page   a browser extension throws "Script error." over and over: no error bar, no flood of reports (2026-11-12)
   not_data     the list of chats comes back as the host's web page (Ken's computer waking), and a bad copy of it was
                kept in the browser: the page never trusts either, the chat shows and sends (blank page, 2026-12-05)
+  voice_keys   recording a voice note on a computer: Enter sends it (as it sends a typed message), Escape cancels
+               it, and the recording keeps room around its time (2026-12-05)
   quiet_page   an open, connected page stops re-asking every 15 seconds (98% of the site's requests, 2026-11-12), and
                a new message from Ken still shows at once over the live line
 
@@ -73,7 +75,7 @@ class Ken:
                 text += f" Here it is: `{pics}/p{i}.png`"
             e.log_message(HOME, "ken" if i % 2 else "you", text)
         self.engine = e
-        self.app = WebApp(e, home, rev="check")
+        self.app = WebApp(e, home, rev="check", transcribe=(lambda path: "Are you there?") if case == "voice_keys" else None)
         built = self.app.build()
         built.middlewares.insert(0, self.misbehave)
         self.built = built
@@ -102,7 +104,7 @@ class Chrome:
     def __init__(self):
         self.profile = tempfile.mkdtemp(prefix="ken-check-chrome-")
         self.proc = subprocess.Popen([CHROME, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-                                      "--window-size=1200,800", f"--user-data-dir={self.profile}", "--remote-debugging-port=0", "about:blank"],
+                                      "--window-size=1200,800", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", f"--user-data-dir={self.profile}", "--remote-debugging-port=0", "about:blank"],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.next_id, self.waiting, self.errors = 0, {}, []
 
@@ -287,5 +289,51 @@ async def test_a_chat_list_that_isnt_a_list_never_breaks_the_page(tmp_path):
         assert not chrome.errors, chrome.errors
         assert not await chrome.eval(ERROR_BAR)
         assert ken.reports == 0, f"{ken.reports} error reports"
+    finally:
+        await close()
+
+
+RECORDING = "!!document.querySelector('.chat-bottom .recording-input .live-wave')"
+HEARD = "(() => { const b = document.querySelector('.chat-bottom button[aria-label=\"Send\"]'); return !!b && !b.disabled; })()"
+START = "(() => { const b = document.querySelector('.chat-bottom button[aria-label=\"Voice\"]'); if (!b) return false; b.click(); return true; })()"
+VOICE_NOTES = "document.querySelectorAll('.conversation-body .voice-note').length"
+
+
+async def press(chrome: Chrome, key: str):
+    code = 13 if key == "Enter" else 27
+    extra = {"text": "\r"} if key == "Enter" else {}
+    await chrome.call("Input.dispatchKeyEvent", type="keyDown", key=key, code=key, windowsVirtualKeyCode=code, **extra)
+    await chrome.call("Input.dispatchKeyEvent", type="keyUp", key=key, code=key, windowsVirtualKeyCode=code)
+
+
+async def test_voice_note_keys(tmp_path):
+    ken, chrome, close = await open_chat("voice_keys", tmp_path)
+    try:
+        assert await chrome.until(f"{MESSAGES} >= 12", 10), "the chat didn't show"
+        # Escape cancels: the recording goes away and nothing is sent.
+        assert await chrome.until(START, 5), "no mic button"
+        assert await chrome.until(RECORDING, 5), "didn't start recording"
+        room = await chrome.eval("""(() => {
+          const wave = document.querySelector('.recording-input .live-wave').getBoundingClientRect();
+          const time = document.querySelector('.recording-input .voice-time').getBoundingClientRect();
+          const send = document.querySelector('.chat-bottom button[aria-label="Send"]').getBoundingClientRect();
+          return { wave: time.left - wave.right, send: send.left - time.right };
+        })()""")
+        assert room["wave"] >= 16 and room["send"] >= 12, f"the recording's time is squeezed: {room}"
+        await press(chrome, "Escape")
+        assert await chrome.until(f"!{RECORDING}", 5), "Escape didn't cancel the recording"
+        await asyncio.sleep(1)
+        assert await chrome.eval(VOICE_NOTES) == 0, "a cancelled recording was sent"
+        # Enter sends: once the microphone has been heard, Enter sends the note, wherever focus is.
+        assert await chrome.until(START, 5), "no mic button after cancelling"
+        assert await chrome.until(RECORDING, 5), "didn't start recording again"
+        assert await chrome.until(HEARD, 10), "the microphone was never heard"
+        await chrome.eval("document.activeElement?.blur()")
+        await press(chrome, "Enter")
+        assert await chrome.until(f"!{RECORDING}", 5), "Enter didn't send the recording"
+        assert await chrome.until(f"{VOICE_NOTES} == 1", 10), "Enter ended the recording but no voice note showed"
+        assert await chrome.until(REPLIED, 15), "the voice note got no reply"
+        assert not chrome.errors, chrome.errors
+        assert not await chrome.eval(ERROR_BAR)
     finally:
         await close()
