@@ -915,7 +915,9 @@ class WebApp:
             await self._choose_ai("credits")  # wrote without choosing (an app without the screen): Ken AI credits
         message = self.engine.log_message(pid, "you", text, files=files, via="app", **extra)
         self._release_first_task()
-        self._spawn(self.engine.send_message(pid, text, [] if voice is not None else files, log_user=False, via="app", steer=True, library=library))
+        # A voice note's files are its recording and anything attached with it: Ken gets them all, and knows the
+        # recording is the note it already has in words (see send_message).
+        self._spawn(self.engine.send_message(pid, text, files, log_user=False, via="app", steer=True, library=library))
         return _json({"ok": True, "message": message})
 
     async def retry(self, request):

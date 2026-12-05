@@ -63,3 +63,18 @@ def test_a_telegram_voice_note_keeps_its_recording(tmp_path, monkeypatch):
     second = bot.keep_voice_note(first.name, ".oga")
     assert first.parent == tmp_path and first.suffix == ".oga" and second != first
     assert str(first) in bot.voice_prompt("My voiceover.", first) and bot.voice_prompt("My voiceover.", first).startswith("My voiceover.")
+
+
+async def test_a_voice_note_with_a_photo_goes_as_one_message(engine, aiohttp_client):  # noqa: F811
+    """Recording a voice note with a photo attached: one message, and Ken hears the note about that photo."""
+    app, client = await signed_in(engine, aiohttp_client)
+    r = await client.post(f"/api/chats/{HOME}/messages", json={
+        "text": "Is this the right size?", "files": ["voice-17943.m4a", "IMG_1.jpg"], "client_id": "v1",
+        "voice": {"seconds": 3, "peaks": [0.2, 0.5]}})
+    assert r.status == 200
+    message = (await r.json())["message"]
+    assert message["files"] == ["voice-17943.m4a", "IMG_1.jpg"] and message["voice"]["seconds"] == 3
+    await asyncio.gather(*engine._bg)
+    prompt = engine.brain.asks[-1]["prompt"]
+    attached = prompt.split("(Attached in", 1)[1].split(")", 1)[0]
+    assert "IMG_1.jpg" in attached and "voice-17943.m4a" not in attached and "voice note" in prompt
