@@ -1636,17 +1636,20 @@ function FirstThink({ usage, onPick, onConnected, onCredits }) {
     onDone=${(r) => api('/api/setup', { json: { action: 'ai', ai: backend } }).catch(() => r).then(onConnected)}/>`;
   const free = !usage || usage.free;
   const option = (label, sub, onClick, primary) => html`<button class=${'think-option' + (primary ? ' primary' : '')} disabled=${busy} onClick=${onClick}><b>${label}</b><span>${sub}</span></button>`;
+  // Ken AI credits first, sold as complete (nothing else to buy); their own plan is the quiet alternative below.
+  const none = usage?.credits_left && !(parseFloat(usage.credits_left.replace(/[^0-9.]/g, '')) > 0);
+  const left = (usage?.credits_left || '$1').replace(/\.00$/, '');
   return html`<div class="connect first-connect first-think"><img src="/ken.svg" alt=""/><h1>How should Ken think?</h1>
     <div class="think-options" role="group" aria-label="How Ken thinks">
-      ${option('Connect Claude', 'Use your Claude subscription', () => pick('claude'))}
-      ${option('Connect ChatGPT', 'Use your ChatGPT subscription', () => pick('codex'))}
-      ${(() => {
-        // None left (a used-up trial or month): don't offer them; a paid plan can add more instead.
-        const none = usage?.credits_left && !(parseFloat(usage.credits_left.replace(/[^0-9.]/g, '')) > 0);
-        if (none) return usage.topup_url ? html`<a class="think-option" href=${usage.topup_url}><b>Add Ken AI credits</b><span>None left this month. Add any amount, or connect your own above.</span></a>` : '';
-        return option(busy ? 'Starting…' : free ? 'Try it free' : 'Use Ken AI credits',
-          free ? `${(usage?.credits_left || '$1').replace(/\.00$/, '')} of Ken AI credits, no account needed` : `${usage.credits_left ? usage.credits_left + ' of' : 'The'} Ken AI credits with your plan`, credits, true);
-      })()}
+      ${none
+        // None left (a used-up trial or month): a paid plan can add more; their own plan below still works.
+        ? usage.topup_url && html`<a class="think-option primary" href=${usage.topup_url}><b>Add Ken AI credits</b><span>None left this month. Add any amount, or use your own plan below.</span></a>`
+        : option(busy ? 'Starting…' : 'Use Ken AI credits',
+          free ? `Everything Ken does, ready now. ${left} free to start, nothing else to buy.`
+               : `Everything Ken does, included in your plan. Nothing else to buy.`, credits, true)}
+      <p class="think-or">Already pay for Claude or ChatGPT? Ken can use it instead.</p>
+      ${option('Connect Claude', 'Use your Claude plan', () => pick('claude'))}
+      ${option('Connect ChatGPT', 'Use your ChatGPT plan', () => pick('codex'))}
     </div>
     ${error && html`<p class="connect-error" role="alert">${error}</p>`}
     <p class="first-connect-note">You can switch any time in Settings → AI.</p></div>`;

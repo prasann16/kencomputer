@@ -1,6 +1,6 @@
-"""A brand-new Ken in the cloud no longer asks how it should think: it starts on Ken AI credits (the free taste, or
-the plan's), noted once in setup.json "ai". Never on the Mac; not when their own Claude or ChatGPT is already in.
-Ken speaks first right away, in the app and on Telegram."""
+"""A brand-new Ken in the cloud asks first how it should think: their Claude, their ChatGPT, or Ken AI credits.
+Asked once (setup.json "ai"), never on the Mac, and nothing runs on the credits until they choose: not Ken's first
+words in the app, not Telegram, not the scheduled jobs."""
 import json
 import os
 import sys
@@ -46,25 +46,27 @@ def accounts(home, fresh=True, codex=False):
     return BrainOnboarding({"claude": claude, "codex": Codex(codex)}, lambda: "claude", fresh=lambda: fresh)
 
 
-def test_a_new_ken_in_the_cloud_starts_on_credits_without_asking(tmp_path, credits, monkeypatch):
+def test_asked_once_on_a_brand_new_ken_in_the_cloud_only(tmp_path, credits, monkeypatch):
     setup = accounts(tmp_path)
-    assert not setup.ask_ai() and setup.status()["ask_ai"] is False
+    assert setup.ask_ai() and setup.status()["ask_ai"] is True
+    setup.choose_ai("credits")
+    assert not setup.ask_ai()
     assert json.loads((tmp_path / "setup.json").read_text())["ai"] == "credits"
     with pytest.raises(ValueError):
         setup.choose_ai("gemini")
-    # Not chosen for them: a Ken that has spoken already, their own account already in, or no credits on offer.
-    for home, kw in ((tmp_path / "a", {"fresh": False}), (tmp_path / "b", {"codex": True})):
-        assert not accounts(home, **kw).ask_ai() and not (home / "setup.json").exists()
+    # Not asked: a Ken that has spoken already, their own account already in, or no credits on offer.
+    assert not accounts(tmp_path / "a", fresh=False).ask_ai()
+    assert not accounts(tmp_path / "b", codex=True).ask_ai()
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-" + "x" * 40)
-    assert not accounts(tmp_path / "c").ask_ai() and not (tmp_path / "c" / "setup.json").exists()
+    assert not accounts(tmp_path / "c").ask_ai()
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN")
     monkeypatch.delenv("KEN_INCLUDED_AI_TOKEN")
-    assert not accounts(tmp_path / "d").ask_ai() and not (tmp_path / "d" / "setup.json").exists()
+    assert not accounts(tmp_path / "d").ask_ai()
 
 
 def test_never_on_the_mac(tmp_path, credits, monkeypatch):
     monkeypatch.delenv("KEN_PLATFORM")
-    assert not accounts(tmp_path).ask_ai() and not (tmp_path / "setup.json").exists()
+    assert not accounts(tmp_path).ask_ai()
 
 
 def test_connecting_their_own_account_on_that_screen_is_the_choice(tmp_path, credits, monkeypatch):
@@ -78,13 +80,25 @@ def test_connecting_their_own_account_on_that_screen_is_the_choice(tmp_path, cre
     assert other.providers["claude"].ai_choice() == "codex"
 
 
-async def test_ken_speaks_first_right_away_on_credits(engine, aiohttp_client, tmp_path, credits, monkeypatch):  # noqa: F811
+async def test_the_app_waits_for_the_choice_then_ken_speaks_first(engine, aiohttp_client, tmp_path, credits, monkeypatch):  # noqa: F811
+    greeted = []
+
+    async def first_contact():
+        greeted.append(True)
+
+    monkeypatch.setattr(engine, "first_contact", first_contact)
     monkeypatch.setattr(engine, "new_install", lambda: True)
     monkeypatch.setattr(engine, "backend", lambda pid: "claude")
     setup = accounts(tmp_path)
     app, client = await signed_in(engine, aiohttp_client, setup=setup)
-    assert (await (await client.get("/api/setup")).json())["ask_ai"] is False
-    assert setup.providers["claude"].ai_choice() == "credits"
+    assert (await (await client.get("/api/setup")).json())["ask_ai"] is True
+    view = await (await client.get(f"/api/chats/{HOME}")).json()
+    assert not greeted and not view.get("busy")  # no first words, no credits spent
+    await client.post(f"/api/chats/{HOME}/open")
+    await client.post(f"/api/chats/{HOME}/warm")
+    assert (await client.post("/api/setup", json={"action": "ai", "ai": "nope"})).status == 400
+    r = await (await client.post("/api/setup", json={"action": "ai", "ai": "credits"})).json()
+    assert r["ask_ai"] is False and setup.providers["claude"].ai_choice() == "credits"
     view = await (await client.get(f"/api/chats/{HOME}")).json()
     assert view["busy"] is True  # Ken's first words are on the way
 
@@ -100,6 +114,47 @@ async def test_trying_it_free_puts_home_on_claude(engine, aiohttp_client, tmp_pa
     app, client = await signed_in(engine, aiohttp_client, setup=accounts(tmp_path))
     await client.post("/api/setup", json={"action": "ai", "ai": "credits"})
     assert switched == [(HOME, "claude")]
+
+
+async def test_the_welcomes_first_task_waits_for_the_choice_then_goes_to_ken_once(engine, aiohttp_client, tmp_path, credits, monkeypatch):  # noqa: F811
+    sent, greeted = [], []
+
+    async def send_message(pid, text, files=None, **kw):
+        sent.append((pid, text))
+
+    async def first_contact():
+        greeted.append(True)
+
+    monkeypatch.setattr(engine, "send_message", send_message)
+    monkeypatch.setattr(engine, "first_contact", first_contact)
+    monkeypatch.setattr(engine, "new_install", lambda: True)
+    monkeypatch.setattr(engine, "backend", lambda pid: "claude")
+    setup = accounts(tmp_path)
+    app, client = await signed_in(engine, aiohttp_client, setup=setup)
+    r = await client.post(f"/api/chats/{HOME}/messages", json={"text": "Start with my inbox", "client_id": "onboarding-first-task"})
+    assert r.status == 200 and sent == []  # waits in the chat, nothing spent
+    assert [m["text"] for m in (await (await client.get(f"/api/chats/{HOME}")).json())["messages"]] == ["Start with my inbox"]
+    assert sent == [] and setup.ask_ai()
+    await client.post("/api/setup", json={"action": "ai", "ai": "credits"})
+    await client.get(f"/api/chats/{HOME}")
+    await client.post(f"/api/setup", json={"action": "ai", "ai": "credits"})
+    assert sent == [(HOME, "Start with my inbox")]  # once, on what they chose
+
+
+async def test_writing_without_choosing_means_ken_ai_credits(engine, aiohttp_client, tmp_path, credits, monkeypatch):  # noqa: F811
+    sent = []
+
+    async def send_message(pid, text, files=None, **kw):
+        sent.append((pid, text))
+
+    monkeypatch.setattr(engine, "send_message", send_message)
+    monkeypatch.setattr(engine, "backend", lambda pid: "claude")
+    setup = accounts(tmp_path)
+    app, client = await signed_in(engine, aiohttp_client, setup=setup)
+    await client.post(f"/api/chats/{HOME}/messages", json={"text": "Start with my inbox", "client_id": "onboarding-first-task"})
+    await client.post(f"/api/chats/{HOME}/messages", json={"text": "hello?"})
+    assert setup.providers["claude"].ai_choice() == "credits" and not setup.ask_ai()
+    assert sent == [(HOME, "Start with my inbox"), (HOME, "hello?")]  # the held one first, then theirs
 
 
 # ------------------------------------------------------------------ Telegram
@@ -141,10 +196,26 @@ def new_bot(tmp_path, credits, monkeypatch):
     return bot, sent
 
 
-async def test_telegram_first_contact_goes_straight_to_ken(new_bot):
+async def test_telegram_first_contact_asks_in_one_line(new_bot):
+    bot, sent = new_bot
+    for words in ("hi Ken", bot.first_contact_prompt("pressed Start on their phone")):
+        update = telegram_update()
+        await bot.handle_prompt(update, words)
+        assert update.effective_message.replies == [
+            "Before I start: reply \"credits\" and I'll get going on Ken AI credits, nothing else to buy. Already pay "
+            "for Claude or ChatGPT? I can use it instead: connect it in Settings (https://site.example/ken#/settings/claude)."]
+    assert sent == [] and bot.ACCOUNTS.ask_ai()
+    assert bot.asking_ai()
+
+
+async def test_telegram_free_starts_ken_on_credits(new_bot):
     bot, sent = new_bot
     update = telegram_update()
     with pytest.raises(SystemExit):
-        await bot.handle_prompt(update, "hi Ken")
-    assert update.effective_message.replies == [] and len(sent) == 1
-    assert not bot.asking_ai() and bot.ACCOUNTS.providers["claude"].ai_choice() == "credits"
+        await bot.handle_prompt(update, "Free!")
+    assert bot.ACCOUNTS.providers["claude"].ai_choice() == "credits" and not bot.asking_ai()
+    assert sent == [bot.first_contact_prompt("chose to try Ken free, on their phone")]
+    assert update.effective_message.replies == []
+    for words in ("try it free", "try me free", "FREE", "credits", "Use Ken AI credits"):
+        assert bot.FREE_REPLY.fullmatch(words)
+    assert not bot.FREE_REPLY.fullmatch("free up my calendar")
