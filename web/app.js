@@ -879,10 +879,24 @@ function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop,
     if(commands.length && ['ArrowDown','ArrowUp','Tab'].includes(e.key)){e.preventDefault();if(e.key==='Tab')setText(commands[commandIndex][0]+' ');else setCommandIndex((commandIndex+(e.key==='ArrowDown'?1:commands.length-1))%commands.length);return;}
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if(commands.length && !COMMANDS.some(([c])=>c===text)){setText(commands[commandIndex][0]+' ');}else send(); } };
   const ready = text.trim() || files.length || libItems.length;
+  // While recording there's no text box to type in, so the keys go to the recording itself: Enter sends it (as it
+  // sends a typed message), Escape cancels. On the window, so it works wherever focus was left.
+  const keys = useRef(); keys.current = (e) => {
+    if (e.isComposing || e.defaultPrevented) return;
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+    else if (e.key === 'Escape') { e.preventDefault(); recorder.finish(false); }
+  };
+  useEffect(() => {
+    if (!voiceBusy) return;
+    const onKeys = (e) => keys.current(e);
+    window.addEventListener('keydown', onKeys);
+    return () => window.removeEventListener('keydown', onKeys);
+  }, [voiceBusy]);
 
   return html`<div class="composer-wrap">
     ${recorder.error && html`<div class="mic-error" role="alert">${recorder.error}${window.kenDesktop?.microphoneSettings && html` <button class="text-action" onClick=${()=>window.kenDesktop.microphoneSettings('privacy')}>Microphone settings</button>`}</div>`}
     ${recording && !recorder.heard && recorder.seconds>2 && html`<div class="mic-error" role="status">No sound from your microphone.${window.kenDesktop?.microphoneSettings && html` <button class="text-action" onClick=${()=>window.kenDesktop.microphoneSettings('input')}>Check input</button>`}</div>`}
+    ${voiceBusy && html`<div class="rec-keys" aria-hidden="true">Enter to send · Esc to cancel</div>`}
     ${commands.length>0 && html`<div class="command-list" role="listbox" aria-label="Chat commands">${commands.map(([name,description],i)=>html`<button role="option" aria-selected=${i===commandIndex} onClick=${()=>{setText(name+' ');ta.current.focus();}}><b>${name}</b><span>${description}</span></button>`)}</div>`}
     ${uploading > 0 && html`<div class="upload-status" role="status">${uploaded === null ? 'Attaching files…' : uploaded >= 1 ? 'Saving on Ken…' : `Uploading… ${Math.round(uploaded * 100)}%`}${uploaded !== null && html`<div class="upload-bar"><span style=${`width:${Math.round(uploaded * 100)}%`}></span></div>`}</div>`}
     ${files.length > 0 && html`<div class="attached">${files.map((f) => html`<span class="filechip">${isImage(f)?html`<img src=${`/api/chats/${storageKey}/files/${encodeURIComponent(f)}`} alt=${f}/>`:Icon.file}${f}
