@@ -240,8 +240,9 @@ async def _note(done: list[str], t: str, then) -> None:
 
 
 def auto_credits() -> bool:
-    """Settings → AI: keep going on Ken AI credits when their own plan hits its limit (off unless they turn it on)."""
-    return os.environ.get("KEN_AUTO_CREDITS") == "1"
+    """Settings → AI: keep going on Ken AI credits when their own plan hits its limit. On unless they turn it off
+    (owner, 2026-12-06: getting stuck mid-task is worse; it's said in the chat and goes back when the plan resets)."""
+    return os.environ.get("KEN_AUTO_CREDITS") != "0"
 
 
 def settings_ai(via: str | None = None) -> str:
