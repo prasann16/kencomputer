@@ -1,5 +1,6 @@
-"""Their own Claude or ChatGPT plan at its limit: Ken says so and how to keep going (Ken AI credits in Settings → AI),
-but never switches to Ken AI credits by itself. A switch an older Ken made still goes back when their plan resets."""
+"""Their own Claude or ChatGPT plan at its limit. On by default: Ken keeps going on Ken AI credits until it resets, and
+says so. Turned off in Settings → AI: Ken says so and how to keep going, and never switches by itself. A switch Ken
+made still goes back when their plan resets."""
 
 import json
 import sys
@@ -62,6 +63,7 @@ def ken(tmp_path, monkeypatch):
     monkeypatch.setenv("KEN_INCLUDED_AI_URL", "https://credits.example/v1")
     monkeypatch.setenv("KEN_INCLUDED_AI_TOKEN", "included-key")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "their-own-token")
+    monkeypatch.setenv("KEN_AUTO_CREDITS", "0")  # turned off; the keep_going cases below leave it as it comes (on)
     plan = Plan()
     claude, codex = PlanBrain("claude", plan), PlanBrain("codex", plan)
     e = Engine(tmp_path, claude, brains={"claude": claude, "codex": codex})
@@ -183,14 +185,14 @@ async def test_a_dead_claude_sign_in_says_how_to_keep_going_and_stays_off_credit
     assert said(ken) == [told] and len(ken.brain.asks) == 1 and not onboarding.included_ai_in_use()
 
 
-# ---- Turned on in Settings → AI: Ken keeps going on Ken AI credits until their plan resets
+# ---- As it comes (on): Ken keeps going on Ken AI credits until their plan resets
 
 SWITCHED = "Your Claude plan hit its limit, so I'm carrying on with Ken AI credits until 22:20."
 
 
 @pytest.fixture
 def keep_going(monkeypatch):
-    monkeypatch.setenv("KEN_AUTO_CREDITS", "1")
+    monkeypatch.delenv("KEN_AUTO_CREDITS", raising=False)  # on unless turned off
 
 
 async def test_turned_on_a_plan_at_its_limit_carries_on_with_credits_and_goes_back(ken, keep_going):
@@ -257,17 +259,17 @@ async def test_turned_on_jobs_and_background_runs_carry_on(ken, keep_going):
     assert last["prompt"].startswith("(Their Claude plan hit its limit partway through this")
 
 
-async def test_the_setting_is_off_unless_they_turn_it_on(tmp_path, monkeypatch):
+async def test_the_setting_is_on_unless_they_turn_it_off(tmp_path, monkeypatch):
     for name in ("KEN_AUTO_CREDITS", "KEN_INCLUDED_AI_TOKEN", "KEN_INCLUDED_AI_URL"):
         monkeypatch.setenv(name, "x")
         monkeypatch.delenv(name)
     from test_onboarding import make
     setup, _ = make(tmp_path)
-    assert "auto_credits" not in setup.status()
+    assert setup.status()["auto_credits"] is True  # on, and said, so Settings shows the switch
     with pytest.raises(ValueError):
         setup.keep_going_on_credits(True)  # no Ken AI credits on this plan
     monkeypatch.setenv("KEN_INCLUDED_AI_URL", "https://credits.example/v1")
     monkeypatch.setenv("KEN_INCLUDED_AI_TOKEN", "included-key")
-    assert setup.keep_going_on_credits(True)["auto_credits"] and "KEN_AUTO_CREDITS=1" in (tmp_path / ".env").read_text()
-    assert "auto_credits" not in setup.keep_going_on_credits(False)
+    assert setup.keep_going_on_credits(False)["auto_credits"] is False and "KEN_AUTO_CREDITS=0" in (tmp_path / ".env").read_text()
+    assert setup.keep_going_on_credits(True)["auto_credits"] is True and "KEN_AUTO_CREDITS" not in (tmp_path / ".env").read_text()
 

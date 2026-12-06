@@ -185,7 +185,8 @@ class Onboarding:
                 **({"renewing": True} if self.active and self.connected() and not included else {}),
                 # Picked Ken AI credits while their own Claude stays connected: it still shows as theirs, not in use.
                 **({"use_credits": True} if included and own_claude() else {}),
-                **({"auto_credits": True} if os.environ.get("KEN_AUTO_CREDITS") == "1" else {}),
+                # Always said, on or off: the switch in Settings shows only when Ken reports it (it hid while off).
+                "auto_credits": os.environ.get("KEN_AUTO_CREDITS") != "0",
                 # Their own Claude stopped working: nothing in use until they connect again or pick Ken AI credits.
                 **({"credits_off": True} if os.environ.get("KEN_USE_CREDITS") == "0" and included_ai_key() else {}),
                 "how": ("key" if os.environ.get("ANTHROPIC_API_KEY") else "account") if own_claude()
@@ -359,13 +360,13 @@ class Onboarding:
 
     def keep_going_on_credits(self, on: bool) -> dict:
         """Settings → AI: when their own Claude or ChatGPT hits its limit, carry on with Ken AI credits until it resets
-        (KEN_AUTO_CREDITS, off unless they turn it on)."""
+        (KEN_AUTO_CREDITS=0 when they turn it off; on otherwise)."""
         if on and not included_ai_key():
             raise ValueError("Ken AI credits aren't part of this plan.")
         if on:
-            save_env(self.env_file, "KEN_AUTO_CREDITS", "1")
-        else:
             drop_env(self.env_file, "KEN_AUTO_CREDITS")
+        else:
+            save_env(self.env_file, "KEN_AUTO_CREDITS", "0")
         return self.status()
 
     async def use_credits(self, on: bool) -> dict:

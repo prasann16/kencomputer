@@ -469,8 +469,7 @@ def test_a_plan_at_its_limit_points_to_credits_only_where_there_are_some(tmp_pat
     included(monkeypatch)
     assert e.explain(AIUnavailable(429, "rate_limit"), HOME)[0] == (
         "You've reached your Claude plan's limit for now. It resets at 22:20. "
-        "To keep going now, switch to Ken AI credits in Settings → AI."
-        " Or turn on \"Keep going on Ken AI credits\" there, so next time I carry on by myself.")
+        "To keep going now, switch to Ken AI credits in Settings → AI.")  # keep-going is on: no need to name it
 
 
 
@@ -481,9 +480,9 @@ def test_the_limit_names_the_keep_going_switch_only_while_it_is_off(tmp_path, mo
     e.limit_resets = lambda backend: "22:20"
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", TOKEN)
     included(monkeypatch)
-    monkeypatch.delenv("KEN_AUTO_CREDITS", raising=False)
+    monkeypatch.setenv("KEN_AUTO_CREDITS", "0")
     assert e.explain(AIUnavailable(429, "rate_limit"), HOME)[0].endswith("so next time I carry on by myself.")
-    monkeypatch.setenv("KEN_AUTO_CREDITS", "1")
+    monkeypatch.delenv("KEN_AUTO_CREDITS")
     assert "next time" not in e.explain(AIUnavailable(429, "rate_limit"), HOME)[0]
 
 # ------------------------------------------------------------------ bot: hosted bits
