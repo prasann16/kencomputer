@@ -22,6 +22,7 @@ and never change their original file. `<ken>` below is the exact command in your
 | The video file, the first version and every change | `<ken> --video-render <folder>` |
 | Captions on a long video (over about 2 minutes: a full talk, the whole video "with captions") | `<ken> --video-captions <folder>` (`captions.md`) |
 | Voice, dubbing, music, sound effects, cleaning audio | `<ken> --eleven <command>` (ElevenLabs, see Voice and sound below) |
+| Viral and trending reels in their niche, a reference reel they link (download it, its transcript), trending sounds and hooks | the `live-data` skill (hosted Ken) |
 
 ## How to edit a video
 
