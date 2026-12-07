@@ -11,6 +11,8 @@ website deploy (ken-hosted's build runs it on the screens it ships). Each case i
                kept in the browser: the page never trusts either, the chat shows and sends (blank page, 2026-12-05)
   voice_keys   recording a voice note on a computer: Enter sends it (as it sends a typed message), Escape cancels
                it, and the recording keeps room around its time (2026-12-05)
+  old_files    a chat with files sent long ago, and the files list answers before the chat: no file card shows while
+               the chat is coming in, then vanishes (cards flashed on every open, 2026-12-07)
   quiet_page   an open, connected page stops re-asking every 15 seconds (98% of the site's requests, 2026-11-12), and
                a new message from Ken still shows at once over the live line
 
@@ -68,6 +70,14 @@ class Ken:
         e.agents_dir.mkdir(); e.requests_dir.mkdir()
         pics = home / "work" / "pics"
         pics.mkdir(parents=True)
+        if case == "old_files":  # 100 messages, files sent with the early ones, all before the last 40
+            folder = e.files_dir(HOME)
+            folder.mkdir(parents=True, exist_ok=True)
+            for i in range(100):
+                sent = [f"voice-{i}.webm", f"photo-{i}.png"] if i < 30 and i % 3 == 0 else []
+                for name in sent:
+                    (folder / name).write_bytes(b"x")
+                e.log_message(HOME, "you" if i % 2 == 0 else "ken", f"Old message {i}", **({"files": sent} if sent else {}))
         for i in range(12):
             text = f"Message {i}: here's the plan for step {i}." if i % 2 else f"Can you do step {i}?"
             if case == "pictures" and i % 2:
@@ -93,6 +103,8 @@ class Ken:
             return aioweb.json_response({"error": "broken on purpose"}, status=500)
         if self.case == "not_data" and path == "/api/chats":
             return aioweb.Response(text="<!doctype html><title>Updating Ken</title>", content_type="text/html")
+        if self.case == "old_files" and path == "/api/chats/home" and self.chat_loads > 1:
+            await asyncio.sleep(2)  # the files list answers first, while the chat is still coming in
         if self.case == "pictures" and path == "/api/file":
             await asyncio.sleep(1.5)  # pictures arrive after the chat has been placed
         return await handler(request)
@@ -335,5 +347,24 @@ async def test_voice_note_keys(tmp_path):
         assert await chrome.until(REPLIED, 15), "the voice note got no reply"
         assert not chrome.errors, chrome.errors
         assert not await chrome.eval(ERROR_BAR)
+    finally:
+        await close()
+
+
+async def test_files_sent_long_ago_never_flash_as_cards(tmp_path):
+    ken, chrome, close = await open_chat("old_files", tmp_path)
+    try:
+        assert await chrome.until(f"{MESSAGES} >= 40", 10), "the chat didn't show"
+        # Opened again: the copy kept from last time shows first, the chat comes in 2 seconds later.
+        await chrome.call("Page.addScriptToEvaluateOnNewDocument", source="""window.__cards = 0; (function tick() {
+          window.__cards = Math.max(window.__cards, document.querySelectorAll('.chat-file').length); requestAnimationFrame(tick); })();""")
+        await chrome.call("Page.reload")
+        await asyncio.sleep(1)
+        assert await chrome.eval(f"{MESSAGES} <= 52"), "not showing the kept copy first (the case doesn't test the flash)"
+        assert await chrome.eval("window.__cards") == 0, "file cards showed while the kept copy was on screen"
+        assert await chrome.until(f"{MESSAGES} >= 100", 10), "the whole chat didn't come in"
+        await asyncio.sleep(1)
+        assert await chrome.eval("window.__cards") == 0, f"{await chrome.eval('window.__cards')} file cards flashed while the chat came in"
+        assert not chrome.errors, chrome.errors
     finally:
         await close()
