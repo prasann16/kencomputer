@@ -9,7 +9,7 @@ its own Node, the kit's packages and the Chrome it draws with, all in <home>/too
                                                  cut to those words, in the order said (or `all`): cut.mp4 and props.json
     ken --video-colors <folder>                  the colours in the footage (most present first) and a light and a dark from the room
     ken --video-stills <folder> 1.5 9 24         a few frames of the reel, side by side in checks/sheet.jpg
-    ken --video-render <folder> [--plan]      reel.mp4; a change redraws only what it changed (--plan: how much it would draw)
+    ken --video-render <folder> [--plan]      reel-vN.mp4 (reel.mp4 is the newest); a change redraws only what it changed (--plan: how much it would draw)
     ken --video-captions <folder> [--out x.mp4]  captioned.mp4: cut.mp4 with its words burned in by ffmpeg, minutes
                                                  instead of an hour for a long video (captions only, no graphics)
     ken --video-setup                            set up Remotion now (safe to repeat)
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import os
 import platform
 import shutil
@@ -782,6 +783,81 @@ def _room_for_fast(folder: Path) -> bool:
         return True
 
 
+# Every version gets its own name (reel-v1.mp4, reel-v2.mp4, ...): a phone or a chat that has seen reel.mp4 shows that
+# one again, and they thought the change wasn't made. reel.mp4 is the newest version too (the same file, no extra
+# room), and only the last few versions are kept.
+KEEP_VERSIONS = 3
+_VERSION = re.compile(r"reel-v(\d+)\.mp4")
+
+
+def _versions(folder: Path) -> list[int]:
+    return sorted(int(m.group(1)) for p in folder.glob("reel-v*.mp4") if (m := _VERSION.fullmatch(p.name)))
+
+
+def _new_version(folder: Path, out: Path) -> Path:
+    n = (_versions(folder) or [0])[-1] + 1
+    version = folder / f"reel-v{n}.mp4"
+    try:
+        os.link(out, version)
+    except OSError:
+        shutil.copyfile(out, version)
+    for old in _versions(folder)[:-KEEP_VERSIONS]:
+        (folder / f"reel-v{old}.mp4").unlink(missing_ok=True)
+    return version
+
+
+# What Ken has noted about their videos, wherever it put it (memory/video-style.md, or a line in a brand's or their
+# preferences' note): shown with every stills and render, so each version is checked against what they already said
+# instead of Ken having to remember to look.
+STYLE_WORDS = re.compile(r"video|reel|caption|subtitle|font|hook|cut|edit|music|sound|colou?r|text|style|pace|transition", re.I)
+
+
+def style_notes(home: Path, limit: int = 60) -> str:
+    memory = home / "memory"
+    style = memory / "video-style.md"
+    lines = []
+    if style.is_file():
+        lines += [f"video-style.md: {line.strip()}" for line in style.read_text(errors="replace").splitlines() if line.strip()]
+    for note in sorted(memory.glob("*.md")) if memory.is_dir() else []:
+        if note == style:
+            continue
+        lines += [f"{note.name}: {line.strip()[:200]}" for line in note.read_text(errors="replace").splitlines()
+                  if line.strip() and STYLE_WORDS.search(line)]
+    if not lines:
+        return ""
+    more = f"\n(and {len(lines) - limit} more lines in memory/)" if len(lines) > limit else ""
+    return "What you've saved about their videos: check this version against it.\n" + "\n".join(lines[:limit]) + more
+
+
+# Drawn leftovers of a reel (all made again if it's edited later), cleared from reels not touched for a few days when
+# the disk runs low: a full disk stopped jobs and had them picking files to delete. Their footage and reels stay.
+LEFTOVERS = (".layers", ".bundle", "chunks", "checks")
+LOW_DISK = 5 * 1024**3
+LEFTOVER_AGE = 3 * 86400
+
+
+def _clear_old_leftovers(folder: Path, say=print, now: float | None = None) -> None:
+    if folder.parent.name != "videos":  # only ever among their reels
+        return
+    try:
+        if shutil.disk_usage(folder).free >= LOW_DISK:
+            return
+    except OSError:
+        return
+    now = now or time.time()
+    freed = 0
+    for other in folder.parent.iterdir():
+        if other == folder or not other.is_dir() or now - other.stat().st_mtime < LEFTOVER_AGE:
+            continue
+        for name in LEFTOVERS:
+            junk = other / name
+            if junk.is_dir():
+                freed += sum(f.stat().st_size for f in junk.rglob("*") if f.is_file())
+                shutil.rmtree(junk, ignore_errors=True)
+    if freed:
+        say(f"The disk was nearly full: cleared {freed / 1e9:.1f} GB of drawing leftovers from older reels (their videos are kept).")
+
+
 def render(home: Path, folder: Path, say=print, plan: bool = False, final: bool = False) -> Path:
     """reel.mp4, ready to post. The fast way checks its own result; if that fails, or the reel has whip pans
     (chapters), which only the slow way does, or the disk has no room for what the fast way keeps, Chrome draws
@@ -792,9 +868,14 @@ def render(home: Path, folder: Path, say=print, plan: bool = False, final: bool 
     props = _props(folder)
     if not plan:
         _sdr_clips(folder, props, say)
+        _clear_old_leftovers(folder, say)
     _project(home, folder, say)
     out = folder / "reel.mp4"
     extra = ["--plan"] if plan else []
+    if not plan and out.exists():
+        if not _versions(folder):  # made before versions had names: it's their first
+            _new_version(folder, out)
+        out.unlink()  # reel.mp4 is the newest version's file too: a new render must never write into it
     if props.get("chapters") or not _room_for_fast(folder):
         code = _node(home, folder, ["render.mjs", str(folder), str(out), *extra])
     else:
@@ -804,7 +885,13 @@ def render(home: Path, folder: Path, say=print, plan: bool = False, final: bool 
             code = _node(home, folder, ["render.mjs", str(folder), str(out)])
     if code:
         raise SystemExit("Rendering failed; the lines above say why.")
-    return out
+    if plan:
+        return out
+    version = _new_version(folder, out)
+    say(f"\nThis is version {version.stem.split('-v')[1]}: send {version} (its own name, so their phone never shows an older one).")
+    if notes := style_notes(home):
+        say("\n" + notes)
+    return version
 
 
 def _hsl(rgb) -> str:
@@ -874,6 +961,8 @@ def stills(home: Path, folder: Path, times: list[str], say=print) -> None:
     _project(home, folder, say)
     if not times or _node(home, folder, ["stills.mjs", str(folder), *times]):
         raise SystemExit("Usage: --video-stills <folder> <seconds...>")
+    if notes := style_notes(home):
+        say("\n" + notes)
 
 
 def main(argv: list[str], home: Path) -> None:
