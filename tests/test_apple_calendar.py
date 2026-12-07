@@ -121,8 +121,7 @@ async def test_connecting_finds_the_calendars_and_never_shows_the_password(apple
     assert PASSWORD not in json.dumps(status)
     kept = json.loads((tmp_path / "connections.json").read_text())["calendars"][0]
     assert kept["home"] == HOME and kept["password"] == PASSWORD  # the dashes kept
-    if sys.platform != "win32":  # Windows has no owner-only file modes
-        assert oct((tmp_path / "connections.json").stat().st_mode)[-3:] == "600"
+    assert oct((tmp_path / "connections.json").stat().st_mode)[-3:] == "600"
 
 
 async def test_a_wrong_password_is_said_plainly(apple, conns):
@@ -171,8 +170,6 @@ async def test_ken_gets_the_tools_and_knows_what_it_may_change(apple, conns):
     assert "APPLE CALENDAR (sara@example.com) is connected" in prompt and "wait for a yes" in prompt
     assert "CALENDAR (Work): `calendar_events` reads these too, read-only" in prompt
     assert conns.mcp()["ken"]["name"] == "ken"  # Claude's, in this process
-    if sys.platform == "win32":  # the tools servers it starts linger on Windows and slow the timed tests after it
-        return
     assert {"calendar_events", "calendar_add", "calendar_change", "calendar_delete"} <= await tool_names(conns)
     # Removing it (like any calendar) takes the change tools away again.
     await conns.remove_calendar(1)
