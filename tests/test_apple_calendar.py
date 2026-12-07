@@ -121,7 +121,8 @@ async def test_connecting_finds_the_calendars_and_never_shows_the_password(apple
     assert PASSWORD not in json.dumps(status)
     kept = json.loads((tmp_path / "connections.json").read_text())["calendars"][0]
     assert kept["home"] == HOME and kept["password"] == PASSWORD  # the dashes kept
-    assert oct((tmp_path / "connections.json").stat().st_mode)[-3:] == "600"
+    if sys.platform != "win32":  # Windows has no owner-only file modes
+        assert oct((tmp_path / "connections.json").stat().st_mode)[-3:] == "600"
 
 
 async def test_a_wrong_password_is_said_plainly(apple, conns):
