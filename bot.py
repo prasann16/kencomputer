@@ -1375,7 +1375,7 @@ async def heard(update: object, context: object) -> None:
 
 
 def restart_would_cut_in() -> bool:
-    return ENGINE.busy() or time.monotonic() - LAST_INCOMING < HEARD_WAIT
+    return ENGINE.busy() or bool(RUNNING_JOBS) or time.monotonic() - LAST_INCOMING < HEARD_WAIT
 
 
 QUIET_BEFORE_UPDATE = 120  # seconds with nobody using Ken; its computer sleeps after 300
@@ -2325,49 +2325,95 @@ def quiet_night(job: dict, at: float, talked=talked_since) -> bool:
     return not talked(time.mktime((t.tm_year, t.tm_mon, t.tm_mday - 1, 0, 0, 0, 0, 0, -1)))
 
 
+# Jobs running in this Ken right now (job_key). A job counts as done only once it has run: its day is noted, and a
+# one-time job (a reminder) leaves its file, after the run, never before. If Ken stops halfway (a restart, the computer
+# going down), nothing is noted, so the job runs again when Ken is back, with the late line (2026-12-07: a reminder
+# was taken out and marked done at 21:00, Ken restarted before it ran, and it never came). An update never restarts
+# Ken while one runs (restart_would_cut_in).
+RUNNING_JOBS: set[str] = set()
+JOB_TRIES = 2  # starts per day before a job that keeps dying with Ken is let go (else it would take Ken down again)
+
+
+def _read_job_state() -> dict:
+    try:
+        return json.loads(JOB_STATE_FILE.read_text())
+    except Exception:
+        return {}
+
+
+def _job_ran(job: dict, stamp: str) -> None:
+    """After a job has run: note its day, and a one-time job leaves its file. Read fresh: the state may have changed
+    while it ran."""
+    key = job_key(job)
+    RUNNING_JOBS.discard(key)
+    state = _read_job_state()
+    state[key] = stamp
+    state.pop(f"{key} (starts)", None)
+    JOB_STATE_FILE.write_text(json.dumps(state))
+    if job.get("date"):
+        remove_job(job)
+
+
+async def _run_scheduled(job: dict, stamp: str, notice: str) -> None:
+    try:
+        agent = job.get("agent") or job.get("project")
+        if agent:
+            await run_agent_job(str(agent), job, notice)  # an agent's job runs in that agent's own chat
+        else:
+            await run_outbound(job)  # works out its own late line
+    finally:
+        _job_ran(job, stamp)
+
+
+def scheduler_tick(now: time.struct_time) -> list:
+    """One look at the schedule: starts each job that's due. Returns the started runs (coroutines run as tasks)."""
+    jobs = all_jobs()
+    state = _read_job_state()
+    if note_new_jobs(jobs, now, state) | clear_reel_caches_daily(state, now):
+        JOB_STATE_FILE.write_text(json.dumps(state))
+    today, stamp = time.strftime("%Y-%m-%d", now), time.strftime("%Y-%m-%d %H:%M", now)
+    started = []
+    for job in jobs:
+        key = job_key(job)
+        if job.get("date") and job["date"] < today:
+            remove_job(job)  # its day passed while Ken was off
+            continue
+        if key in RUNNING_JOBS or not _job_due(job, now, state):
+            continue
+        if ENGINE.is_off() or quiet_night(job, time.time()):
+            state[key] = stamp  # skipped (Ken off, or a night with no day to file), not caught up later
+            JOB_STATE_FILE.write_text(json.dumps(state))
+            if not ENGINE.is_off():
+                log.info("nightly review skipped: they didn't talk to Ken yesterday")
+            continue
+        if USAGE.disk_full:
+            continue  # the disk is nearly full: nothing runs until they've said what to do (see Usage.disk_check)
+        if asking_ai():
+            continue  # a brand-new Ken still waiting to be told how to think: nothing runs (or spends) yet
+        day, _, tries = str(state.get(f"{key} (starts)", "")).partition(" ")
+        tries = int(tries) if day == today and tries.isdigit() else 0
+        if tries >= JOB_TRIES:  # started twice today and Ken never got to the end: let it go
+            log.warning("job %s stopped Ken %d times today; not starting it again", key, tries)
+            state[key] = stamp
+            JOB_STATE_FILE.write_text(json.dumps(state))
+            if job.get("date"):
+                remove_job(job)
+            continue
+        state[f"{key} (starts)"] = f"{today} {tries + 1}"
+        JOB_STATE_FILE.write_text(json.dumps(state))
+        RUNNING_JOBS.add(key)
+        log.info("job due: %s", key)
+        crash.track("job_ran", builtin=job.get("name") in ("morning-brief", "nightly-review"), agent=bool(job.get("agent") or job.get("project")))
+        started.append(_run_scheduled(job, stamp, late_notice(job, now)))
+    return started
+
+
 async def scheduler() -> None:
     while True:
         try:
             tzset()  # a time zone set while Ken runs (sudo timedatectl) counts from the next minute
-            jobs = all_jobs()
-            now = time.localtime()
-            state = {}
-            try:
-                state = json.loads(JOB_STATE_FILE.read_text())
-            except Exception:
-                pass
-            if note_new_jobs(jobs, now, state) | clear_reel_caches_daily(state, now):
-                JOB_STATE_FILE.write_text(json.dumps(state))
-            for job in jobs:
-                if job.get("date") and job["date"] < time.strftime("%Y-%m-%d", now):
-                    remove_job(job)  # its day passed while Ken was off
-                    continue
-                if _job_due(job, now, state):
-                    if ENGINE.is_off():
-                        state[job_key(job)] = time.strftime("%Y-%m-%d %H:%M", now)  # skipped, not caught up later
-                        JOB_STATE_FILE.write_text(json.dumps(state))
-                        continue
-                    if quiet_night(job, time.time()):
-                        state[job_key(job)] = time.strftime("%Y-%m-%d %H:%M", now)  # skipped tonight, not caught up later
-                        JOB_STATE_FILE.write_text(json.dumps(state))
-                        log.info("nightly review skipped: they didn't talk to Ken yesterday")
-                        continue
-                    if USAGE.disk_full:
-                        continue  # the disk is nearly full: nothing runs until they've said what to do (see Usage.disk_check)
-                    if asking_ai():
-                        continue  # a brand-new Ken still waiting to be told how to think: nothing runs (or spends) yet
-                    if job.get("date"):
-                        remove_job(job)  # one-time: it runs now and is gone
-                    state[job_key(job)] = time.strftime("%Y-%m-%d %H:%M", now)
-                    JOB_STATE_FILE.write_text(json.dumps(state))
-                    log.info("job due: %s", job_key(job))
-                    crash.track("job_ran", builtin=job.get("name") in ("morning-brief", "nightly-review"), agent=bool(job.get("agent") or job.get("project")))
-                    agent = job.get("agent") or job.get("project")
-                    if agent:
-                        # An agent's job runs in that agent's own chat.
-                        asyncio.create_task(run_agent_job(str(agent), job, late_notice(job, now)))
-                    else:
-                        asyncio.create_task(run_outbound(job))
+            for run in scheduler_tick(time.localtime()):
+                asyncio.create_task(run)
         except Exception as e:
             log.warning("scheduler error: %s", e)
         await asyncio.sleep(20)

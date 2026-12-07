@@ -315,3 +315,76 @@ def test_what_counts_as_talking_to_ken():
     assert bot.talked_since(since)  # a photo, in one of their agents' chats
     assert not bot.talked_since(time.time() + 60)
     db.execute("DELETE FROM events")
+
+
+# ---- A job counts as done only once it has run (a reminder lost to a restart at its minute, 2026-12-07)
+
+REMINDER = {"name": "remind-dog-bath", "time": "21:00", "days": "daily", "date": "2026-10-05", "prompt": "Remind them."}
+
+
+def _reset(monkeypatch, jobs):
+    bot.RUNNING_JOBS.clear()
+    bot.JOBS_FILE.write_text(json.dumps(jobs))
+    bot.JOB_STATE_FILE.write_text(json.dumps({bot.job_key(j): "seen 2026-10-05 08:00" for j in jobs}))
+    for name, value in (("asking_ai", lambda: False), ("quiet_night", lambda job, at: False)):
+        monkeypatch.setattr(bot, name, value)
+    monkeypatch.setattr(bot.ENGINE, "is_off", lambda: False)
+    monkeypatch.setattr(bot.USAGE, "disk_full", False, raising=False)
+    monkeypatch.setattr(bot.crash, "track", lambda *a, **k: None)
+    ran = []
+
+    async def outbound(job):
+        ran.append(job["name"])
+    monkeypatch.setattr(bot, "run_outbound", outbound)
+    return ran
+
+
+def _names():
+    return [j["name"] for j in json.loads(bot.JOBS_FILE.read_text())]
+
+
+async def test_a_reminder_stays_until_it_has_run(monkeypatch):
+    ran = _reset(monkeypatch, [{**BRIEF}, {**REMINDER}])
+    runs = bot.scheduler_tick(at("21:00"))
+    assert len(runs) == 1 and "remind-dog-bath" in _names()  # due, started, still in its file
+    assert bot.restart_would_cut_in()  # an update waits for it
+    assert bot.scheduler_tick(at("21:00")) == []  # the next look doesn't start it twice
+    await runs[0]
+    assert ran == ["remind-dog-bath"] and _names() == ["morning-brief"]  # ran, then gone
+    assert not bot._job_due(REMINDER, at("21:01"), json.loads(bot.JOB_STATE_FILE.read_text()))
+    assert not bot.RUNNING_JOBS
+
+
+async def test_ken_stopping_mid_job_runs_it_again_when_back(monkeypatch):
+    ran = _reset(monkeypatch, [{**REMINDER}])
+    for run in bot.scheduler_tick(at("21:00")):
+        run.close()  # Ken stopped before the job ran: a restart, the computer going down
+    bot.RUNNING_JOBS.clear()  # the new Ken starts with nothing running
+    runs = bot.scheduler_tick(at("21:02"))
+    assert len(runs) == 1, "a job cut off by a restart was lost"
+    await runs[0]
+    assert ran == ["remind-dog-bath"] and _names() == []
+
+
+async def test_a_job_that_keeps_stopping_ken_is_let_go(monkeypatch):
+    ran = _reset(monkeypatch, [{**REMINDER}])
+    for minute in ("21:00", "21:03"):
+        for run in bot.scheduler_tick(at(minute)):
+            run.close()
+        bot.RUNNING_JOBS.clear()
+    assert bot.scheduler_tick(at("21:06")) == []  # twice is enough: it would only take Ken down again
+    assert ran == [] and _names() == []
+
+
+async def test_a_failed_job_still_counts_as_run(monkeypatch):
+    _reset(monkeypatch, [{**BRIEF}])
+
+    async def broken(job):
+        raise RuntimeError("the AI was out")
+    monkeypatch.setattr(bot, "run_outbound", broken)
+    runs = bot.scheduler_tick(at("07:00"))
+    try:
+        await runs[0]
+    except RuntimeError:
+        pass
+    assert not bot.RUNNING_JOBS and bot.scheduler_tick(at("07:05")) == []  # said it failed; not run over and over
