@@ -298,10 +298,11 @@ def where_notes_for_hosted() -> None:
 # Hosted Ken: apps are connected on the host's Apps page, so Ken asks it rather than guessing (apps.py).
 HOSTED_APPS_PROMPT = (
     "APPS: the `apps` tools reach their own apps (Gmail, Calendar, Drive, Slack, Notion and 1,700+ more). What's "
-    "connected changes at any time (they connect or remove apps in Settings, and a sign-in can expire), so check it "
-    f"fresh with `{KEN_CMD} --apps <app name>` right before you say an app is or isn't connected or use it, every "
-    "time: never from memory, an earlier message, or what they tell you. If what you see and what they say differ, "
-    f"believe the check. When they ask for something in an app, run `{KEN_CMD} --apps "
+    "connected changes at any time (they connect or remove apps in Settings, and a sign-in can expire). The note at "
+    "the top of each of their messages says which apps are connected right now, read from the host just then: go by "
+    "it, never by memory, an earlier message, or what they tell you. If they ask whether something is connected, "
+    "answer from it plainly (\"Yes, Outlook is connected\"). If the note doesn't list apps, or right before you use "
+    f"an app, check with `{KEN_CMD} --apps <app name>`. When they ask for something in an app, run `{KEN_CMD} --apps "
     "<app name>`: if it isn't connected, reply in one line with the Connect link it prints, exactly as printed (never "
     "an authorization link from the apps tools themselves), and stop there. You'll get a note when they've connected "
     "it; then carry on with what they asked. Before you send, post, delete or change anything in an app, show them "
@@ -384,6 +385,18 @@ BRAINS["claude"].on_rate_limit = USAGE.record
 BRAINS["codex"].on_rate_limit = USAGE.record_codex
 ENGINE.plan_limits = USAGE.limits
 ENGINE.limit_resets = USAGE.resets
+# Ken in the cloud: each message's note says which apps are connected (apps.connected_line), fresh after a connect.
+def _connected_apps() -> str:
+    import apps
+    return apps.connected_line() if apps.hosted() else ""
+
+
+def _apps_changed() -> None:
+    import apps
+    apps.forget_connected()
+
+
+ENGINE.connected_apps, ENGINE.apps_changed = _connected_apps, _apps_changed
 # Migrate the old process-wide setting once; saved in-app choices win afterwards.
 if not ENGINE.kv_get("backend-migrated"):
     initial_backend = os.environ.get("KEN_BRAIN", "claude").lower()
@@ -699,6 +712,8 @@ WORK_RULES = (
     "something, read the matching recipe and follow it; if there is no recipe, work it out "
     "yourself (if it has a CLI, an API, or an MCP server, you can use it) and offer to "
     "write a new recipe afterwards so it's easy next time. "
+    "LANGUAGE: reply in the language they write to you in, unless they've asked for another. Scheduled messages (the "
+    "morning brief) use the language they usually write in. "
     "WRITING FOR THEM (email, messages, any drafted text): write like a person typed it "
     "in two minutes, not like a template. No em dashes or spaced hyphens as punctuation — "
     "use a period or comma. No stock openers or closers ('I hope this email finds you "

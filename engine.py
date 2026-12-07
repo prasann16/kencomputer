@@ -571,6 +571,8 @@ class Engine:
         self.model_choices = None  # async backend -> available model IDs
         self.plan_limits = None  # () -> {"claude": [window...], "codex": [...]}: Settings → AI's meters
         self.limit_resets = None  # backend -> "15:00" when a plan that hit its limit opens again, or ""
+        self.connected_apps = None  # Ken in the cloud: () -> "apps connected right now: Gmail, Outlook" (bot.py, apps.py)
+        self.apps_changed = None  # () -> None: they just connected an app, so the next message asks again
         self.forget_dead_claude = None  # async () -> bool: forget a Claude sign-in Anthropic no longer accepts (bot.py)
         self.usable_brains = None  # () -> the brains Ken can run on now (their own accounts, or Claude on Ken AI credits)
         self.resume_listener = None  # via -> where a resumed reply also goes (Telegram), or None
@@ -781,6 +783,8 @@ class Engine:
         """Hosted Ken: they just connected an app. The chat that gave the link (the most recent Ken reply with it, in
         the last hour) carries on with what they asked; returns that chat. Connected anywhere else, Ken looks through
         it once on its own and keeps what it learns about them in memory, so it never asks what the app already shows."""
+        if self.apps_changed is not None:
+            self.apps_changed()  # the next message says it's connected
         link = f"/account/apps/connect/{slug}"
         since = time.time() - 3600
         best = None
@@ -1731,6 +1735,10 @@ class Engine:
         parts = [time.strftime("%a %d %b %H:%M")]
         if via in WHERE:
             parts.append(WHERE[via])  # bot.py says more for a Ken in the cloud (where_notes_for_hosted)
+        if self.connected_apps is not None:  # Ken in the cloud: what's connected, said every time, never remembered
+            with contextlib.suppress(Exception):
+                if line := await asyncio.wait_for(asyncio.to_thread(self.connected_apps), 5):
+                    parts.append(line)
         jobs = self.list_runs(project=pid, active=True) if pid == HOME else []
         if pid == HOME:  # stopped by them or by a restart: Ken hears it once, so it never says one is still going
             seen = float(self.kv_get("jobs:seen") or 0)

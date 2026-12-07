@@ -473,4 +473,43 @@ def test_instagram_youtube_linkedin_and_calendar_accounts_get_their_own_names(mo
 def test_ken_checks_whether_an_app_is_connected_each_time_instead_of_remembering():
     # Haiku said "Gmail isn't connected" from an earlier message, then read their Gmail anyway (eval, 2026-12-03).
     import bot
-    assert "check it fresh" in bot.HOSTED_APPS_PROMPT and "never from memory, an earlier message, or what they tell you" in bot.HOSTED_APPS_PROMPT
+    assert "read from the host just then" in bot.HOSTED_APPS_PROMPT and "never by memory, an earlier message, or what they tell you" in bot.HOSTED_APPS_PROMPT
+
+
+# ---- What's connected goes with every message, so Ken never has to remember to check (2026-12-07)
+
+def test_the_connected_line_asks_once_a_minute_and_again_after_a_connect(monkeypatch):
+    asked = []
+    answers = iter([{"connected": [{"slug": "outlook", "name": "Outlook", "accounts": [{"id": "a"}]}]},
+                    {"connected": [{"slug": "outlook", "name": "Outlook", "accounts": [{"id": "a"}]},
+                                   {"slug": "gmail", "name": "Gmail", "accounts": [{"id": "b"}, {"id": "c"}]}]}])
+    monkeypatch.setattr(apps, "fetch", lambda app="": asked.append(1) or next(answers))
+    apps.forget_connected()
+    assert apps.connected_line(1000) == "apps connected right now: Outlook"
+    assert apps.connected_line(1030) == "apps connected right now: Outlook" and len(asked) == 1  # within the minute
+    apps.forget_connected()  # they just connected Gmail
+    assert apps.connected_line(1031) == "apps connected right now: Outlook, Gmail (2 accounts)"
+
+
+def test_the_connected_line_never_guesses(monkeypatch):
+    apps.forget_connected()
+    monkeypatch.setattr(apps, "fetch", lambda app="": {"connected": []})
+    assert apps.connected_line(1000) == "no apps connected right now"
+
+    def down(app=""):
+        raise OSError("host asleep")
+    monkeypatch.setattr(apps, "fetch", down)
+    assert apps.connected_line(2000) == "no apps connected right now"  # the last answer stands
+    apps.forget_connected()
+    assert apps.connected_line(3000) == ""  # nothing known: nothing said
+
+
+async def test_every_message_says_whats_connected(engine, monkeypatch):  # noqa: F811
+    engine.connected_apps = lambda: "apps connected right now: Outlook"
+    forgot = []
+    engine.apps_changed = lambda: forgot.append(1)
+    assert "apps connected right now: Outlook" in await engine.state(HOME, "app")
+    await engine.app_connected("outlook", "Outlook")
+    assert forgot == [1]
+    engine.connected_apps = lambda: (_ for _ in ()).throw(OSError("down"))
+    assert await engine.state(HOME, "app")  # a host that can't be asked never breaks the message
