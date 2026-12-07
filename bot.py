@@ -308,7 +308,8 @@ HOSTED_APPS_PROMPT = (
     "it; then carry on with what they asked. Before you send, post, delete or change anything in an app, show them "
     "exactly what you'll do and wait for a yes. Each app action counts toward their plan's monthly app actions, so "
     f"don't loop over hundreds of items without asking. `{KEN_CMD} --apps` lists each app's accounts by name with "
-    "the id to pass as `account`. "
+    "the id to pass as `account`. Apple Calendar (iCloud) isn't one of the apps tools: Ken connects it itself; ask "
+    f"`{KEN_CMD} --apps apple calendar`. "
     "Before asking them about themselves, their work, audience or style, look at what their connected apps already "
     "show (their profile, recent posts, inbox, calendar) and use that; ask only for what's still missing. "
     + MULTI_ACCOUNT
@@ -387,8 +388,14 @@ ENGINE.plan_limits = USAGE.limits
 ENGINE.limit_resets = USAGE.resets
 # Ken in the cloud: each message's note says which apps are connected (apps.connected_line), fresh after a connect.
 def _connected_apps() -> str:
+    """Ken in the cloud: what's connected, from the host's apps and what this computer connects itself."""
     import apps
-    return apps.connected_line() if apps.hosted() else ""
+    if not apps.hosted():
+        return ""
+    mine = CONNECTIONS.load()
+    local = (["Apple Calendar"] if any(c.get("kind") == "apple" for c in mine.get("calendars", [])) else []) + \
+        [f"IMAP inbox ({e['address']})" for e in mine.get("emails", [])]
+    return apps.connected_line(local=local)
 
 
 def _apps_changed() -> None:

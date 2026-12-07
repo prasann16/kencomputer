@@ -95,20 +95,20 @@ CONNECTED_FOR = 60
 _connected: tuple[float, str] | None = None
 
 
-def connected_line(now: float | None = None) -> str:
+def connected_line(now: float | None = None, local: list[str] | None = None) -> str:
+    """`local`: what this computer connects itself (Apple Calendar, an inbox over IMAP), read fresh each time."""
     global _connected
     now = time.time() if now is None else now
-    if _connected and now - _connected[0] < CONNECTED_FOR:
-        return _connected[1]
-    try:
-        apps = fetch().get("connected") or []
-    except Exception:  # noqa: BLE001 - the host asleep or busy: keep what it said last
-        return _connected[1] if _connected else ""
-    names = [f"{a.get('name') or a.get('slug')}" + (f" ({len(a['accounts'])} accounts)" if len(a.get("accounts") or []) > 1 else "")
-             for a in apps]
-    line = ("apps connected right now: " + ", ".join(names)) if names else "no apps connected right now"
-    _connected = (now, line)
-    return line
+    if not (_connected and now - _connected[0] < CONNECTED_FOR):
+        try:
+            apps = fetch().get("connected") or []
+            _connected = (now, [f"{a.get('name') or a.get('slug')}" + (f" ({len(a['accounts'])} accounts)" if len(a.get("accounts") or []) > 1 else "")
+                                for a in apps])
+        except Exception:  # noqa: BLE001 - the host asleep or busy: keep what it said last
+            if not _connected:
+                return ("apps connected right now: " + ", ".join(local)) if local else ""  # nothing known from the host
+    names = [*_connected[1], *(local or [])]
+    return ("apps connected right now: " + ", ".join(names)) if names else "no apps connected right now"
 
 
 def forget_connected() -> None:
@@ -295,6 +295,28 @@ def _app_line(a: dict) -> str:
     return f"{head}: {len(accounts)} accounts: " + "; ".join(one(x) for x in accounts)
 
 
+# Apps this computer connects itself, not through the apps tools: asked for by name, answered here (a name the apps
+# catalog doesn't have, so `ken --apps "apple calendar"` would otherwise say there's no such app).
+LOCAL_APPS = {"apple calendar": "Apple Calendar", "icloud calendar": "Apple Calendar", "apple": "Apple Calendar",
+              "icloud": "Apple Calendar", "ical": "Apple Calendar", "calendar app": "Apple Calendar"}
+
+
+def local_answer(app: str, home: Path | None = None, apps_url: str = "") -> str | None:
+    if LOCAL_APPS.get(app.strip().lower()) != "Apple Calendar":
+        return None
+    home = home or Path(os.environ.get("KEN_HOME", str(Path.home() / ".ken")))
+    try:
+        cals = json.loads((home / "connections.json").read_text()).get("calendars", [])
+    except (OSError, ValueError):
+        cals = []
+    if any(c.get("kind") == "apple" for c in cals):
+        return "Apple Calendar is connected. Use calendar_events, calendar_add, calendar_change and calendar_delete."
+    where = f" ({apps_url})" if apps_url else ""
+    return ("Apple Calendar isn't connected. It connects in Settings → Apps → Apple Calendar" + where + ": they make an "
+            "app-specific password for Ken in their Apple Account and paste it there with their Apple email. Tell them that "
+            "in one or two lines; you'll see it connected in your next message.")
+
+
 def describe(data: dict, app: str = "") -> str:
     """What `ken --apps` prints, for Ken to read."""
     connected = data.get("connected") or []
@@ -401,6 +423,13 @@ def file_main(argv: list[str]) -> int:
 
 def main(argv: list[str]) -> int:
     app = " ".join(argv).strip()
+    if app and LOCAL_APPS.get(app.lower()):  # connected on this computer, not through the apps tools
+        try:
+            url = fetch().get("apps_url", "") if hosted() else ""
+        except Exception:  # noqa: BLE001 - the answer stands without the link
+            url = ""
+        print(local_answer(app, apps_url=url))
+        return 0
     if not hosted():
         print("Apps are only on hosted Ken.")
         return 1

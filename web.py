@@ -406,7 +406,8 @@ class WebApp:
         return _json(self.connections.status() if self.connections else {})
 
     async def connections_change(self, request):
-        """Connect or disconnect: email {address, password, imap_host?} or ?address=, calendar {url} or ?index=."""
+        """Connect or disconnect: email {address, password, imap_host?} or ?address=, calendar {url} or ?index=,
+        apple-calendar {apple_id, password}."""
         if not self.connections:
             return _json({"error": "Connections aren't available here."}, 400)
         kind, b = request.match_info["kind"], (await self._body(request) if request.method == "POST" else {})
@@ -418,6 +419,8 @@ class WebApp:
                 if request.method == "DELETE":
                     return _json(await self.connections.disconnect_email(request.query.get("address", "")))
                 return _json(await self.connections.connect_email(str(b.get("address", "")), str(b.get("password", "")), str(b.get("imap_host", ""))))
+            if kind == "apple-calendar" and request.method == "POST":  # removed like any calendar (?index=)
+                return _json(await self.connections.connect_apple_calendar(str(b.get("apple_id", "")), str(b.get("password", ""))))
             if kind == "calendar":
                 if request.method == "DELETE":
                     return _json(await self.connections.remove_calendar(int(request.query.get("index", -1))))

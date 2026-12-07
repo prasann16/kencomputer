@@ -1202,6 +1202,7 @@ function Glyph(name) {
   const paths = {
     home: 'M3 10 12 3 21 10M5 9v11h5v-6h4v6h5V9',
     mail: 'M4 6h16v12H4zM4 7l8 6 8-6',
+    calendar: 'M4 6h16v14H4zM4 10h16M8 3v5M16 3v5',
     chat: 'M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-2 2V11.5a9.5 9.5 0 0 1 19 0Z',
     folder: 'M3 7V5h7l2 3h9v12H3V7Z',
     browser: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c5 6 5 12 0 18-5-6-5-12 0-18Z',
@@ -1688,6 +1689,30 @@ function FirstThink({ usage, onPick, onConnected, onCredits }) {
 // Connect any inbox over IMAP with its password. Ken finds who runs the email they typed (from the address, or a
 // business domain's mail records) and shows the steps to make the password it signs in with. onDone gets the new
 // connections (/api/connections).
+// Apple Calendar: an app-specific password from their Apple Account, checked with Apple before it's kept (Ken's own
+// connection, like IMAP: Apple has no sign-in for apps). The steps and the link come from Ken (connections.py).
+function AppleCalendarForm({ info, onDone, onCancel }) {
+  const [appleId, setAppleId] = useState(''), [password, setPassword] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const ready = /@/.test(appleId) && password.trim() && !busy;
+  const box = useRef(null);  // opened from the bottom of a long list: the form comes into view, ready to type
+  useEffect(() => { box.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); box.current?.querySelector('input')?.focus({ preventScroll: true }); }, []);
+  const connect = async () => {
+    setBusy(true); setError('');
+    try { const r = await api('/api/connections/apple-calendar', { json: { apple_id: appleId.trim(), password: password.trim() }, timeout: 60000 }); setPassword(''); onDone(r); }
+    catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+  return html`<div class="conn-form" ref=${box}>
+    <div class="conn-walk"><p class="conn-steps">Apple Calendar needs an app password for Ken, not your Apple Account password:</p>
+      <ol class="conn-steps">${(info?.steps || []).map((step) => html`<li>${step}</li>`)}</ol>
+      ${info?.link && html`<a class="btn sm" href=${info.link} target="_blank" rel="noopener">Open your Apple Account ↗</a>`}</div>
+    <input class="np-input" type="email" autocomplete="email" placeholder="Apple Account email" value=${appleId} onInput=${(e) => setAppleId(e.target.value)}/>
+    <input class="np-input" type="password" autocomplete="off" placeholder="Paste the app password" value=${password} onInput=${(e) => setPassword(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && ready && connect()}/>
+    ${error && html`<p class="connect-error" role="alert">${error}</p>`}
+    <div class="row np-actions"><button class="btn ghost" onClick=${onCancel}>Cancel</button><button class="btn primary" disabled=${!ready} onClick=${connect}>${busy ? 'Checking…' : 'Connect'}</button></div>
+  </div>`;
+}
+
 function EmailForm({ onDone, onCancel }) {
   const [address, setAddress] = useState(''), [password, setPassword] = useState(''), [server, setServer] = useState('');
   const [provider, setProvider] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -1765,9 +1790,11 @@ function ToolList({ tools, onUse, onAddTool, switches = true }) {
     ${row(icon('M4 6h16v14H4zM4 10h16M9 3v4M15 3v4'), 'Calendar', 'Ken reads your schedule for briefs and planning. Read-only.',
       use('calendar', state.calendars.length > 0, open !== 'calendar' && html`<button class="text-action" onClick=${() => { setOpen('calendar'); setError(''); }}>Connect</button>`),
       html`${state.calendars.length > 0 && html`<div class="conn-list">${state.calendars.map((c, i) => html`<div>${on(c.name)}<button class="text-action" disabled=${busy} onClick=${() => act(`/api/connections/calendar?index=${i}`, { method: 'DELETE' })}>Remove</button></div>`)}${open !== 'calendar' && html`<div><button class="text-action" onClick=${() => { setOpen('calendar'); setError(''); }}>Add another</button></div>`}</div>`}
+      ${open !== 'apple' && state.apple_calendar && !state.apple_calendar.connected && html`<div class="conn-list"><div><span>Apple Calendar, so Ken can add events</span><button class="text-action" onClick=${() => { setOpen('apple'); setError(''); }}>Connect</button></div></div>`}
+      ${open === 'apple' && html`<${AppleCalendarForm} info=${state.apple_calendar} onDone=${(r) => { setState(r); setOpen(''); }} onCancel=${() => setOpen('')}/>`}
       ${open === 'calendar' && html`<div class="conn-form">
         <input class="np-input" autofocus placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" value=${url} onInput=${(e) => setUrl(e.target.value)}/>
-        <p class="conn-steps">In Google Calendar: <b>Settings</b> → your calendar → <b>Integrate calendar</b> → copy <b>Secret address in iCal format</b>. Apple Calendar and Outlook have a similar private link.</p>
+        <p class="conn-steps">In Google Calendar: <b>Settings</b> → your calendar → <b>Integrate calendar</b> → copy <b>Secret address in iCal format</b>. Outlook has a similar private link.</p>
         <div class="row np-actions"><button class="btn ghost" onClick=${() => setOpen('')}>Cancel</button><button class="btn primary" disabled=${busy || !url.trim()} onClick=${() => act('/api/connections/calendar', { json: { url } }, () => setUrl(''))}>${busy ? 'Checking…' : 'Add calendar'}</button></div>
       </div>`}`)}    ${Object.keys(tools.mcp).map((t) => row(icon('M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z'), t, 'Added by Ken.', on('On')))}
     ${open === 'add' ? html`<div class="conn-form tool-add"><input class="np-input" autofocus placeholder="Stripe, GitHub, Notion…" value=${want} onInput=${(e) => setWant(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && want.trim() && onAddTool(want.trim())}/>
@@ -1899,11 +1926,16 @@ function HostedApps() {
   // IMAP: any inbox with its password, for technical users; Ken's computer holds these, not the app catalog.
   const [mail, setMail] = useState(() => cached('apps-mail')), [imap, setImap] = useState(false);
   const imapShown = !q.trim() || /imap|mail|inbox|smtp/i.test(q);
+  // Apple Calendar: Ken's own connection too. Shown only when Ken says it can (an older Ken can't).
+  const [local, setLocal] = useState(() => cached('apps-local')), [appleForm, setAppleForm] = useState(false);
+  const appleInfo = local?.apple_calendar, appleShown = !!appleInfo && (!q.trim() || /apple|icloud|ical|calendar/i.test(q));
+  const appleIndex = (local?.calendars || []).findIndex((c) => c.kind === 'apple');
+  const gotConnections = (r) => { setMail(r.emails); keep('apps-mail', r.emails); setLocal(r); keep('apps-local', r); };
   const load = (query = q) => { setError(''); fetch('/account/apps.json' + (query ? '?q=' + encodeURIComponent(query) : ''), { credentials: 'same-origin' })
     .then((r) => r.ok ? r.json() : Promise.reject()).then(setData).catch(() => setError("Couldn't load your apps just now.")); };
   const loadMine = (fresh) => api('/api/apps' + (fresh ? '?fresh=1' : ''), { timeout: 60000 }).then((r) => { setMine(r.connected); keep('apps-mine', r.connected); })
     .catch(() => setMine((m) => m || false));
-  useEffect(() => { load(''); loadMine(!!(say.get('say') || say.get('connected'))); api('/api/connections').then((r) => { setMail(r.emails); keep('apps-mail', r.emails); }).catch(() => setMail((m) => m || [])); }, []);
+  useEffect(() => { load(''); loadMine(!!(say.get('say') || say.get('connected'))); api('/api/connections').then(gotConnections).catch(() => setMail((m) => m || [])); }, []);
   useEffect(() => { const t = setTimeout(() => load(q), 300); return () => clearTimeout(t); }, [q]);
   const connect = async (slug) => {
     setBusy(slug);
@@ -1920,9 +1952,11 @@ function HostedApps() {
   // Ken's list names the accounts; an app the site has that Ken hasn't caught up on yet (just connected) still shows.
   const named = mine ? mine.filter((a) => a.accounts?.length) : null;
   const connected = [...(named ? [...named, ...fromSite.filter((s) => !named.some((m) => m.slug === s.slug))] : fromSite),
-    ...(mail?.length ? [{ slug: 'imap', name: 'IMAP', accounts: mail.map((m) => ({ id: m.address, label: m.address, via: 'imap' })) }] : [])];
-  const logo = (a, size) => a.slug === 'imap' ? html`<i class="imap-logo">${Glyph('mail')}</i>` : html`<img src=${'/app-logos/' + a.slug} alt="" width=${size} height=${size} loading="lazy"/>`;
-  const add = (slug) => slug === 'imap' ? setImap(true) : connect(slug);
+    ...(mail?.length ? [{ slug: 'imap', name: 'IMAP', accounts: mail.map((m) => ({ id: m.address, label: m.address, via: 'imap' })) }] : []),
+    ...(appleInfo?.connected ? [{ slug: 'apple-calendar', name: 'Apple Calendar', single: true, accounts: [{ id: 'apple-calendar', label: 'Apple Calendar', via: 'apple' }] }] : [])];
+  const logo = (a, size) => a.slug === 'imap' ? html`<i class="imap-logo">${Glyph('mail')}</i>` : a.slug === 'apple-calendar' ? html`<i class="imap-logo">${Glyph('calendar')}</i>`
+    : html`<img src=${'/app-logos/' + a.slug} alt="" width=${size} height=${size} loading="lazy"/>`;
+  const add = (slug) => slug === 'imap' ? setImap(true) : slug === 'apple-calendar' ? (setTab('find'), setAppleForm(true)) : connect(slug);
   // The upgrade card (people still on Agent37's apps whom the site's rollout includes): moves them to Ken's own apps
   // server with no restart, then the same spot lists the apps they had, to reconnect. It stays until they upgrade.
   const upgrade = async () => {
@@ -1938,13 +1972,14 @@ function HostedApps() {
   const disconnect = async (app, account) => {
     setBusy(`off:${account.id}`);
     try {
-      if (account.via === 'imap') {}
+      if (account.via === 'imap' || account.via === 'apple') {}
       else if (account.via === 'apps') await api('/api/apps/disconnect', { json: { app: app.slug, account: account.id } });
       else {
         const r = await fetch('/account/apps/disconnect.json', { method: 'POST', credentials: 'same-origin', body: new URLSearchParams({ id: account.id }) });
         if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Couldn't disconnect that account just now.");
       }
-      if (account.via === 'imap') { const left = (await api(`/api/connections/email?address=${encodeURIComponent(account.id)}`, { method: 'DELETE' })).emails; setMail(left); keep('apps-mail', left); }
+      if (account.via === 'imap') gotConnections(await api(`/api/connections/email?address=${encodeURIComponent(account.id)}`, { method: 'DELETE' }));
+      else if (account.via === 'apple') gotConnections(await api(`/api/connections/calendar?index=${appleIndex}`, { method: 'DELETE' }));
       else { await loadMine(true); load(); }
       setAsking('');
     } catch (e) { notify(e.message); }
@@ -1964,15 +1999,18 @@ function HostedApps() {
       ${a.accounts.map((x) => html`<div class="app-account"><span class="conn-on"><i></i>${naming ? html`<span class="app-account-name naming" aria-label="Loading"></span>` : html`<span class="app-account-name">${x.label}</span>`}</span>${naming ? '' : asking === x.id
         ? html`<span class="app-confirm"><button class="btn sm" disabled=${!!busy} onClick=${() => disconnect(a, x)}>${busy === 'off:' + x.id ? 'Disconnecting…' : 'Disconnect'}</button><button class="text-action" disabled=${!!busy} onClick=${() => setAsking('')}>Keep</button></span>`
         : html`<button class="text-action" disabled=${!!busy} aria-label=${`Disconnect ${a.name}: ${x.label}`} onClick=${() => setAsking(x.id)}>Disconnect</button>`}</div>`)}
-      <button class="app-add" disabled=${!!busy} onClick=${() => add(a.slug)}>${busy === a.slug ? 'Opening…' : html`${Icon.plus} Add another account`}</button>
+      ${!a.single && html`<button class="app-add" disabled=${!!busy} onClick=${() => add(a.slug)}>${busy === a.slug ? 'Opening…' : html`${Icon.plus} Add another account`}</button>`}
     </div>`)}</div>`}
     ${tab === 'find' && html`<input class="apps-search" type="text" inputmode="search" placeholder="Search 1,700+ apps" aria-label="Search apps" value=${q} onInput=${(e) => setQ(e.target.value)}/>
     ${imap && html`<div class="apps-imap"><div class="app-head">${logo({ slug: 'imap' })}<span>Connect an inbox over IMAP</span></div>
       <${EmailForm} onDone=${(r) => { setMail(r.emails); setImap(false); }} onCancel=${() => setImap(false)}/></div>`}
+    ${appleForm && html`<div class="apps-imap"><div class="app-head">${logo({ slug: 'apple-calendar' })}<span>Connect Apple Calendar</span></div>
+      <${AppleCalendarForm} info=${appleInfo} onDone=${(r) => { gotConnections(r); setAppleForm(false); }} onCancel=${() => setAppleForm(false)}/></div>`}
     ${error ? html`<p class="connect-error" role="alert">${error} <button class="text-action" onClick=${() => load()}>Try again</button></p>` : !data ? html`<p class="np-note">Loading…</p>`
-      : data.apps.length || imapShown ? html`<div class="apps-grid">${imapShown && html`<div class="apps-row">${logo({ slug: 'imap' })}<span>IMAP</span>${mail?.length
-          ? html`<span class="conn-on"><i></i>Connected</span>` : html`<button class="btn sm" disabled=${imap} onClick=${() => setImap(true)}>Connect</button>`}</div>`}${data.apps.map((a) => html`<div class="apps-row" data-name=${a.name}><img src=${a.logo} alt="" width="22" height="22" loading="lazy"/><span class="app-name" tabindex="0" onMouseEnter=${fullName} onFocus=${fullName}>${a.name}</span>${a.connected
-          ? html`<span class="conn-on"><i></i>Connected</span>` : html`<button class="btn sm" disabled=${!!busy} onClick=${() => connect(a.slug)}>${busy === a.slug ? 'Opening…' : 'Connect'}</button>`}</div>`)}</div>`
+      : data.apps.length || imapShown || appleShown ? html`<div class="apps-grid">${data.apps.map((a) => html`<div class="apps-row" data-name=${a.name}><img src=${a.logo} alt="" width="22" height="22" loading="lazy"/><span class="app-name" tabindex="0" onMouseEnter=${fullName} onFocus=${fullName}>${a.name}</span>${a.connected
+          ? html`<span class="conn-on"><i></i>Connected</span>` : html`<button class="btn sm" disabled=${!!busy} onClick=${() => connect(a.slug)}>${busy === a.slug ? 'Opening…' : 'Connect'}</button>`}</div>`)}${imapShown && html`<div class="apps-row">${logo({ slug: 'imap' })}<span>IMAP</span>${mail?.length
+          ? html`<span class="conn-on"><i></i>Connected</span>` : html`<button class="btn sm" disabled=${imap} onClick=${() => setImap(true)}>Connect</button>`}</div>`}${appleShown && html`<div class="apps-row">${logo({ slug: 'apple-calendar' })}<span>Apple Calendar</span>${appleInfo.connected
+          ? html`<span class="conn-on"><i></i>Connected</span>` : html`<button class="btn sm" disabled=${appleForm} onClick=${() => setAppleForm(true)}>Connect</button>`}</div>`}</div>`
       : html`<p class="np-note">No app called "${q}".</p>`}`}`;
 }
 
