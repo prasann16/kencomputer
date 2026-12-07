@@ -88,6 +88,34 @@ def fetch(app: str = "") -> dict:
         return json.loads(r.read())
 
 
+# What's connected, said with every message (engine.state), so Ken never has to remember to check. Asked of the host at
+# most once a minute, and again at once after they connect an app (forget_connected). If the host can't be asked, the
+# last answer stands; with none, nothing is said rather than a guess.
+CONNECTED_FOR = 60
+_connected: tuple[float, str] | None = None
+
+
+def connected_line(now: float | None = None) -> str:
+    global _connected
+    now = time.time() if now is None else now
+    if _connected and now - _connected[0] < CONNECTED_FOR:
+        return _connected[1]
+    try:
+        apps = fetch().get("connected") or []
+    except Exception:  # noqa: BLE001 - the host asleep or busy: keep what it said last
+        return _connected[1] if _connected else ""
+    names = [f"{a.get('name') or a.get('slug')}" + (f" ({len(a['accounts'])} accounts)" if len(a.get("accounts") or []) > 1 else "")
+             for a in apps]
+    line = ("apps connected right now: " + ", ".join(names)) if names else "no apps connected right now"
+    _connected = (now, line)
+    return line
+
+
+def forget_connected() -> None:
+    global _connected
+    _connected = None
+
+
 # ------------------------------------------------------------------ the apps tools (MCP), for accounts
 
 class McpError(Exception):
