@@ -10,13 +10,13 @@
 // Pieces live in KEN_RENDER_CACHE (default <work_dir>/chunks) and, in the cloud box, in the user's
 // render cache behind KEN_BOX_URL, so a fix in a later job reuses them too.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { createTikTokStyleCaptions } from "@remotion/captions";
 import { openBrowser, renderMedia, selectComposition } from "@remotion/renderer";
 
-import { cachedBundle, codeHash, hash, oneAtATime, placements } from "./lib.mjs";
+import { browserProblems, cachedBundle, codeHash, hash, onBrowserLog, oneAtATime, placements, tellProblems } from "./lib.mjs";
 
 const FPS = 30;
 const CHUNK = 90; // frames (3 s)
@@ -141,11 +141,11 @@ if (todo.length) {
       await renderMedia({
         serveUrl, composition, inputProps: props, puppeteerInstance: browser,
         codec: "h264", crf: CRF, scale: SCALE, muted: true, frameRange: [c.a, c.b], outputLocation: tmp, overwrite: true,
-        concurrency, logLevel: "error",
+        concurrency, logLevel: "error", onBrowserLog,
       });
       copyFileSync(tmp, c.file);
       execFileSync("rm", ["-f", tmp]);
-      if (remote) {
+      if (remote && !browserProblems.size) {  // never share a piece that went wrong
         await fetch(`${remote}/${c.key}`, { method: "PUT", body: readFileSync(c.file) }).catch(() => null);
       }
       console.log(`rendered piece ${i + 1}/${todo.length} (${(c.a / FPS).toFixed(1)}s)`);
@@ -179,3 +179,4 @@ const mix = ["-filter_complex", [`[1:a]apad${sfx.length ? "[voice]" : "[a]"}`, .
 execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", list, "-i", videoPath, ...inputs, ...mix,
   "-shortest", "-movflags", "+faststart", out], { stdio: "inherit" });
 console.log(`Rendered ${out} (${(statSync(out).size / 1e6).toFixed(1)} MB)`);
+if (tellProblems("the reel")) for (const c of todo) rmSync(c.file, { force: true });  // drawn wrong: never reused

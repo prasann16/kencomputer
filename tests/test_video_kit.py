@@ -294,3 +294,17 @@ def test_the_vertical_frame_can_sit_anywhere_across_a_wide_video(tmp_path):
     right = colour()
     assert right[2] > right[0]  # blue: the right half
     assert json.loads((tmp_path / "cutlist.json").read_text())["x"] == 1.0
+
+
+def test_every_drawing_says_what_went_wrong_in_the_browser():
+    """A font that didn't load fell back to Inter inside the browser, the render said nothing, and Ken told them the
+    font was changed. Every drawing call hands the browser's warnings and errors on (lib.mjs: onBrowserLog), and
+    every render and stills ends by saying them (tellProblems)."""
+    import re
+    from pathlib import Path
+    kit = Path(__file__).resolve().parent.parent / "video" / "kit" / "template"
+    for name in ("compose.mjs", "render.mjs", "stills.mjs"):
+        text = (kit / name).read_text()
+        calls = re.findall(r"await render(?:Frames|Media|Still)\(\{.*?\}\);", text, re.S)
+        assert calls and all("onBrowserLog" in c for c in calls), name
+        assert "tellProblems(" in text, name
