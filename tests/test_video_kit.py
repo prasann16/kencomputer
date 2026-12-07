@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 
@@ -6,6 +7,14 @@ import pytest
 
 import video_kit as v
 
+
+
+def drew(folder, args, calls, code=0):
+    """A stand-in for the kit's scripts: notes which ran, and a render that worked leaves its file."""
+    calls.append(args[0])
+    if not code:
+        (folder / "reel.mp4").write_bytes(args[0].encode())
+    return code
 
 def words(*spans):
     return [{"w": f"w{i}", "s": s, "e": e} for i, (s, e) in enumerate(spans)]
@@ -84,7 +93,7 @@ def test_render_falls_back_to_chrome_when_the_fast_way_fails(tmp_path, monkeypat
     calls = []
     monkeypatch.setattr(v, "_project", lambda *a, **k: None)
     monkeypatch.setattr(v, "_room_for_fast", lambda folder: True)
-    monkeypatch.setattr(v, "_node", lambda home, folder, args: calls.append(args[0]) or (1 if args[0] == "compose.mjs" else 0))
+    monkeypatch.setattr(v, "_node", lambda home, folder, args: drew(folder, args, calls, 1 if args[0] == "compose.mjs" else 0))
     v.render(tmp_path, tmp_path, say=lambda *_: None)
     assert calls == ["compose.mjs", "render.mjs"]
 
@@ -95,7 +104,7 @@ def test_a_disk_without_room_renders_the_plain_way(tmp_path, monkeypatch):
     monkeypatch.setattr(v, "_project", lambda *a, **k: None)
     for free, expected in ((v.FAST_NEEDS_FREE - 1, ["render.mjs"]), (v.FAST_NEEDS_FREE, ["compose.mjs"])):
         calls = []
-        monkeypatch.setattr(v, "_node", lambda home, folder, args: calls.append(args[0]) or 0)
+        monkeypatch.setattr(v, "_node", lambda home, folder, args: drew(folder, args, calls))
         monkeypatch.setattr(v.shutil, "disk_usage", lambda p: type("U", (), {"free": free})())
         v.render(tmp_path, tmp_path, say=lambda *_: None)
         assert calls == expected
@@ -105,7 +114,7 @@ def test_whip_pans_go_straight_to_chrome(tmp_path, monkeypatch):
     (tmp_path / "props.json").write_text(json.dumps({"durationSeconds": 5, "chapters": [2.0]}))
     calls = []
     monkeypatch.setattr(v, "_project", lambda *a, **k: None)
-    monkeypatch.setattr(v, "_node", lambda home, folder, args: calls.append(args[0]) or 0)
+    monkeypatch.setattr(v, "_node", lambda home, folder, args: drew(folder, args, calls))
     v.render(tmp_path, tmp_path, say=lambda *_: None)
     assert calls == ["render.mjs"]
 
@@ -308,3 +317,54 @@ def test_every_drawing_says_what_went_wrong_in_the_browser():
         calls = re.findall(r"await render(?:Frames|Media|Still)\(\{.*?\}\);", text, re.S)
         assert calls and all("onBrowserLog" in c for c in calls), name
         assert "tellProblems(" in text, name
+
+
+def test_every_version_has_its_own_name_and_only_the_last_few_stay(tmp_path, monkeypatch):
+    """Every version was reel.mp4, so a phone that had shown it showed the old one again and they thought the change
+    wasn't made."""
+    folder = tmp_path / "videos" / "trip"
+    folder.mkdir(parents=True)
+    (folder / "props.json").write_text(json.dumps({"durationSeconds": 5}))
+    (folder / "reel.mp4").write_bytes(b"made before versions had names")
+    monkeypatch.setattr(v, "_project", lambda *a, **k: None)
+    monkeypatch.setattr(v, "_room_for_fast", lambda folder: True)
+    n = iter(range(2, 99))
+    monkeypatch.setattr(v, "_node", lambda home, f, args: (f / "reel.mp4").write_bytes(f"version {next(n)}".encode()) and 0)
+    said = []
+    first = v.render(tmp_path, folder, say=said.append)
+    assert first.name == "reel-v2.mp4" and (folder / "reel-v1.mp4").read_bytes() == b"made before versions had names"
+    assert any("send " + str(first) in line for line in said)
+    for _ in range(4):
+        newest = v.render(tmp_path, folder, say=lambda *_: None)
+    assert newest.name == "reel-v6.mp4" and sorted(p.name for p in folder.glob("reel-v*.mp4")) == ["reel-v4.mp4", "reel-v5.mp4", "reel-v6.mp4"]
+    assert (folder / "reel-v5.mp4").read_bytes() == b"version 5"  # a new render never wrote into an older version
+    assert (folder / "reel.mp4").read_bytes() == b"version 6"
+
+
+def test_stills_and_renders_show_what_ken_saved_about_their_videos(tmp_path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    assert v.style_notes(tmp_path) == ""
+    (memory / "maryna-preferences.md").write_text("Lives in Porto.\nCaptions: classic white, never italic.\n")
+    (memory / "kuku.md").write_text("Brand deal, paid in March.\nReels for Kuku: fast cuts, a bit of music.\n")
+    notes = v.style_notes(tmp_path)
+    assert "maryna-preferences.md: Captions: classic white, never italic." in notes
+    assert "kuku.md: Reels for Kuku: fast cuts, a bit of music." in notes
+    assert "Porto" not in notes and "March" not in notes
+
+
+def test_a_nearly_full_disk_clears_drawing_leftovers_of_old_reels_only(tmp_path, monkeypatch):
+    videos = tmp_path / "videos"
+    old, recent, now_ = videos / "old", videos / "recent", videos / "now"
+    for f in (old, recent, now_):
+        (f / ".layers").mkdir(parents=True)
+        (f / ".layers" / "piece.mov").write_bytes(b"x" * 1000)
+        (f / "reel-v1.mp4").write_bytes(b"theirs")
+    os.utime(old, (0, 0))
+    monkeypatch.setattr(v.shutil, "disk_usage", lambda p: type("U", (), {"free": v.LOW_DISK + 1})())
+    v._clear_old_leftovers(now_, say=lambda *_: None)
+    assert (old / ".layers").exists()  # room to spare: nothing touched
+    monkeypatch.setattr(v.shutil, "disk_usage", lambda p: type("U", (), {"free": 1})())
+    v._clear_old_leftovers(now_, say=lambda *_: None)
+    assert not (old / ".layers").exists() and (old / "reel-v1.mp4").exists()
+    assert (recent / ".layers").exists() and (now_ / ".layers").exists()

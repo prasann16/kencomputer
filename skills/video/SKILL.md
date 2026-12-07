@@ -66,16 +66,18 @@ What kind of video it is decides the cut:
 - **Stills before rendering**: all the times in one command (`<ken> --video-stills <folder> 1.5 10.5 24`), then look at
   `checks/sheet.jpg` (safe zones tinted red). Look for cut-off text, text in a red zone, a graphic over a face,
   captions colliding with a graphic. Would a good editor be proud of this frame?
-- **Render**: `<ken> --video-render <folder>` makes reel.mp4, the first version and every change after it. It keeps
-  every piece it drew, so a change redraws only what it changed; `--plan` first says how much it would draw. Then
-  one look at the result: its length with ffprobe and a strip of frames
-  (`ffmpeg -v error -y -i reel.mp4 -vf "fps=1/6,scale=216:-1,tile=8x1" -frames:v 1 checks/reel.jpg`).
-  Don't send something you wouldn't post.
-- **Send** the finished video with one confident line on what you did and one question, never a file path or how you
+- **Render**: `<ken> --video-render <folder>` makes the next version (reel-v1.mp4, reel-v2.mp4, ...; reel.mp4 is
+  always the newest), the first one and every change after it. It keeps every piece it drew, so a change redraws only
+  what it changed; `--plan` first says how much it would draw. Then look at the result: its length with ffprobe, a
+  strip of frames (`ffmpeg -v error -y -i reel.mp4 -vf "fps=1/6,scale=216:-1,tile=8x1" -frames:v 1 checks/reel.jpg`),
+  and full-size frames (`ffmpeg -v error -y -ss <seconds> -i reel.mp4 -frames:v 1 checks/at-<seconds>.jpg`) wherever
+  there's text and wherever they asked for something. Don't send something you wouldn't post.
+- **Send** the version the render names (its own file name, so their phone never shows an older one) with one confident line on what you did and one question, never a file path or how you
   checked. Videos stay 7 days: say so.
 - **Changes later** ("bigger captions", "drop that bit"): change only that in `props.json` (or cut again with new
-  ranges), check stills of what changed, render again and send the new file. Note
-  every correction in their style note.
+  ranges), render again, then look at the moment it changed, full size, in the new version next to the same
+  moment in the one before. It's done only when you can see the difference yourself: a changed setting or a different
+  file isn't seeing it. Send the new version. Note every correction in their style note.
 
 ## Voice and sound (ElevenLabs)
 

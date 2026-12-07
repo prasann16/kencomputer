@@ -20,6 +20,14 @@ async def test_an_old_preview_link_says_it_has_expired(engine, aiohttp_client): 
     assert (await client.get("/reel/left-sf/")).status == 404
 
 
+
+def drew(folder, args, calls, code=0):
+    """A stand-in for the kit's scripts: notes which ran, and a render that worked leaves its file."""
+    calls.append(args[0])
+    if not code:
+        (folder / "reel.mp4").write_bytes(args[0].encode())
+    return code
+
 def test_no_preview_left_in_the_kit():
     assert not any("preview" in name for name in video_kit.ENGINE)
     assert "--video-preview" not in video_kit.__doc__
@@ -41,7 +49,7 @@ def test_every_render_makes_the_file_and_final_changes_nothing(tmp_path, monkeyp
     calls = []
     monkeypatch.setattr(video_kit, "_project", lambda *a, **k: None)
     monkeypatch.setattr(video_kit, "_room_for_fast", lambda folder: True)
-    monkeypatch.setattr(video_kit, "_node", lambda home, folder, args: calls.append(args[0]) or 0)
+    monkeypatch.setattr(video_kit, "_node", lambda home, folder, args: drew(folder, args, calls))
     video_kit.render(tmp_path, folder, say=lambda *_: None)
     video_kit.render(tmp_path, folder, say=lambda *_: None, final=True)
     assert calls == ["compose.mjs", "compose.mjs"]
