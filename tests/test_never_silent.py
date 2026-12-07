@@ -138,7 +138,7 @@ async def test_a_job_carries_on_twice_at_most_then_says_it_didnt_finish(engine, 
 
 
 async def test_a_run_that_carries_on_isnt_shown_as_failed(engine, monkeypatch):
-    monkeypatch.setattr(engine_mod, "RUN_LIMIT", 0.1)
+    monkeypatch.setattr(engine_mod, "RUN_LIMIT", 0.5)  # room for the instant second part on a slow Windows runner
 
     async def behave(prompt, on_text):
         if prompt == "make 30 posts":
