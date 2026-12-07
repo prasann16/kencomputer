@@ -1,8 +1,9 @@
 # Designing it: graphics, text and captions in Remotion
 
-Everything drawn on the video is made here: captions, the hook, titles, lines of text, graphics. Whether a video
-needs graphics, which ones, how many, and how they look and move is your call, decided for this video and what it's
-saying (their style note wins where it says something). Show the real thing when they mention an app, tool or site
+Everything drawn on the video is made here: captions, the hook, titles, lines of text, graphics. Every reel gets
+graphics made in Remotion unless they say otherwise ("no graphics", "just captions"). Which ones, how many, and how
+they look and move is your call, decided for this video and what it's saying (their style note wins where it says
+something). Show the real thing when they mention an app, tool or site
 (its real icon or screen).
 
 Also available: a hook over the first seconds (`hook`, star the word that matters), emphasized caption words
