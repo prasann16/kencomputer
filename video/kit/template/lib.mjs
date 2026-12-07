@@ -9,6 +9,22 @@ import { codeHash, hash } from "./plan.mjs";
 
 export { codeHash, hash };
 
+// What went wrong inside the drawing browser (a font or a picture that didn't load, a graphic that threw). Remotion
+// keeps the browser's own warnings to itself, so without this a render said "done" over a font that quietly fell back
+// to Inter, and Ken told them the change was made. Every render and stills ends by saying them.
+export const browserProblems = new Set();
+export const onBrowserLog = (log) => {
+  if (log.type === "error" || log.type === "warning") browserProblems.add(log.text.replace(/\s+/g, " ").trim().slice(0, 300));
+};
+export function tellProblems(what) {
+  if (!browserProblems.size) return false;
+  const all = [...browserProblems];
+  console.log(`\nPROBLEMS while drawing ${what}, so it may not look the way it was asked:`);
+  for (const p of all.slice(0, 10)) console.log(`- ${p}`);
+  if (all.length > 10) console.log(`- and ${all.length - 10} more`);
+  return true;
+}
+
 // Where each graphic goes, as registered in the reel's own src/graphics/index.ts (so a graphic Ken wrote is placed
 // here the way Reel.tsx places it), over the standard ones in case that file can't be read.
 const STANDARD = {}; // every graphic floats over the video unless props.json or its registration says otherwise

@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 
 import { openBrowser, renderStill, selectComposition } from "@remotion/renderer";
 
-import { cachedBundle, oneAtATime } from "./lib.mjs";
+import { cachedBundle, onBrowserLog, oneAtATime, tellProblems } from "./lib.mjs";
 
 const [workArg, ...times] = process.argv.slice(2);
 if (!workArg || !times.length) {
@@ -28,7 +28,7 @@ try {
   for (const t of times) {
     const frame = Math.min(composition.durationInFrames - 1, Math.max(0, Math.round(Number(t) * composition.fps)));
     const output = join(dir, `${t}.jpg`);
-    await renderStill({ serveUrl, composition, inputProps: props, puppeteerInstance: browser, frame, output, imageFormat: "jpeg", jpegQuality: 85, scale: 0.5, overwrite: true });
+    await renderStill({ serveUrl, composition, inputProps: props, puppeteerInstance: browser, frame, output, imageFormat: "jpeg", jpegQuality: 85, scale: 0.5, overwrite: true, onBrowserLog });
     made.push(output);
     console.log(`${t}s -> ${output}`);
   }
@@ -44,3 +44,4 @@ const sheet = join(dir, "sheet.jpg");
 execFileSync("ffmpeg", ["-v", "error", "-y", ...made.flatMap((f) => ["-i", f]), "-filter_complex",
   made.length > 1 ? `${marked};${made.map((_, i) => `[z${i}]`).join("")}hstack=${made.length}` : `[0:v]${zones}`, sheet]);
 console.log(`${made.length > 1 ? "All of them side by side" : "With the safe zones marked"}: ${sheet}`);
+tellProblems("these stills");

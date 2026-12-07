@@ -15,7 +15,7 @@ import { basename, join, resolve } from "node:path";
 import { createTikTokStyleCaptions } from "@remotion/captions";
 import { openBrowser, renderFrames, renderMedia, selectComposition } from "@remotion/renderer";
 
-import { cachedBundle, oneAtATime, placements } from "./lib.mjs";
+import { browserProblems, cachedBundle, onBrowserLog, oneAtATime, placements, tellProblems } from "./lib.mjs";
 import { baseHash, captionKey, encodePieces, FPS, H, hash, joinPieces, LONG_GRAPHIC, PIECE, planClips, planPieces, probeJson, readCutlist, shapeKey, steadyFootage, TAIL, W } from "./plan.mjs";
 
 const args = process.argv.slice(2);
@@ -118,7 +118,7 @@ if (toAsk.length) {
         rmSync(dir, { recursive: true, force: true });
         await renderFrames({
           serveUrl, composition: { ...composition, props: inputProps }, inputProps, puppeteerInstance: browser, imageFormat: "png",
-          outputDir: dir, frameRange: [a + at, a + at], onStart: () => {}, onFrameUpdate: () => {}, concurrency: 1, logLevel: "error",
+          outputDir: dir, frameRange: [a + at, a + at], onStart: () => {}, onFrameUpdate: () => {}, concurrency: 1, logLevel: "error", onBrowserLog,
         });
         const bytes = readFileSync(join(dir, readdirSync(dir).find((f) => f.endsWith(".png"))));
         rmSync(dir, { recursive: true, force: true });
@@ -138,7 +138,7 @@ if (toAsk.length) {
           await renderFrames({
             serveUrl, composition: { ...composition, props: inputProps }, inputProps, puppeteerInstance: browser, imageFormat: "png",
             outputDir: dir, frameRange: [a + PIECE, a + Math.min(span(g).shown, length - TAIL) - 1], everyNthFrame: 10,
-            onStart: () => {}, onFrameUpdate: () => {}, concurrency, logLevel: "error",
+            onStart: () => {}, onFrameUpdate: () => {}, concurrency, logLevel: "error", onBrowserLog,
           });
           const frames = readdirSync(dir).filter((f) => f.endsWith(".png")).map((f) => readFileSync(join(dir, f)));
           steady = frames.length > 1 && frames.every((f) => f.equals(frames[0]));
@@ -250,7 +250,7 @@ if (capTodo.length || clipTodo.length) {
       const dir = join(layers, "captions", `.draw-${process.pid}`);
       await renderFrames({
         serveUrl, composition, inputProps, puppeteerInstance: browser, imageFormat: "png", outputDir: dir,
-        frameRange: [0, capTodo.length - 1], onStart: () => {}, onFrameUpdate: progress("captions", capTodo.length), concurrency, logLevel: "error",
+        frameRange: [0, capTodo.length - 1], onStart: () => {}, onFrameUpdate: progress("captions", capTodo.length), concurrency, logLevel: "error", onBrowserLog,
       });
       // renderFrames numbers its files in frame order, zero-padded, so sorted names line up with capTodo.
       const drawn = readdirSync(dir).filter((f) => f.endsWith(".png")).sort();
@@ -271,7 +271,7 @@ if (capTodo.length || clipTodo.length) {
           const at = Math.floor((c.a + c.b - 1) / 2);
           await renderFrames({
             serveUrl, composition: alone, inputProps, puppeteerInstance: browser, imageFormat: "png", outputDir: dir,
-            frameRange: [at, at], onStart: () => {}, onFrameUpdate: () => {}, concurrency: 1, logLevel: "error",
+            frameRange: [at, at], onStart: () => {}, onFrameUpdate: () => {}, concurrency: 1, logLevel: "error", onBrowserLog,
           });
           renameSync(join(dir, readdirSync(dir).find((f) => f.endsWith(".png"))), c.file);
           execFileSync("rm", ["-rf", dir]);
@@ -283,7 +283,7 @@ if (capTodo.length || clipTodo.length) {
         await renderMedia({
           serveUrl, composition: alone, inputProps, puppeteerInstance: browser, codec: "prores", proResProfile: "4444",
           imageFormat: "png", pixelFormat: "yuva444p10le", muted: true, frameRange: [c.a, c.b - 1], outputLocation: tmp,
-          overwrite: true, concurrency, logLevel: "error", onProgress: ({ renderedFrames }) => drawn(renderedFrames),
+          overwrite: true, concurrency, logLevel: "error", onBrowserLog, onProgress: ({ renderedFrames }) => drawn(renderedFrames),
         });
         renameSync(tmp, c.file);
         console.log(`drew graphics ${(c.a / FPS).toFixed(1)}–${(c.b / FPS).toFixed(1)}s (${Math.round((Date.now() - started) / 1000)}s)`);
@@ -292,7 +292,7 @@ if (capTodo.length || clipTodo.length) {
   } finally {
     await browser.close({ silent: true });
   }
-  if (store) {
+  if (store && !browserProblems.size) {  // never share a drawing that went wrong
     for (const c of clipTodo.filter((c) => !c.still)) {
       const small = join(layers, "graphics", `${c.key}.webm`);
       execFileSync("ffmpeg", ["-v", "error", "-y", "-i", c.file, "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-deadline", "realtime",
@@ -345,3 +345,8 @@ if (problems.length) {
   process.exit(1);
 }
 console.log(`Rendered ${out} (${(statSync(out).size / 1e6).toFixed(1)} MB)`);
+// Something went wrong while drawing: say what, and keep none of what this render drew (it's named by what was asked,
+// not by what came out), so the next render draws it again instead of reusing it.
+if (tellProblems("the reel")) {
+  for (const f of [...capTodo.map(([key]) => capFile(key)), ...clipTodo.map((c) => c.file), ...pieceTodo.map((p) => p.file)]) rmSync(f, { force: true });
+}
