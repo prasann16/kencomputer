@@ -3243,11 +3243,12 @@ class Engine:
             return " ".join(speakable(value).split())[:limit].strip()
 
         call, work, busy, apps, brief, style = (clean(k) for k in ("call_name", "work", "busy", "apps", "brief", "style"))
+        day = clean("day", 600)  # their day, said into the welcome's mic (the hosting site writes it down)
         ken = re.sub(r"[^\w .'-]", "", clean("ken_name", 40)).strip()
         covered = [item for item, value in (("ken-name", ken), ("style", style), ("call-you", call), ("work", work), ("tools", apps),
                                             ("brief-time", brief)) if value]
         said = "; ".join(f"{k}: {v}" for k, v in (("call them", call), ("your name", ken), ("their work", work),
-                         ("would like help with", busy), ("apps", apps), ("morning brief", brief), ("how to talk to them", style)) if v)
+                         ("would like help with", busy), ("their day, in their words", day), ("apps", apps), ("morning brief", brief), ("how to talk to them", style)) if v)
         if ken:  # their name for Ken shows on its chat at once, before Ken's first turn files the rest
             soul = self.context_file(HOME)
             try:
