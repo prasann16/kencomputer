@@ -356,6 +356,47 @@ async def test_a_reel_ken_names_is_ready_to_watch_before_anyone_presses_play(eng
 
 
 @pytest.mark.skipif(not __import__("shutil").which("ffmpeg"), reason="needs ffmpeg")
+async def test_a_video_they_upload_is_ready_to_watch_before_anyone_presses_play(engine, aiohttp_client, hosted, tmp_path):  # noqa: F811
+    """Their own upload gets its watching copy as soon as it has arrived (in one go, or in pieces), not on the first
+    play: a 391 MB camera clip took over a minute then, and the phone gave up on a black box (owner, 2026-12-09).
+    A file that isn't a video starts nothing."""
+    import subprocess
+    import aiohttp
+    app, client = await signed_in(engine, aiohttp_client)
+    clip = tmp_path / "clip.mov"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=1920x1080:rate=30:duration=1",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)], check=True)
+
+    async def made(n):
+        for _ in range(100):
+            if len(list(app.previews.glob("*.mp4"))) >= n and not list(app.previews.glob("*.part.mp4")):
+                break
+            await asyncio.sleep(0.1)
+        return len(list(app.previews.glob("*.mp4")))
+
+    form = aiohttp.FormData()
+    form.add_field("file", b"just notes", filename="notes.txt")
+    assert (await client.post(f"/api/chats/{HOME}/files?attach=1", data=form)).status == 200
+    await asyncio.sleep(0.3)
+    assert not list(app.previews.glob("*.mp4"))
+    form = aiohttp.FormData()
+    form.add_field("file", clip.read_bytes(), filename="clip.mov")
+    assert (await client.post(f"/api/chats/{HOME}/files?attach=1", data=form)).status == 200
+    assert await made(1) == 1
+    await client.get(f"/api/chats/{HOME}/files/clip.mov?preview=1")
+    assert len(list(app.previews.glob("*.mp4"))) == 1  # playing it uses that copy
+    # In pieces, the way the phone sends a big one.
+    body = clip.read_bytes() + b"\0" * 8  # another file, so another copy
+    base = f"/api/chats/{HOME}/uploads"
+    uid = (await (await client.post(base, json={"name": "second.mov", "size": len(body)})).json())["id"]
+    half = len(body) // 2
+    assert (await client.put(f"{base}/{uid}?offset=0", data=body[:half])).status == 200
+    assert (await client.put(f"{base}/{uid}?offset={half}", data=body[half:])).status == 200
+    assert (await client.post(f"{base}/{uid}/done?attach=1")).status == 200
+    assert await made(2) == 2
+
+
+@pytest.mark.skipif(not __import__("shutil").which("ffmpeg"), reason="needs ffmpeg")
 async def test_the_watching_copy_goes_up_to_the_site_so_it_plays_without_waking_ken(engine, aiohttp_client, hosted, monkeypatch):  # noqa: F811
     """Hosted with their Library on: each watching copy also goes up to the site (ken-hosted previews.ts), named the way
     the chat names it, once; the phone and the web then play it from storage. The site saying no (Library off) stops
