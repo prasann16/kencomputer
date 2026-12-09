@@ -1256,7 +1256,7 @@ function KenOff({ toast }) {
 function CreditChoices({ onConnect, usage }) {
   const paid = !!usage?.topup_url;
   return html`<div class="credit-choices">
-    ${!paid && html`<p class="credit-why">Plans start at $5 a month and include AI credits.</p>`}
+    ${!paid && html`<p class="credit-why">Plans start at $10 a month and include AI credits.</p>`}
     <div class="msg-actions">${paid ? html`<a class="btn primary sm" href=${usage.topup_url}>Add credits</a>` : html`<a class="btn primary sm" href="/account/plans">Pick a plan</a>`}</div>
     <button class="text-action credit-own" onClick=${() => onConnect('claude')}>Already pay for Claude or ChatGPT? Use that instead.</button>
   </div>`;
