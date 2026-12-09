@@ -965,6 +965,7 @@ class WebApp:
                 temp.unlink(missing_ok=True)
                 raise
             saved.append(dest.name)
+            self._watchable(pid, dest)
         if saved and request.query.get("attach") != "1":
             self._spawn(self.engine.files_dropped(pid, saved))  # dropped: Ken looks right away
         return _json({"saved": saved})
@@ -1041,6 +1042,7 @@ class WebApp:
         part.replace(dest)
         read_only(dest)
         meta.unlink(missing_ok=True)
+        self._watchable(pid, dest)
         if not attach and request.query.get("attach") != "1":
             self._spawn(self.engine.files_dropped(pid, [dest.name]))
         return _json({"saved": [dest.name]})
@@ -1128,6 +1130,13 @@ class WebApp:
                     self._spawn(self._warm(path, refs))
         finally:
             self.engine.unsubscribe(q)
+
+    def _watchable(self, pid: str, video: Path) -> None:
+        """A video they just uploaded gets its watching copy made now, like one Ken names. It was made on the first
+        play: a big clip from a camera takes a minute or more, and the phone showed a spinner on black, then gave up
+        (a 391 MB clip, owner, 2026-12-09)."""
+        if self._preview_key(video):
+            self._spawn(self._warm(video, [f"chat:{pid}/{video.name}"]))
 
     async def _warm(self, path: Path, refs: list[str] | None = None) -> None:
         await self._name_first(path, refs or [])
