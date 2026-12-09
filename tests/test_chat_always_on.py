@@ -397,3 +397,28 @@ async def test_a_bots_page_shows_its_own_skills_not_all_of_kens(tmp_path):
         assert not chrome.errors, chrome.errors
     finally:
         await close()
+
+
+async def test_a_big_photo_or_video_fits_the_library_viewer(tmp_path):
+    """The Library's viewer shows the whole picture: one bigger than the window (a phone's 4K video, a 12 MP photo) is
+    shrunk to fit between the top and the buttons. It was shown at its own size, so a tall video sat below the screen
+    (owner, 2026-12-09). The page's real styles, with a tall and a wide picture."""
+    import base64
+    ken, chrome, close = await open_chat("normal", tmp_path)
+    try:
+        assert await chrome.until(f"{MESSAGES} >= 12", 10), "the chat didn't show"
+        for width, height in ((2160, 3840), (4032, 1200)):
+            picture = "data:image/png;base64," + base64.b64encode(png(width, height, 90)).decode()
+            await chrome.eval(f"""(() => {{
+              document.querySelector('.lib-viewer')?.remove();
+              const v = document.createElement('div'); v.className = 'lib-viewer';
+              v.innerHTML = '<div class="lib-v-media"><img alt=""></div><div class="lib-v-foot"><span class="lib-v-cap"><b>Video</b><small>Dec 8</small></span><span class="lib-v-acts"><button>Download</button></span></div>';
+              v.querySelector('img').src = {json.dumps(picture)}; document.body.append(v); }})()""")
+            assert await chrome.until("document.querySelector('.lib-viewer img').naturalWidth > 0", 10), "the picture didn't load"
+            fits = await chrome.eval("""(() => { const r = (s) => document.querySelector(s).getBoundingClientRect();
+              const p = r('.lib-viewer img'), m = r('.lib-v-media'), f = r('.lib-v-foot');
+              return { ok: p.width > 50 && p.top >= m.top && p.bottom <= f.top + 1 && p.left >= 0 && p.right <= innerWidth + 1,
+                       picture: [p.left, p.top, p.width, p.height].map(Math.round), buttonsAt: Math.round(f.top), window: [innerWidth, innerHeight] }; })()""")
+            assert fits["ok"], f"a {width}x{height} picture doesn't fit the viewer: {fits}"
+    finally:
+        await close()
