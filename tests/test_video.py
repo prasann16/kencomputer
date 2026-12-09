@@ -120,9 +120,17 @@ def test_brain_lists_kens_skills_and_removes_one(tmp_path):
     (tmp_path / "skills" / "remotion" / "SKILL.md").write_text("---\nname: remotion-best-practices\ndescription: \"Make videos in React\"\n---\nbody\n")
     (tmp_path / "skills" / "not-a-skill").mkdir()  # no SKILL.md: not listed
     assert e.about("home")["skills"] == [{"id": "remotion", "name": "remotion-best-practices", "about": "Make videos in React"}]
-    # A bot uses the same skills, so its page lists them too (it showed none, as if it had none: owner, 2026-12-09).
-    bot = e.create_agent("Reel editor")
-    assert e.about(bot["id"])["skills"] == e.about("home")["skills"]
+    # Every bot can use all of Ken's skills. A ready-made bot also has its own (the ones it is made for), and its page
+    # shows those, not Ken's whole list as if they were the bot's (owner, 2026-12-09).
+    bot = e.create_agent("Reel editor", skills=["remotion", "not-on-this-ken", "../work", 7])
+    about = e.about(bot["id"])
+    assert about["skills"] == e.about("home")["skills"]
+    assert about["own_skills"] == [{"id": "remotion", "name": "remotion-best-practices", "about": "Make videos in React"}]
+    plain = e.create_agent("My own bot")  # one they made themselves: none of its own, and nothing else changes
+    assert e.about(plain["id"])["own_skills"] == [] and "skills" not in e.get_agent(plain["id"])
+    assert e.about(e.update_agent(plain["id"], skills=["remotion"])["id"])["own_skills"] == about["own_skills"]  # an older bot gets its own
+    assert e.update_agent(plain["id"], name="Renamed").get("skills") == ["remotion"]  # other changes keep them
+    assert "own_skills" not in e.about("home")
     with pytest.raises(KeyError):
         e.remove_skill("../work")  # only a skill folder, never anything else
     (tmp_path / "skills" / "remotion" / "create").mkdir()

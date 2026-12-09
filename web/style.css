@@ -391,6 +391,7 @@ textarea.about-editor { width: 100%; height: min(56vh, 520px); font: var(--text-
 .skill-row { display: flex; align-items: flex-start; gap: var(--s4); padding: 14px 0; border-bottom: 1px solid var(--line); }
 .skill-row .skill-open { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
 .skill-row .skill-open b { font-weight: 600; }
+.np-help.skills-more { margin: var(--s4) 0 0; }
 .skill-row .skill-open:hover b { text-decoration: underline; text-underline-offset: 4px; }
 .skill-row span { font-size: var(--text-sm); color: var(--faint); }
 .skill-row .job-switch { margin-top: 4px; }

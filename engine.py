@@ -876,7 +876,14 @@ class Engine:
     def code_dir(self, meta: dict) -> Path | None:
         return Path(os.path.expanduser(meta["path"])) if meta.get("path") else None
 
-    def create_agent(self, name: str, path: str = "", context: str = "", blurb: str = "", backend=None) -> dict:
+    @staticmethod
+    def _own_skills(skills) -> list[str]:
+        """A bot's own skills, as kept in its agent.json: the ids of Ken's skills it is made for (a ready-made Reel
+        editor: video). What its page shows as its own. It can still use every skill Ken has."""
+        ids = [s for s in skills if isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", s)] if isinstance(skills, list) else []
+        return list(dict.fromkeys(ids))[:20]
+
+    def create_agent(self, name: str, path: str = "", context: str = "", blurb: str = "", backend=None, skills=None) -> dict:
         if backend is not None and (not isinstance(backend, str) or backend not in self.brains):
             raise ValueError("Choose Claude or Codex.")
         name = name.strip()[:60] or ("New agent" if context.strip() else "")  # it names itself as it sets up
@@ -896,6 +903,8 @@ class Engine:
         (d / "memory").mkdir()
         meta = {"name": name, "path": path, "blurb": blurb.strip()[:200],
                 "color": COLORS[len(self.list_agents()) % len(COLORS)], "created": time.time()}
+        if self._own_skills(skills):
+            meta["skills"] = self._own_skills(skills)
         (d / "agent.json").write_text(json.dumps(meta, indent=1) + "\n")
         (d / "CONTEXT.md").write_text(f"# {name}\n\n{context.strip()}\n")
         if len(self.brains) > 1:
@@ -926,6 +935,8 @@ class Engine:
             if fields.get(k) is not None:
                 key = "model_codex" if k == "model" and self.backend(pid) == "codex" else k
                 meta[key] = str(fields[k]).strip()[:60 if k == "name" else 500]
+        if fields.get("skills") is not None:
+            meta["skills"] = self._own_skills(fields["skills"])
         if path is not None:
             self.chats.pop(pid, None)  # the next message gets the new folder in its prompt
         meta.pop("id", None)
@@ -1433,7 +1444,10 @@ class Engine:
                "memory": notes, "files": self.list_files(pid)}
         out.update(tools=self.tools_config(pid), builtin=list(BUILTIN_TOOLS), keys=self.list_keys(pid),
                    path="" if pid == HOME else self.get_agent(pid).get("path", ""),
-                   skills=self.list_skills())  # the same in every chat: a bot's page shows them too
+                   skills=self.list_skills())  # the same in every chat: every bot can use them all
+        if pid != HOME:  # the ones this bot is made for, which its page shows as its own (in its order)
+            mine, have = self._own_skills(self.get_agent(pid).get("skills")), {s["id"]: s for s in out["skills"] if not s.get("app")}
+            out["own_skills"] = [have[i] for i in mine if i in have]
         return out
 
     def list_skills(self) -> list[dict]:
