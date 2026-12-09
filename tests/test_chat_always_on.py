@@ -370,24 +370,30 @@ async def test_files_sent_long_ago_never_flash_as_cards(tmp_path):
         await close()
 
 
-async def test_a_bots_page_lists_kens_skills(tmp_path):
-    """A bot uses all of Ken's skills, and its page says so: the Skills card is there with their names, opens to the
-    list, and only Ken's own page offers Remove (a bot's page showed no skills at all: owner, 2026-12-09)."""
+async def test_a_bots_page_shows_its_own_skills_not_all_of_kens(tmp_path):
+    """Every bot can use all of Ken's skills, but a bot's page shows only its own: a ready-made Reel editor shows video,
+    a bot they made shows none and says it uses Ken's. Ken's page lists them all, with Remove. (A bot's page listed
+    every one of Ken's skills as if they were the bot's: owner, 2026-12-09.)"""
     ken, chrome, close = await open_chat("normal", tmp_path)
     try:
-        skill = ken.engine.home / "skills" / "video"
-        skill.mkdir(parents=True)
-        (skill / "SKILL.md").write_text("---\nname: video\ndescription: Make reels\n---\nbody\n")
-        bot = ken.engine.create_agent("Reel editor")
+        for name in ("video", "inbox"):
+            skill = ken.engine.home / "skills" / name
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: The {name} skill\n---\nbody\n")
+        reels, own = ken.engine.create_agent("Reel editor", skills=["video"]), ken.engine.create_agent("My bot")
         assert await chrome.until(f"{MESSAGES} >= 12", 10), "the chat didn't show"
         card = "[...document.querySelectorAll('.brain-card')].find((c) => c.querySelector('b')?.textContent === 'Skills')"
-        for page, removable in ((f"#/p/{bot['id']}/brain", False), ("#/brain", True)):
+        rows = "[...document.querySelectorAll('.skill-row b')].map((b) => b.textContent).join(',')"
+        for page, summary, listed, removable in ((f"#/p/{reels['id']}/brain", "video", "video", False),
+                                                 (f"#/p/{own['id']}/brain", "Uses Ken’s skills", "", False),
+                                                 ("#/brain", "inbox, video", "inbox,video", True)):
             await chrome.eval(f"location.hash = {json.dumps(page)}")
-            assert await chrome.until(f"!!({card})", 10), f"no Skills card on {page}"
-            assert "video" in await chrome.eval(f"({card}).querySelector('span').textContent")
+            assert await chrome.until(f"({card})?.querySelector('span').textContent === {json.dumps(summary)}", 10), f"wrong Skills line on {page}"
             await chrome.eval(f"({card}).click()")
-            assert await chrome.until("document.querySelectorAll('.skill-row').length === 1", 5), f"the skills didn't open on {page}"
+            assert await chrome.until("!!document.querySelector('.np-help')", 5), f"the skills didn't open on {page}"
+            assert await chrome.eval(rows) == listed, page
             assert await chrome.eval("[...document.querySelectorAll('.skill-row button')].some((b) => b.textContent === 'Remove')") is removable
+            assert await chrome.eval("!!document.querySelector('.skills-more a[href=\"#/brain\"]')") is (not removable)  # a bot points to Ken's
         assert not chrome.errors, chrome.errors
     finally:
         await close()

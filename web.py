@@ -785,7 +785,7 @@ class WebApp:
         try:
             p = self.engine.create_agent(
                 str(b.get("name", "")), str(b.get("path", "")), str(b.get("context", "")), str(b.get("blurb", "")),
-                backend=b.get("backend"),
+                backend=b.get("backend"), skills=b.get("skills"),
             )
         except ValueError as e:
             return _json({"error": str(e)}, 400)
@@ -1297,7 +1297,7 @@ class WebApp:
     async def update_agent(self, request):
         b = await self._body(request)
         try:
-            return _json(self.engine.update_agent(self._agent(request), **{k: b.get(k) for k in ("name", "blurb", "path", "model", "emoji")}))
+            return _json(self.engine.update_agent(self._agent(request), **{k: b.get(k) for k in ("name", "blurb", "path", "model", "emoji", "skills")}))
         except ValueError as e:
             return _json({"error": str(e)}, 400)
 

@@ -2482,6 +2482,10 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
   const plain = (t) => t.replace(/^\s*(?:[-*•]|\d+\.)\s+/, '').replace(/[*_`#>]/g, '').trim();  // a list item reads as a sentence
   const firstLine = a.context.split('\n').filter((l) => !/^\s*#/.test(l)).map(plain).find((l) => l && !/^You are\b/.test(l) && !/^\(.*\)$/.test(l)) || 'Nothing yet';
   const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  // Ken's page lists Ken's skills. A bot's page lists only its own (a ready-made Reel editor: video): every bot can use
+  // all of Ken's, and listing all of them on each bot read as if they were that bot's (owner, 2026-12-09).
+  const kenSkills = a.skills.filter((s) => !s.app);
+  const shownSkills = pid === 'home' ? kenSkills : (a.own_skills || []);
   const parts = [
     { key: 'soul', title: pid === 'home' ? 'Who Ken is' : 'Goal and rules', summary: firstLine, body: html`
         <div class="brain-actions"><button class="text-action" onClick=${() => setEdit({ kind: 'context', text: a.context })}>Edit</button></div>
@@ -2492,9 +2496,10 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
     { key: 'keys', title: 'Accounts & passwords', summary: a.keys.length ? count(a.keys.length, 'key') : 'None yet', body: html`<${Keys} pid=${pid} initial=${a.keys}/>` },
     // Skills are Ken's, the same in every chat: a bot's page lists them too (it looked as if bots had none, owner
     // 2026-12-09), and they're added or removed on Ken's own page. A Ken not yet updated sends a bot none: no card.
-    (pid === 'home' || a.skills.some((s) => !s.app)) && { key: 'skills', title: 'Skills', summary: a.skills.some((s) => !s.app) ? a.skills.filter((s) => !s.app).map((s) => s.name).join(', ') : 'None yet', body: html`
-        <p class="np-help">${pid === 'home' ? 'Skills teach Ken a specific job, like making videos. To add one, just ask Ken in the chat.' : 'This bot can use all of Ken’s skills. Add or remove them on Ken’s own Brain page.'}</p>
-        ${a.skills.filter((s) => !s.app).map((s) => html`<div class="skill-row"><button class="skill-open" onClick=${() => api(`/api/skills/${encodeURIComponent(s.id)}`).then(setSkill).catch((e) => setError(e.message))}><b>${s.name}</b><span>${s.about}</span></button>${pid === 'home' && html`<button class="text-action" disabled=${busy} onClick=${() => save(() => api(`/api/skills/${encodeURIComponent(s.id)}`, { method: 'DELETE' }).then(() => api(`/api/about/${pid}`)))}>Remove</button>`}</div>`)}` },
+    (pid === 'home' || a.skills.some((s) => !s.app)) && { key: 'skills', title: 'Skills', summary: pid === 'home' ? (kenSkills.map((s) => s.name).join(', ') || 'None yet') : (shownSkills.map((s) => s.name).join(', ') || 'Uses Ken’s skills'), body: html`
+        <p class="np-help">${pid === 'home' ? 'Skills teach Ken a specific job, like making videos. To add one, just ask Ken in the chat.' : shownSkills.length ? 'What this bot is made for. It can also use Ken’s other skills when a job needs one.' : 'This bot has no skills of its own. It uses Ken’s skills when a job needs one.'}</p>
+        ${shownSkills.map((s) => html`<div class="skill-row"><button class="skill-open" onClick=${() => api(`/api/skills/${encodeURIComponent(s.id)}`).then(setSkill).catch((e) => setError(e.message))}><b>${s.name}</b><span>${s.about}</span></button>${pid === 'home' && html`<button class="text-action" disabled=${busy} onClick=${() => save(() => api(`/api/skills/${encodeURIComponent(s.id)}`, { method: 'DELETE' }).then(() => api(`/api/about/${pid}`)))}>Remove</button>`}</div>`)}
+        ${pid !== 'home' && html`<p class="np-help skills-more"><a class="text-action" href="#/brain">See Ken’s skills</a></p>`}` },
     jobs.length > 0 && { key: 'jobs', title: 'Scheduled jobs', summary: jobs.filter((j) => j.on).map((j) => `${jobName(j)} ${j.time}`).join(' · ') || 'All off', body: html`<${JobList} jobs=${jobs} change=${job}/>` },
   ].filter(Boolean);
   const open = parts.find((p) => p.key === section);
