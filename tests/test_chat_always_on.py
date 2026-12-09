@@ -368,3 +368,26 @@ async def test_files_sent_long_ago_never_flash_as_cards(tmp_path):
         assert not chrome.errors, chrome.errors
     finally:
         await close()
+
+
+async def test_a_bots_page_lists_kens_skills(tmp_path):
+    """A bot uses all of Ken's skills, and its page says so: the Skills card is there with their names, opens to the
+    list, and only Ken's own page offers Remove (a bot's page showed no skills at all: owner, 2026-12-09)."""
+    ken, chrome, close = await open_chat("normal", tmp_path)
+    try:
+        skill = ken.engine.home / "skills" / "video"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: video\ndescription: Make reels\n---\nbody\n")
+        bot = ken.engine.create_agent("Reel editor")
+        assert await chrome.until(f"{MESSAGES} >= 12", 10), "the chat didn't show"
+        card = "[...document.querySelectorAll('.brain-card')].find((c) => c.querySelector('b')?.textContent === 'Skills')"
+        for page, removable in ((f"#/p/{bot['id']}/brain", False), ("#/brain", True)):
+            await chrome.eval(f"location.hash = {json.dumps(page)}")
+            assert await chrome.until(f"!!({card})", 10), f"no Skills card on {page}"
+            assert "video" in await chrome.eval(f"({card}).querySelector('span').textContent")
+            await chrome.eval(f"({card}).click()")
+            assert await chrome.until("document.querySelectorAll('.skill-row').length === 1", 5), f"the skills didn't open on {page}"
+            assert await chrome.eval("[...document.querySelectorAll('.skill-row button')].some((b) => b.textContent === 'Remove')") is removable
+        assert not chrome.errors, chrome.errors
+    finally:
+        await close()

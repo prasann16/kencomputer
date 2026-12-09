@@ -2490,9 +2490,11 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
         <div class="brain-actions"><button class="text-action" onClick=${() => setEdit({ kind: 'note', isNew: true, name: '', text: '' })}>New note</button></div>
         ${a.memory.length ? a.memory.map((n) => html`<button class="about-item" onClick=${() => openNote(n.name)}><b>${n.name.replace(/\.md$/, '')}</b><span>${n.about}</span></button>`) : html`<p class="np-note">No notes yet. Ken writes them as it learns about you.</p>`}` },
     { key: 'keys', title: 'Accounts & passwords', summary: a.keys.length ? count(a.keys.length, 'key') : 'None yet', body: html`<${Keys} pid=${pid} initial=${a.keys}/>` },
-    pid === 'home' && { key: 'skills', title: 'Skills', summary: a.skills.some((s) => !s.app) ? a.skills.filter((s) => !s.app).map((s) => s.name).join(', ') : 'None yet', body: html`
-        <p class="np-help">Skills teach Ken a specific job, like making videos. To add one, just ask Ken in the chat.</p>
-        ${a.skills.filter((s) => !s.app).map((s) => html`<div class="skill-row"><button class="skill-open" onClick=${() => api(`/api/skills/${encodeURIComponent(s.id)}`).then(setSkill).catch((e) => setError(e.message))}><b>${s.name}</b><span>${s.about}</span></button><button class="text-action" disabled=${busy} onClick=${() => save(() => api(`/api/skills/${encodeURIComponent(s.id)}`, { method: 'DELETE' }).then(() => api(`/api/about/${pid}`)))}>Remove</button></div>`)}` },
+    // Skills are Ken's, the same in every chat: a bot's page lists them too (it looked as if bots had none, owner
+    // 2026-12-09), and they're added or removed on Ken's own page. A Ken not yet updated sends a bot none: no card.
+    (pid === 'home' || a.skills.some((s) => !s.app)) && { key: 'skills', title: 'Skills', summary: a.skills.some((s) => !s.app) ? a.skills.filter((s) => !s.app).map((s) => s.name).join(', ') : 'None yet', body: html`
+        <p class="np-help">${pid === 'home' ? 'Skills teach Ken a specific job, like making videos. To add one, just ask Ken in the chat.' : 'This bot can use all of Ken’s skills. Add or remove them on Ken’s own Brain page.'}</p>
+        ${a.skills.filter((s) => !s.app).map((s) => html`<div class="skill-row"><button class="skill-open" onClick=${() => api(`/api/skills/${encodeURIComponent(s.id)}`).then(setSkill).catch((e) => setError(e.message))}><b>${s.name}</b><span>${s.about}</span></button>${pid === 'home' && html`<button class="text-action" disabled=${busy} onClick=${() => save(() => api(`/api/skills/${encodeURIComponent(s.id)}`, { method: 'DELETE' }).then(() => api(`/api/about/${pid}`)))}>Remove</button>`}</div>`)}` },
     jobs.length > 0 && { key: 'jobs', title: 'Scheduled jobs', summary: jobs.filter((j) => j.on).map((j) => `${jobName(j)} ${j.time}`).join(' · ') || 'All off', body: html`<${JobList} jobs=${jobs} change=${job}/>` },
   ].filter(Boolean);
   const open = parts.find((p) => p.key === section);
