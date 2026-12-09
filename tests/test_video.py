@@ -120,6 +120,9 @@ def test_brain_lists_kens_skills_and_removes_one(tmp_path):
     (tmp_path / "skills" / "remotion" / "SKILL.md").write_text("---\nname: remotion-best-practices\ndescription: \"Make videos in React\"\n---\nbody\n")
     (tmp_path / "skills" / "not-a-skill").mkdir()  # no SKILL.md: not listed
     assert e.about("home")["skills"] == [{"id": "remotion", "name": "remotion-best-practices", "about": "Make videos in React"}]
+    # A bot uses the same skills, so its page lists them too (it showed none, as if it had none: owner, 2026-12-09).
+    bot = e.create_agent("Reel editor")
+    assert e.about(bot["id"])["skills"] == e.about("home")["skills"]
     with pytest.raises(KeyError):
         e.remove_skill("../work")  # only a skill folder, never anything else
     (tmp_path / "skills" / "remotion" / "create").mkdir()

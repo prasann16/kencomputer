@@ -1433,7 +1433,7 @@ class Engine:
                "memory": notes, "files": self.list_files(pid)}
         out.update(tools=self.tools_config(pid), builtin=list(BUILTIN_TOOLS), keys=self.list_keys(pid),
                    path="" if pid == HOME else self.get_agent(pid).get("path", ""),
-                   skills=self.list_skills() if pid == HOME else [])
+                   skills=self.list_skills())  # the same in every chat: a bot's page shows them too
         return out
 
     def list_skills(self) -> list[dict]:
