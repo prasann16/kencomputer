@@ -354,9 +354,9 @@ async def test_a_reel_that_already_plays_on_a_phone_is_repacked_not_encoded_agai
     runs = []
     real = app._ffmpeg
 
-    async def watched(args, out, timeout):
+    async def watched(args, out, timeout, *more):
         runs.append("copy" if "copy" in args else "encode")
-        return await real(args, out, timeout)
+        return await real(args, out, timeout, *more)
 
     monkeypatch.setattr(app, "_ffmpeg", watched)
     preview = await (await client.get(f"/api/chats/{HOME}/files/reel.mp4?preview=1")).read()
@@ -380,8 +380,8 @@ async def test_a_repack_that_fails_falls_back_to_encoding(engine, aiohttp_client
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", str(reel)], check=True)
     real = app._ffmpeg
 
-    async def no_copy(args, out, timeout):
-        return "broken" if "copy" in args else await real(args, out, timeout)
+    async def no_copy(args, out, timeout, *more):
+        return "broken" if "copy" in args else await real(args, out, timeout, *more)
 
     monkeypatch.setattr(app, "_ffmpeg", no_copy)
     r = await client.get(f"/api/chats/{HOME}/files/reel.mp4?preview=1")
@@ -400,13 +400,13 @@ async def test_videos_that_need_encoding_are_encoded_one_at_a_time(engine, aioht
                         "-c:v", "mpeg4", "-metadata", f"title=clip {n}", str(engine.files_dir(HOME) / f"clip{n}.mp4")], check=True)
     real, running, most = app._ffmpeg, 0, 0
 
-    async def watched(args, out, timeout):
+    async def watched(args, out, timeout, *more):
         nonlocal running, most
         running += 1
         most = max(most, running)
         try:
             await asyncio.sleep(0.05)
-            return await real(args, out, timeout)
+            return await real(args, out, timeout, *more)
         finally:
             running -= 1
 
@@ -414,6 +414,93 @@ async def test_videos_that_need_encoding_are_encoded_one_at_a_time(engine, aioht
     got = await asyncio.gather(*(client.get(f"/api/chats/{HOME}/files/clip{n}.mp4?preview=1") for n in range(4)))
     assert [r.status for r in got] == [200] * 4 and most == 1
     assert len(list(app.previews.glob("*.mp4"))) == 4
+
+
+@pytest.mark.skipif(not __import__("shutil").which("ffmpeg"), reason="needs ffmpeg")
+async def test_a_video_has_a_picture_to_show_before_it_plays(engine, aiohttp_client, hosted):  # noqa: F811
+    """The chat showed a black box with a spinner where a video was going to be. Each video has a picture: one frame,
+    small, made once. Asked for the way the chat has the video: a file of the chat, or a path Ken named."""
+    import subprocess
+    app, client = await signed_in(engine, aiohttp_client)
+    engine.files_dir(HOME).mkdir(parents=True, exist_ok=True)
+    reel = engine.files_dir(HOME) / "reel.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=1080x1920:rate=30:duration=2",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(reel)], check=True)
+    (engine.files_dir(HOME) / "notes.txt").write_text("hello")
+    r = await client.get("/api/poster", params={"pid": HOME, "name": "reel.mp4"})
+    picture = await r.read()
+    assert r.status == 200 and r.content_type == "image/jpeg" and picture[:2] == b"\xff\xd8"
+    assert len(picture) < 200_000  # a picture, not the video
+    size = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", "-"],
+                          input=picture, capture_output=True, check=True).stdout.decode().strip()
+    assert size == "720,1280"
+    assert await (await client.get("/api/poster", params={"path": str(reel)})).read() == picture
+    assert len(list(app.previews.glob("*.jpg"))) == 1 and not list(app.previews.glob("*.mp4"))  # made once; no video made
+    assert (await client.get("/api/poster", params={"pid": HOME, "name": "notes.txt"})).status == 404
+    assert (await client.get("/api/poster", params={"pid": HOME, "name": "gone.mp4"})).status == 404
+    assert (await client.get("/api/poster", params={"pid": "nobody", "name": "reel.mp4"})).status == 404
+    assert (await client.get("/api/poster", params={"path": str(app.engine.home / ".env")})).status == 404
+
+
+@pytest.mark.skipif(not __import__("shutil").which("ffmpeg"), reason="needs ffmpeg")
+async def test_an_app_can_ask_how_far_along_a_video_is_instead_of_giving_up(engine, aiohttp_client, hosted, monkeypatch):  # noqa: F811
+    """A video that has to be encoded (a clip from a camera) can take a minute or more. The phone showed a spinner and
+    gave up after 20 seconds, because it couldn't tell "still being made" from "broken". Now it can ask: not ready and
+    how much is done, then ready. Asking starts the copy, once. A file no copy can be made of says ready (it is served
+    as it is), never "not ready" for ever."""
+    import subprocess
+    app, client = await signed_in(engine, aiohttp_client)
+    engine.files_dir(HOME).mkdir(parents=True, exist_ok=True)
+    clip, broken = engine.files_dir(HOME) / "clip.mp4", engine.files_dir(HOME) / "broken.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=4",
+                    "-c:v", "mpeg4", str(clip)], check=True)
+    broken.write_bytes(b"not a video at all")
+    real, hold, runs, heard = app._ffmpeg, asyncio.Event(), [], []
+
+    async def held(args, out, timeout, progress=None):
+        runs.append(out.name)
+        if progress:
+            progress(1.0)  # a quarter of its four seconds
+            heard.append(progress)
+        await hold.wait()
+        return await real(args, out, timeout, progress)
+
+    monkeypatch.setattr(app, "_ffmpeg", held)
+    ask = lambda name: client.get("/api/watching", params={"pid": HOME, "name": name})  # noqa: E731
+    assert await (await ask("clip.mp4")).json() == {"ready": False, "share": 0.0}
+    for _ in range(100):
+        state = await (await ask("clip.mp4")).json()
+        if state["share"]:
+            break
+        await asyncio.sleep(0.02)
+    assert state == {"ready": False, "share": 0.25}
+    assert len(runs) == 1  # asked many times, made once
+    hold.set()
+    for _ in range(200):
+        if (await (await ask("clip.mp4")).json())["ready"]:
+            break
+        await asyncio.sleep(0.05)
+    assert await (await ask("clip.mp4")).json() == {"ready": True}
+    assert len(list(app.previews.glob("*.mp4"))) == 1 and len(runs) == 1
+    r = await client.get(f"/api/chats/{HOME}/files/clip.mp4?preview=1")
+    assert r.status == 200 and _video_of(await r.read()) == "h264,640,360" and len(runs) == 1  # plays that same copy
+    for _ in range(200):
+        if (await (await ask("broken.mp4")).json())["ready"]:
+            break
+        await asyncio.sleep(0.05)
+    assert await (await ask("broken.mp4")).json() == {"ready": True}
+    assert (await client.get("/api/watching", params={"pid": HOME, "name": "nothing.mp4"})).status == 404
+
+
+@pytest.mark.skipif(not __import__("shutil").which("ffmpeg"), reason="needs ffmpeg")
+async def test_encoding_says_how_far_along_it_is(engine, aiohttp_client, hosted, tmp_path):  # noqa: F811
+    import subprocess
+    app, _ = await signed_in(engine, aiohttp_client)
+    clip, out, heard = tmp_path / "clip.mp4", tmp_path / "out.mp4", []
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=3",
+                    "-c:v", "mpeg4", str(clip)], check=True)
+    assert await app._ffmpeg(["-i", str(clip), "-c:v", "libx264", "-preset", "veryfast", str(out)], out, 60, heard.append) == ""
+    assert heard and heard == sorted(heard) and 2.5 <= heard[-1] <= 3.1  # seconds written, up to its three
 
 
 @pytest.mark.skipif(not __import__("shutil").which("ffmpeg"), reason="needs ffmpeg")
