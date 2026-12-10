@@ -207,10 +207,11 @@ class _Download(web.FileResponse):
             DOWNLOADS.discard(self)
 
 
-async def use_ai(engine: Engine, setup, ai: str) -> dict:
+async def use_ai(engine: Engine, setup, ai: str, pid: str = HOME) -> dict:
     """The AI Ken runs on: Ken AI credits ("credits"), or their own Claude ("claude") or ChatGPT ("codex"). Nothing
-    signs out. Picked in Settings → AI, or by asking Ken (`--use`, or a reply on Telegram): a reply in progress finishes
-    on the AI it started on, and the next one opens on this one."""
+    signs out. Picked in Settings → AI, in a chat's top bar (`pid`), or by asking Ken (`--use`, or a reply on Telegram):
+    a reply in progress finishes on the AI it started on, and the next one opens on this one. Ken AI credits picked
+    while their own plan is at its limit are only until it resets, like Ken's own switch."""
     from onboarding import included_ai_key, own_claude
     if ai not in ("credits", "claude", "codex"):
         raise ValueError("Choose Claude, ChatGPT or Ken AI credits.")
@@ -221,8 +222,11 @@ async def use_ai(engine: Engine, setup, ai: str) -> dict:
     codex = getattr(setup, "providers", {}).get("codex")
     if ai == "codex" and not (codex and codex.status().get("connected")):
         raise ValueError("Your own ChatGPT isn't connected. Connect it in Settings → AI first.")
+    if ai == "credits" and (told := engine.switch_to_credits(pid, asked=True)):
+        engine.log_message(pid, "ken", told)
+        return setup.status()
     engine.back_from_credits(force=True)  # their own pick wins over Ken's switch for now
-    await engine.use_brain(HOME, "claude" if ai == "credits" else ai)  # Ken AI credits run on Claude
+    await engine.use_brain(pid, "claude" if ai == "credits" else ai)  # Ken AI credits run on Claude
     return await setup.use_credits(ai == "credits")
 
 
@@ -361,6 +365,7 @@ class WebApp:
         return status
 
     async def setup_status(self, request):
+        self.engine.back_if_reset()
         return _json(self._until(self.setup.status()) if self.setup else {
             "connected": True, "backend": self.engine.backend(HOME),
             "providers": {name: {"connected": True} for name in self.engine.brains},
@@ -856,9 +861,18 @@ class WebApp:
         if request.method == "PUT":
             b = await self._body(request)
             try:
-                await self.engine.set_runtime(pid, backend=b.get("backend"), model=b.get("model"))
+                if b.get("ai") in ("credits", "claude") and self.setup is not None:
+                    # The top bar's switch to Ken AI credits, or off them to their own Claude (with its model, if any).
+                    await use_ai(self.engine, self.setup, b["ai"], pid)
+                    if b["ai"] == "claude" and b.get("model") is not None:
+                        await self.engine.set_runtime(pid, backend="claude", model=b.get("model"))
+                    self.engine.broadcast("chat.runtime", pid, backend="claude")
+                else:
+                    await self.engine.set_runtime(pid, backend=b.get("backend"), model=b.get("model"))
             except ValueError as exc:
                 return _json({"error": str(exc)}, 400)
+        else:
+            self.engine.back_if_reset()
         return _json(await self.engine.runtime(pid))
 
     async def model_catalog(self, request):
