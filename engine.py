@@ -1858,10 +1858,13 @@ class Engine:
         from onboarding import included_ai_key, own_claude
         if included_ai_key():
             # A plan with Ken AI credits: the top bar says which AI this chat is on and switches between them. "ai":
-            # the one in use; "ais": their own that are connected, then credits; "until": Ken's own switch, till when.
+            # the one in use; "ais": their own that are connected, then credits; "until": Ken's own switch, till when;
+            # "credits_on": a Claude chat runs on Ken AI credits now (so from a ChatGPT chat, picking their own Claude
+            # means leaving credits, and the Claude models listed are the credits ones, not theirs).
             own = [b for b in self.brains if b in usable and (b != "claude" or own_claude())]
             out.update(ai="credits" if credits else backend, ais=[*own, "credits"],
-                       until=self.credits_until() if credits else "")
+                       until=self.credits_until() if credits else "",
+                       credits_on=bool(self.credits_model and self.credits_model("claude")))
         return out
 
     async def set_runtime(self, pid: str, *, backend=None, model=None) -> None:

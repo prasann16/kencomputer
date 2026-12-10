@@ -95,8 +95,10 @@ class Ken:
                     await e.chats.pop(pid).close()
             e.brain.name, e.brains = "claude", {"claude": e.brain, "codex": Other()}
             e.credits_model = lambda backend: "claude-haiku-5-5" if backend == "claude" and onboarding.included_ai_in_use() else ""
-            e.usable_brains = lambda: ["claude"]
-            setup = onboarding.BrainOnboarding({"claude": onboarding.Onboarding(home, lambda: True, reopen, lambda: True)}, lambda: e.backend(HOME))
+            e.usable_brains = lambda: ["claude", "codex"]
+            e.model_choices = lambda backend: asyncio.sleep(0, ["gpt-test"] if backend == "codex" else ["claude-haiku-5-5"] if e.credits_model(backend) else ["claude-opus-5-5"])
+            chatgpt = type("ChatGPT", (), {"active": False, "status": lambda self: {"connected": True}, "stop": lambda self: None})()
+            setup = onboarding.BrainOnboarding({"claude": onboarding.Onboarding(home, lambda: True, reopen, lambda: True), "codex": chatgpt}, lambda: e.backend(HOME))
             onboarding.use_included_ai()
         self.app = WebApp(e, home, rev="check", setup=setup, transcribe=(lambda path: "Are you there?") if case == "voice_keys" else None)
         built = self.app.build()
@@ -453,10 +455,10 @@ async def test_the_top_bar_says_which_ai_ken_is_on_and_switches(tmp_path, monkey
         shown = "(() => { const s = document.querySelector('.chat-top .model-select'); return s ? s.selectedOptions[0]?.textContent : ''; })()"
         pick = "(() => {{ const s = document.querySelector('.chat-top .model-select'); s.value = JSON.stringify({}); s.dispatchEvent(new Event('change', {{ bubbles: true }})); return true; }})()"
         assert await chrome.until(f"{shown} === 'Ken AI credits'", 10), f"the top bar doesn't say Ken AI credits: {await chrome.eval(shown)!r}"
-        groups = "[...document.querySelectorAll('.chat-top .model-select optgroup')].map((g) => g.label).join(',')"
-        assert await chrome.eval(groups) == "Your Claude,Ken AI credits"
+        groups = "[...document.querySelector('.chat-top .model-select').querySelectorAll('optgroup')].map((g) => g.label).join(',')"
+        assert await chrome.eval(groups) == "Your Claude,Your ChatGPT,Ken AI credits"
+        import base64
         if shot := os.environ.get("KEN_CHECK_SHOT"):
-            import base64
             Path(shot).write_bytes(base64.b64decode((await chrome.call("Page.captureScreenshot", format="png"))["data"]))
         await chrome.eval(pick.format('["claude", ""]'))
         assert await chrome.until(f"{shown} === 'Claude · Default'", 10), "it didn't switch to their own Claude"
@@ -464,6 +466,24 @@ async def test_the_top_bar_says_which_ai_ken_is_on_and_switches(tmp_path, monkey
         await chrome.eval(pick.format('["credits", ""]'))
         assert await chrome.until(f"{shown} === 'Ken AI credits'", 10), "it didn't switch back to Ken AI credits"
         assert os.environ.get("KEN_USE_CREDITS") == "1"
+        # From credits to a ChatGPT model, then Claude: their own Claude, off credits (a plain Claude pick did nothing),
+        # and while on ChatGPT the Claude group doesn't list the credits model as if it were theirs.
+        await chrome.eval(pick.format('["codex", "gpt-test"]'))
+        assert await chrome.until(f"{shown} === 'gpt-test'", 10), "it didn't switch to their ChatGPT"
+        claude_models = "[...document.querySelector('.chat-top .model-select').querySelectorAll('optgroup[label=\"Your Claude\"] option')].map((o) => o.textContent).join(',')"
+        assert await chrome.eval(claude_models) == "Claude · Default"
+        await chrome.eval(pick.format('["claude", ""]'))
+        assert await chrome.until(f"{shown} === 'Claude · Default'", 10), "from ChatGPT, Claude didn't switch to their own Claude"
+        assert "KEN_USE_CREDITS" not in os.environ and ken.engine.backend("home") == "claude"
+        # At phone width it stays in the top bar (not tucked into the chat's ⋯).
+        await chrome.call("Emulation.setDeviceMetricsOverride", width=390, height=800, deviceScaleFactor=2, mobile=True)
+        narrow = "(() => { const s = document.querySelector('.chat-top .top-ai .model-select'); return s && s.offsetParent ? s.selectedOptions[0]?.textContent : ''; })()"
+        assert await chrome.until(f"{narrow} === 'Claude · Default'", 5), f"the top bar doesn't show the AI at phone width: {await chrome.eval(narrow)!r}"
+        fits = "(() => { const t = document.querySelector('.chat-top'), s = document.querySelector('.top-ai .model-select').getBoundingClientRect(); return t.scrollWidth <= t.clientWidth && s.right <= innerWidth && s.width > 60; })()"
+        assert await chrome.eval(fits), "the top bar doesn't fit at phone width"
+        if shot := os.environ.get("KEN_CHECK_SHOT"):
+            Path(shot.replace(".png", "-phone.png")).write_bytes(base64.b64decode((await chrome.call("Page.captureScreenshot", format="png"))["data"]))
+        await chrome.call("Emulation.clearDeviceMetricsOverride")
         await sends_and_gets_a_reply(chrome)
         assert not chrome.errors, chrome.errors
         assert not await chrome.eval(ERROR_BAR)

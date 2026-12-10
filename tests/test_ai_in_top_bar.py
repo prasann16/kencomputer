@@ -4,6 +4,8 @@ stay for weeks), and a screen asking after the reset finds Ken back on their own
 
 import os
 import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from pathlib import Path
 
 import pytest
@@ -55,6 +57,18 @@ async def test_a_chatgpt_chat_switches_to_credits_from_its_own_top_bar(ken, bar)
     assert (await (await client.get(url)).json())["ai"] == "codex"
     r = await (await client.put(url, json={"ai": "credits"})).json()
     assert r["ai"] == "credits" and ken.backend(pid) == "claude"  # Ken AI credits run on Claude
+
+
+async def test_their_own_claude_picked_from_a_chatgpt_chat_leaves_credits(ken, bar):  # noqa: F811
+    """Credits, then a ChatGPT model, then Claude again: the chat is on ChatGPT while Claude chats still run on credits
+    (credits_on). The menu's Claude means their own, so it leaves credits. A plain Claude pick there did nothing."""
+    client = await bar()
+    await client.put(URL, json={"ai": "credits"})
+    r = await (await client.put(URL, json={"backend": "codex", "model": ""})).json()
+    assert (r["ai"], r["credits_on"]) == ("codex", True)
+    r = await (await client.put(URL, json={"ai": "claude"})).json()
+    assert (r["ai"], r["backend"], r["credits_on"]) == ("claude", "claude", False) and "KEN_USE_CREDITS" not in os.environ
+    assert await ken.send_message(HOME, "hi") and ken.brain.asks[-1]["credits"] is False
 
 
 async def test_without_their_own_claude_the_menu_never_offers_it(ken, bar, monkeypatch):  # noqa: F811
@@ -122,6 +136,25 @@ async def test_telegram_model_offers_the_other_ais(ken, telegram):  # noqa: F811
     await use_ai(ken, bot.ACCOUNTS, "credits")
     assert bot.other_ais() == ["claude", "codex"]
     assert (await bot.model())["reply"] == "Ken is on Ken AI credits, where Ken picks the model."
+
+
+async def test_telegram_a_tap_on_a_switch_button_switches_and_says_so(ken, telegram, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(bot, "ALLOWED_USER_ID", 7)
+    message = SimpleNamespace(reply_text=AsyncMock())
+    await bot.cmd_model(SimpleNamespace(effective_user=SimpleNamespace(id=7), effective_message=message), SimpleNamespace(args=[]))
+    buttons = [(b.text, b.callback_data) for row in message.reply_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    assert buttons[-2:] == [("Use your own ChatGPT", "model:ai:codex"), ("Use Ken AI credits", "model:ai:credits")]
+
+    def tap(data):
+        return SimpleNamespace(callback_query=SimpleNamespace(from_user=SimpleNamespace(id=7), data=data, answer=AsyncMock(), edit_message_text=AsyncMock()))
+    update = tap("model:ai:credits")
+    await bot.on_model_pick(update, None)
+    update.callback_query.edit_message_text.assert_awaited_with("✓ Ken now uses Ken AI credits.")
+    assert onboarding.included_ai_in_use()
+    update = tap("model:ai:claude")
+    await bot.on_model_pick(update, None)
+    update.callback_query.edit_message_text.assert_awaited_with("✓ Ken now uses your own Claude.")
+    assert not onboarding.included_ai_in_use()
 
 
 async def test_telegram_says_until_when_after_a_switch_at_the_limit(ken, telegram):  # noqa: F811

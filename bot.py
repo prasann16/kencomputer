@@ -139,6 +139,7 @@ if _unknown and __name__ == "__main__":  # imported (the tests), the options are
     raise SystemExit(2)
 
 import asyncio
+import contextlib
 import html
 import filecmp
 import json
