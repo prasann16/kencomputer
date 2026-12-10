@@ -237,6 +237,10 @@ class WebApp:
         self.previews = home / ".previews"  # small copies of videos for watching on a phone (_preview)
         self._preview_locks: dict[str, asyncio.Lock] = {}
         self._warming = asyncio.Semaphore(1)  # made ahead one at a time, so Ken's own editing keeps the computer
+        self._encoding = asyncio.Semaphore(1)  # one encoder at a time, whoever asks: four at once were minutes each
+        self._making: dict[str, float] = {}  # watching copies being encoded now: how far along, 0 to 1 (watching)
+        self._asked: set[str] = set()  # ...and the ones an app is waiting for (watching)
+        self._no_copy: set[str] = set()  # videos ffmpeg couldn't make a copy of: served as they are
         self._storing = asyncio.Semaphore(1)  # watching copies go up to the site one at a time (_store)
         self._store_off_until = 0.0  # the site said no (their Library is off): don't ask again for a while
         self.rev = rev
@@ -1224,7 +1228,8 @@ class WebApp:
     async def _preview(self, path: Path) -> Path:
         """A video's watching copy (?preview=1): what Telegram does, for the app and the web. Full-quality originals are
         big and often not saved streaming-ready, so a phone couldn't play them; this copy is at most 1280 px on its long
-        side, H.264, streaming-ready, a few MB. Made once per version of the file (a few seconds), then kept a week.
+        side, H.264, streaming-ready, a few MB. Made once per version of the file, then kept a week. A video that already
+        plays on a phone (_plays_as_is: Ken's own reels) isn't encoded again, only repacked, which takes under a second.
         Saving or sharing still gets the original. A file that isn't a video, or that ffmpeg can't read, is served as is."""
         key = self._preview_key(path)
         if not key:
@@ -1234,29 +1239,164 @@ class WebApp:
             if out.exists():
                 return out
             self.previews.mkdir(parents=True, exist_ok=True)
-            for old in self.previews.glob("*.mp4"):  # a week unwatched: gone (they're remade on demand)
+            for old in [*self.previews.glob("*.mp4"), *self.previews.glob("*.jpg")]:  # a week unwatched: gone (remade on demand)
                 if time.time() - old.stat().st_atime > 7 * 86400:
                     old.unlink(missing_ok=True)
                     old.with_suffix(".stored").unlink(missing_ok=True)
             part = out.with_suffix(".part.mp4")
-            proc = await asyncio.create_subprocess_exec(
-                "ffmpeg", "-y", "-v", "error", "-i", str(path),
-                "-vf", "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(part),
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+            info = await self._probe(path)
+            if self._plays_as_is(path, info) and not await self._ffmpeg(
+                    ["-i", str(path), "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", str(part)], part, 120):
+                part.replace(out)
+                return out
             try:
-                _, err = await asyncio.wait_for(proc.communicate(), timeout=300)
-            except asyncio.TimeoutError:
-                proc.kill()
-                part.unlink(missing_ok=True)
-                return path
-            if proc.returncode != 0 or not part.exists():
-                log.warning("video preview failed for %s: %s", path.name, (err or b"").decode(errors="replace")[-300:])
-                part.unlink(missing_ok=True)
+                long = float((info.get("format") or {}).get("duration") or 0)
+            except ValueError:
+                long = 0.0
+            self._making[key] = 0.0  # waiting for the encoder, then how much of the video is done (watching)
+            try:
+                async with self._encoding:
+                    err = await self._ffmpeg(
+                        ["-i", str(path),
+                         "-vf", "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                         "-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p",
+                         "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(part)], part, 300,
+                        (lambda seconds: self._making.__setitem__(key, min(1.0, seconds / long))) if long > 0 else None)
+            finally:
+                self._making.pop(key, None)
+            if err:
+                log.warning("video preview failed for %s: %s", path.name, err[-300:])
+                self._no_copy.add(key)
                 return path
             part.replace(out)
             return out
+
+    @staticmethod
+    async def _ffmpeg(args: list[str], out: Path, timeout: float, progress: Callable[[float], None] | None = None) -> str:
+        """One ffmpeg run that writes `out`. Returns "" when it made it, else why not (and leaves nothing behind).
+        `progress` hears how many seconds of the video are written so far, as it goes."""
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-y", "-v", "error", *(["-nostats", "-progress", "pipe:1"] if progress else []), *args,
+            stdout=asyncio.subprocess.PIPE if progress else asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+
+        async def run() -> bytes:
+            async def told():
+                async for line in proc.stdout:
+                    name, _, value = line.decode(errors="replace").strip().partition("=")
+                    if name == "out_time_us" and value.isdigit():
+                        progress(int(value) / 1e6)
+            err, _ = await asyncio.gather(proc.stderr.read(), told() if progress else asyncio.sleep(0))
+            await proc.wait()
+            return err
+
+        try:
+            err = await asyncio.wait_for(run(), timeout=timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            out.unlink(missing_ok=True)
+            return "took too long"
+        if proc.returncode != 0 or not out.exists() or not out.stat().st_size:
+            out.unlink(missing_ok=True)
+            return (err or b"").decode(errors="replace") or "nothing written"
+        return ""
+
+    AS_IS_LONG_SIDE = 1920  # a reel Ken renders is 1080 x 1920
+    AS_IS_BITS = 8_000_000  # per second: Ken's reels are 4 to 5 Mbps, a phone camera's clips are well over
+    AS_IS_BYTES = 90 * 1024 * 1024  # the site keeps copies under 95 MB (ken-hosted previews.ts)
+
+    async def _probe(self, path: Path) -> dict:
+        """What ffprobe says the video is (its streams, and its length and bitrate); {} when it can't say."""
+        if not shutil.which("ffprobe"):
+            return {}
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height:format=bit_rate,duration",
+                "-of", "json", str(path), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                raw, _ = await asyncio.wait_for(proc.communicate(), timeout=20)
+            except asyncio.TimeoutError:
+                proc.kill()
+                return {}
+            info = json.loads(raw or b"{}")
+            return info if isinstance(info, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _plays_as_is(self, path: Path, info: dict) -> bool:
+        """Whether a phone plays this video the way it is: H.264, 8-bit 4:2:0, AAC sound or none, no bigger than a reel
+        Ken renders. Then its watching copy is the same pictures and sound, repacked streaming-ready, not encoded again:
+        four reels named in one reply were four encoders running beside Ken's own rendering, minutes each, and the phone
+        showed a spinner on black and gave up (owner, 2026-12-09). Anything else, or any doubt: encoded, as before."""
+        try:
+            if path.stat().st_size > self.AS_IS_BYTES:
+                return False
+            streams = info.get("streams") or []
+            videos = [s for s in streams if s.get("codec_type") == "video"]
+            sounds = [s for s in streams if s.get("codec_type") == "audio"]
+            return (len(videos) == 1 and videos[0].get("codec_name") == "h264" and videos[0].get("pix_fmt") in ("yuv420p", "yuvj420p")
+                    and 0 < max(int(videos[0].get("width") or 0), int(videos[0].get("height") or 0)) <= self.AS_IS_LONG_SIDE
+                    and all(s.get("codec_name") == "aac" for s in sounds[:1])
+                    and 0 < int((info.get("format") or {}).get("bit_rate") or 0) <= self.AS_IS_BITS)
+        except (OSError, ValueError):
+            return False
+
+    def _video_asked(self, request) -> tuple[Path, list[str]]:
+        """The video an app means, the two ways the chat has one: ?path= (Ken named it) or ?pid=&name= (a chat's file)."""
+        q = request.query
+        try:
+            if q.get("path"):
+                path, refs = self.engine.shared_file(q["path"]), [q["path"]]
+            else:
+                pid, name = q.get("pid", ""), q.get("name", "")
+                if pid != HOME:
+                    self.engine.get_agent(pid)
+                path, refs = self.engine.file_path(pid, name), [f"chat:{pid}/{name}"]
+        except KeyError:
+            raise web.HTTPNotFound()
+        if not path.is_file() or not self._preview_key(path):
+            raise web.HTTPNotFound()
+        return path, refs
+
+    async def poster(self, request):
+        """A video's picture, for its place in the chat before it plays: one frame, small, made once and kept with the
+        watching copy. The apps showed a black box with a spinner there, and loaded every video to draw it."""
+        path, _ = self._video_asked(request)
+        key = self._preview_key(path)
+        out = self.previews / f"{key}.jpg"
+        async with self._preview_locks.setdefault(f"{key}.jpg", asyncio.Lock()):
+            if not out.exists():
+                self.previews.mkdir(parents=True, exist_ok=True)
+                part = out.with_suffix(".part.jpg")
+                for start in ("0.5", "0"):  # not the very first frame (often black); a clip shorter than that: its first
+                    if not await self._ffmpeg(["-ss", start, "-i", str(path), "-frames:v", "1", "-update", "1",
+                                               "-vf", "thumbnail=24,scale='min(720,iw)':-2", "-q:v", "5", str(part)], part, 30):
+                        break
+                else:
+                    raise web.HTTPNotFound()
+                part.replace(out)
+        return web.FileResponse(out, headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
+
+    async def watching(self, request):
+        """Whether a video's watching copy is there to play, for an app about to play it: {ready}, and while it's being
+        made {ready: false, share} (how much is done, 0 to 1; 0 while it waits its turn). Asking starts it. So the app
+        can say "Getting this video ready… 40%" and wait, instead of a spinner that gives up after 20 seconds."""
+        path, refs = self._video_asked(request)
+        key = self._preview_key(path)
+        if (self.previews / f"{key}.mp4").exists() or key in self._no_copy:
+            return _json({"ready": True})
+        if key not in self._asked:
+            self._asked.add(key)
+            self._spawn(self._make(key, path, refs))
+        return _json({"ready": False, "share": round(self._making.get(key, 0.0), 2)})
+
+    async def _make(self, key: str, path: Path, refs: list[str]) -> None:
+        try:
+            self._stored(await self._preview(path), refs)
+        except Exception:
+            log.debug("watching copy failed for %s", path.name, exc_info=True)
+            self._no_copy.add(key)
+        finally:
+            self._asked.discard(key)
 
     def _serve(self, path, download=False, kind=web.FileResponse):
         from urllib.parse import quote
@@ -1560,6 +1700,8 @@ class WebApp:
         r.add_get("/api/chats/{pid}/files/{name}", self.download)
         r.add_post("/api/open", self.open_file)
         r.add_get("/api/file", self.shared_file)
+        r.add_get("/api/poster", self.poster)
+        r.add_get("/api/watching", self.watching)
         r.add_get("/api/reel-shared/{key}/{path:.*}", self.reel_shared)
         r.add_get("/api/chats/{pid}/preview/{name}", self.preview)
         r.add_post("/api/chats/{pid}/reset", self.reset)

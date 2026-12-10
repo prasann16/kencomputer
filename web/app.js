@@ -548,6 +548,8 @@ const IDLE_MS = 5 * 60000;
 let lastTouch = Date.now(), napping = false;
 const idleTab = () => HOSTED && (document.hidden || napping);
 const sharedUrl = (path) => `/api/file?path=${encodeURIComponent(path)}`;
+// A video's picture, shown in its place until it plays (web.py poster): never a black box. `query` as for watchUrl.
+const posterUrl = (query) => `/api/poster?${query}`;
 // Ken in the cloud with their Library on: a video in the chat plays from the copy the site keeps (ken-hosted
 // previews.ts), so it starts at once without waking Ken's computer; with none kept, the site sends the player to the
 // same URL as before. Saving still gets the original from Ken.
@@ -995,10 +997,11 @@ function Media({ path }) {
   const [plain, setPlain] = useState(false);  // the stored copy didn't play: Ken's own, as before
   if (gone) return null;
   const url = sharedUrl(path), name = path.split('/').pop();
-  const watch = plain ? url : watchUrl(`path=${encodeURIComponent(path)}`, url);
+  const asked = `path=${encodeURIComponent(path)}`;
+  const watch = plain ? url : watchUrl(asked, url);
   // Saving it is one tap: the browser's own video menu has no Save in Safari, and a picture opens instead of downloading.
   return html`<div class="msg-media">${/\.(mp4|mov|webm|m4v)$/i.test(name)
-    ? html`<video src=${watch} controls preload="metadata" playsinline onError=${() => watch !== url ? setPlain(true) : setGone(true)}></video>`
+    ? html`<video src=${watch} poster=${posterUrl(asked)} controls preload="metadata" playsinline onError=${() => watch !== url ? setPlain(true) : setGone(true)}></video>`
     : isAudio(name) ? html`<audio src=${url} controls preload="metadata" onError=${() => setGone(true)}></audio>`
     : /\.(png|jpe?g|gif|webp)$/i.test(name) ? html`<img src=${url} alt=${name} loading="lazy" onError=${() => setGone(true)}/>`
     : html`<a class="file-card" href=${url + '&download'} download=${name} title="Download">${Icon.file}<span class="file-card-name">${name}</span><span class="file-card-get">${Glyph('download')} Download</span></a>`}
@@ -1225,8 +1228,9 @@ const bytes = (n) => n < 1024 ? n + ' B' : n < 1024 * 1024 ? Math.round(n / 1024
 
 function ChatVideo({ file }) {
   const [plain, setPlain] = useState(false);
-  const url = fileUrl(file), watch = plain ? url : watchUrl(`pid=${encodeURIComponent(file.project)}&name=${encodeURIComponent(file.name)}`, url);
-  return html`<video src=${watch} controls onError=${() => watch !== url && setPlain(true)}></video>`;
+  const asked = `pid=${encodeURIComponent(file.project)}&name=${encodeURIComponent(file.name)}`;
+  const url = fileUrl(file), watch = plain ? url : watchUrl(asked, url);
+  return html`<video src=${watch} poster=${posterUrl(asked)} controls onError=${() => watch !== url && setPlain(true)}></video>`;
 }
 
 function PreviewModal({ file, onClose, toast }) {

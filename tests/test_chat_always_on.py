@@ -13,6 +13,7 @@ website deploy (ken-hosted's build runs it on the screens it ships). Each case i
                it, and the recording keeps room around its time (2026-12-05)
   old_files    a chat with files sent long ago, and the files list answers before the chat: no file card shows while
                the chat is coming in, then vanishes (cards flashed on every open, 2026-12-07)
+  reels        Ken sends four reels in one reply: each shows its own picture at once, not a black box (2026-12-09)
   quiet_page   an open, connected page stops re-asking every 15 seconds (98% of the site's requests, 2026-11-12), and
                a new message from Ken still shows at once over the live line
 
@@ -84,6 +85,11 @@ class Ken:
                 (pics / f"p{i}.png").write_bytes(png(300, 400, 20 * (i % 10)))
                 text += f" Here it is: `{pics}/p{i}.png`"
             e.log_message(HOME, "ken" if i % 2 else "you", text)
+        if case == "reels":
+            for n in range(4):
+                subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size=360x640:rate=30:duration=1",
+                                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-metadata", f"title=clip {n}", str(pics / f"clip{n}.mp4")], check=True)
+            e.log_message(HOME, "ken", "Four clips:\n" + "\n".join(f"`{pics}/clip{n}.mp4`" for n in range(4)))
         self.engine = e
         setup = None
         if case == "credits":  # a plan with Ken AI credits, their own Claude connected too (the test sets the sign-ins)
@@ -380,6 +386,25 @@ async def test_files_sent_long_ago_never_flash_as_cards(tmp_path):
         assert await chrome.until(f"{MESSAGES} >= 100", 10), "the whole chat didn't come in"
         await asyncio.sleep(1)
         assert await chrome.eval("window.__cards") == 0, f"{await chrome.eval('window.__cards')} file cards flashed while the chat came in"
+        assert not chrome.errors, chrome.errors
+    finally:
+        await close()
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+async def test_reels_ken_sends_show_their_picture_not_a_black_box(tmp_path):
+    """Ken sent four clips and the chat showed four black boxes until each video had loaded (owner, 2026-12-09). Each
+    video has its picture in its place from the start, and the chat still sends."""
+    ken, chrome, close = await open_chat("reels", tmp_path)
+    try:
+        videos = "[...document.querySelectorAll('.msg-media video')]"
+        assert await chrome.until(f"{videos}.length === 4", 10), "the four clips didn't show"
+        assert await chrome.eval(f"{videos}.every((v) => v.poster.includes('/api/poster?path=') && v.poster.includes('clip'))")
+        await chrome.eval(f"window.pictures = 0; {videos}.forEach((v) => {{ const i = new Image(); i.onload = () => {{ if (i.naturalWidth === 360) window.pictures++; }}; i.src = v.poster; }})")
+        assert await chrome.until("window.pictures === 4", 15), "a clip's picture didn't load"
+        assert len(list(ken.app.previews.glob("*.jpg"))) == 4
+        await sends_and_gets_a_reply(chrome)
+        assert not await chrome.eval(ERROR_BAR)
         assert not chrome.errors, chrome.errors
     finally:
         await close()
