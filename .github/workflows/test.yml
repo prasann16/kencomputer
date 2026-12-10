@@ -15,6 +15,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # The video tests (watching copies, pictures, the reel kit) need ffmpeg and ffprobe: without them they were all
+      # skipped here. ffmpeg 7, close to what people run (Ken for Mac ships 6.1, Ken's hosted computers have 5.1); the
+      # newest (9) has dropped -filter_complex_script, which the reel kit (video/kit/template/plan.mjs) still uses.
+      - run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ffmpeg@7
+          echo "$(brew --prefix ffmpeg@7)/bin" >> "$GITHUB_PATH"
       - run: |
           npm ci --omit=dev --ignore-scripts
           uv venv -q --seed --managed-python --python 3.13 .venv
