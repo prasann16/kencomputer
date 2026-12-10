@@ -1853,8 +1853,19 @@ class Engine:
         current = (self.credits_choice() or credits) if credits else self.model_choice(pid)
         choices = list(CREDIT_MODELS) if credits else await self.model_choices(backend) if self.model_choices else []
         usable = self.usable_brains() if self.usable_brains else list(self.brains)
-        return {"backend": backend, "current": current, "choices": choices,
-                "providers": [b for b in self.brains if b in usable] or [backend], "credits": bool(credits)}
+        out = {"backend": backend, "current": current, "choices": choices,
+               "providers": [b for b in self.brains if b in usable] or [backend], "credits": bool(credits)}
+        from onboarding import included_ai_key, own_claude
+        if included_ai_key():
+            # A plan with Ken AI credits: the top bar says which AI this chat is on and switches between them. "ai":
+            # the one in use; "ais": their own that are connected, then credits; "until": Ken's own switch, till when;
+            # "credits_on": a Claude chat runs on Ken AI credits now (so from a ChatGPT chat, picking their own Claude
+            # means leaving credits, and the Claude models listed are the credits ones, not theirs).
+            own = [b for b in self.brains if b in usable and (b != "claude" or own_claude())]
+            out.update(ai="credits" if credits else backend, ais=[*own, "credits"],
+                       until=self.credits_until() if credits else "",
+                       credits_on=bool(self.credits_model and self.credits_model("claude")))
+        return out
 
     async def set_runtime(self, pid: str, *, backend=None, model=None) -> None:
         if pid != HOME:
@@ -2966,15 +2977,16 @@ class Engine:
                 self.chats.pop(pid)
                 self._bg.append(asyncio.create_task(s.close()))
 
-    def switch_to_credits(self, pid: str) -> str:
+    def switch_to_credits(self, pid: str, asked: bool = False) -> str:
         """Their own plan is at its limit (Claude's or ChatGPT's reading says until when), they turned on keeping going
         with Ken AI credits (Settings → AI) and the plan has them: switch until it resets. Returns the line to tell them,
-        or "" when Ken didn't switch."""
+        or "" when Ken didn't switch. `asked`: they picked Ken AI credits themselves while at the limit, which is also
+        only until it resets (a pick made then used to stay for weeks, long after their own plan was back)."""
         from onboarding import included_ai_in_use, included_ai_key, use_included_ai
 
         backend = self.backend(pid)
         at = self.limit_resets(backend) if self.limit_resets and backend in ("claude", "codex") else ""
-        if (not auto_credits() or not at or not included_ai_key() or os.environ.get("KEN_USE_CREDITS") in ("0", "1")
+        if (not (asked or auto_credits()) or not at or not included_ai_key() or os.environ.get("KEN_USE_CREDITS") in ("0", "1")
                 or (backend == "claude" and included_ai_in_use())):
             return ""
         state = self._for_now()
@@ -2993,6 +3005,8 @@ class Engine:
         self._drop_sessions()
         self.broadcast("chat.runtime", pid, backend="claude")
         name = "ChatGPT" if backend == "codex" else "Claude"
+        if asked:
+            return f"I'm on Ken AI credits until {at}, when your {name} plan resets. Then I go back to your own {name}."
         return f"Your {name} plan hit its limit, so I'm carrying on with Ken AI credits until {at}."
 
     async def _on_credits(self, session, pid: str, kind: str, backend: str, new, done: list[str]):
@@ -3038,6 +3052,13 @@ class Engine:
             self.broadcast("chat.runtime", pid, backend=state["from"])
         self._drop_sessions()
         return "" if force else f"Back on your own {'ChatGPT' if state['from'] == 'codex' else 'Claude'}."
+
+    def back_if_reset(self) -> None:
+        """A screen is asking which AI Ken is on: if their plan reset while nobody wrote, go back now and say so, so it
+        doesn't show Ken AI credits "until 22:20" long after 22:20."""
+        if back := self.back_from_credits():
+            self.log_message(HOME, "ken", back)
+            self.broadcast("chat.runtime", HOME, backend=self.backend(HOME))
 
     def _own_brain(self) -> str:
         """Their own Claude or ChatGPT that's connected ("claude", "codex"), or ""."""

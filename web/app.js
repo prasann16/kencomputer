@@ -523,7 +523,7 @@ function ChatMenu({ pid, brain, model, catalog, onRuntime, changingBrain, connec
   const pick = (id) => { setOpen(false); onPick(id); };
   return html`<div class="pop narrow-only" ref=${box}><button class="proj-more" aria-label="Chat options" title="Chat options" aria-haspopup="menu" aria-expanded=${open} onClick=${() => setOpen(!open)}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
     ${open && html`<div class="pop-menu" role="menu">
-      ${model && !model.credits && html`<div class="pop-model narrow-only"><${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/></div>`}
+      ${model && !model.credits && !model.ais?.length && html`<div class="pop-model narrow-only"><${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/></div>`}
       <${MenuRow} icon=${brain ? 'chat' : 'edit'} label=${brain ? 'Chat' : 'Brain'} href=${chatHref(pid, !brain)} onClick=${() => setOpen(false)}/>
       ${onPick && html`<${MenuRow} icon="rename" label="Rename…" onClick=${() => pick('rename')}/>`}
       ${connected && !brain && html`<${MenuRow} icon="clear" label="Clear…" disabled=${clearing} onClick=${() => { setOpen(false); onClear(); }}/>`}
@@ -1556,15 +1556,29 @@ function VoiceMode({ onClose }) {
 const modelName = (id) => { if (!id.startsWith('claude-')) return id; const [family, ...version] = id.replace(/^claude-/, '').replace(/-\d{8}$/, '').split('-'); return family[0].toUpperCase() + family.slice(1) + (version.length ? ' ' + version.join('.') : ''); };
 
 function ModelPicker({ model, catalog, disabled, onChange }) {
-  // On Ken AI credits Ken picks the model itself: no menu. Their own Claude or ChatGPT gets the full menu.
-  if (model.credits) return null;
-  return html`<select class="model-select" aria-label="Brain and model" title="Choose a brain and model for this chat" disabled=${disabled} value=${JSON.stringify([model.backend, model.current || ''])} onChange=${(e) => { const [backend, model] = JSON.parse(e.target.value); onChange({backend, model}); }}>
-    ${model.providers.map((backend) => {
-      const label = backend === 'codex' ? 'Codex' : 'Claude';
-      const active = backend === model.backend;
-      const choices = [...new Set([...(active ? model.choices : catalog[backend] || []), ...(active && model.current ? [model.current] : [])])];
-      return html`<optgroup label=${label}><option value=${JSON.stringify([backend, ''])}>${label} · Default</option>${choices.map((id) => html`<option value=${JSON.stringify([backend, id])}>${modelName(id)}</option>`)}</optgroup>`;
+  // A plan with Ken AI credits (model.ais): the menu says which AI the chat is on (their own Claude or ChatGPT, or Ken AI
+  // credits) and switches between them. On credits Ken picks the model itself, so their own Claude shows no model list
+  // there. A Ken that doesn't say yet (older): no menu on credits, as before.
+  const ais = model.ais || [];
+  if (model.credits && !ais.length) return null;
+  const CREDITS = JSON.stringify(['credits', '']);
+  // While Claude chats run on credits (also seen from a ChatGPT chat), picking their own Claude means leaving credits.
+  const claudeOnCredits = model.credits || model.credits_on;
+  const pick = (e) => {
+    const [backend, id] = JSON.parse(e.target.value);
+    if (backend === 'credits') onChange({ ai: 'credits' });
+    else if (claudeOnCredits && backend === 'claude') onChange({ ai: 'claude' });
+    else onChange({ backend, model: id });
+  };
+  return html`<select class="model-select" aria-label="AI and model" title="The AI this chat runs on" disabled=${disabled} value=${model.credits ? CREDITS : JSON.stringify([model.backend, model.current || ''])} onChange=${pick}>
+    ${(ais.length ? ais.filter((a) => a !== 'credits') : model.providers).map((backend) => {
+      const label = backend === 'codex' ? (ais.length ? 'ChatGPT' : 'Codex') : 'Claude';
+      const active = !model.credits && backend === model.backend;
+      const listed = active ? model.choices : claudeOnCredits && backend === 'claude' ? [] : catalog[backend] || [];
+      const choices = [...new Set([...listed, ...(active && model.current ? [model.current] : [])])];
+      return html`<optgroup label=${ais.length ? `Your ${label}` : label}><option value=${JSON.stringify([backend, ''])}>${label} · Default</option>${choices.map((id) => html`<option value=${JSON.stringify([backend, id])}>${modelName(id)}</option>`)}</optgroup>`;
     })}
+    ${ais.includes('credits') && html`<optgroup label="Ken AI credits"><option value=${CREDITS}>Ken AI credits${model.credits && model.until ? ` · until ${model.until}` : ''}</option></optgroup>`}
   </select>`;
 }
 
@@ -1584,6 +1598,7 @@ function ChatHeader({ onClear, clearing, model, catalog, onRuntime, changingBrai
     ${status && html`<span class="ken-status" role="status"><i></i>${status}${onRetry && html` · <button class="text-action" onClick=${onRetry}>Try again</button>`}</span>`}
     <div class="chat-tools">${!brain && !title && phone !== null && phone !== undefined && html`<${PhoneButton} linked=${phone} onOpen=${onPhone}/>`}
       ${!brain && html`<span class="chat-tools wide-only"><a class="clear-button chat-brain" href=${chatHref(pid, true)} title="Its goal, memory and files">Brain</a>${model && html`<${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/>`}${connected && html`<button class="clear-button" disabled=${clearing} title="Start a fresh conversation; keep memory and files" onClick=${onClear}>Clear</button>`}</span>`}
+      ${!brain && model?.ais?.length && html`<span class="narrow-only top-ai"><${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/></span>`}
       <${ChatMenu} pid=${pid} brain=${brain} model=${model} catalog=${catalog} onRuntime=${onRuntime} changingBrain=${changingBrain} connected=${connected} onClear=${onClear} clearing=${clearing} onSettings=${onSettings} onPick=${title ? onProjectMenu : null}/><button class="clear-button wide-only" onClick=${onSettings}>Settings</button></div>
   </header>`;
 }
@@ -2649,7 +2664,7 @@ function App() {
   const changeRuntime=async(change)=>{
     if(changingBrain)return;
     const target=pidRef.current; ++runtimeVersion.current; setChangingBrain(true);
-    try{await api(`/api/chats/${target}/runtime`,{method:'PUT',json:{backend:model.backend,...change},timeout:60000});if(pidRef.current===target){setChoices(null);await loadModel();warm(target);}}
+    try{await api(`/api/chats/${target}/runtime`,{method:'PUT',json:{backend:model.backend,...change},timeout:60000});if(change.ai){toast(`Ken now uses ${change.ai==='credits'?'Ken AI credits':'your own Claude'}.`);api('/api/setup').then(setSetup).catch(()=>{});}if(pidRef.current===target){setChoices(null);await loadModel();warm(target);}}
     catch(e){toast(e.message);}finally{setChangingBrain(false);}
   };
   const [awake,setAwake]=useState(null);

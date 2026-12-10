@@ -139,6 +139,7 @@ if _unknown and __name__ == "__main__":  # imported (the tests), the options are
     raise SystemExit(2)
 
 import asyncio
+import contextlib
 import html
 import filecmp
 import json
@@ -161,10 +162,10 @@ from brains import ClaudeBrain
 from codex_brain import CodexBrain
 from engine import CREDIT_MODELS, HOME, OTHER_SKILLS, Engine, first_contact_prompt, prepare_skills
 from usage import Usage
-from web import DOWNLOADS, WebApp, share_download
+from web import DOWNLOADS, WebApp, share_download, use_ai
 from connections import Connections
 from onboarding import (Onboarding, CodexOnboarding, BrainOnboarding, drop_env, included_ai_in_use, included_ai_key,
-                        included_ai_model, save_env, use_included_ai, voice_installed)
+                        included_ai_model, own_claude, save_env, use_included_ai, voice_installed)
 from ken_mcp import SharedServer, external_server, media_server
 from voice import ready as voice_ready, transcribe, warmup as warmup_voice
 import video
@@ -3081,12 +3082,30 @@ def models_login(backend) -> str:
     return "signed-in"
 
 
+AI_NAMES = {"credits": "Ken AI credits", "claude": "your own Claude", "codex": "your own ChatGPT"}
+
+
+def other_ais() -> list[str]:
+    """On a plan with Ken AI credits: what Ken's chat could run on instead of what it's on now (their own Claude or
+    ChatGPT when connected, Ken AI credits). Telegram's /model offers these as buttons, like the app's top bar."""
+    if ACCOUNTS is None or not included_ai_key():
+        return []
+    usable, backend = usable_brains(), ENGINE.backend(HOME)
+    now = "credits" if credits_model(backend) else backend
+    own = [b for b in BRAINS if b in usable and (b != "claude" or own_claude())]
+    return [ai for ai in (*own, "credits") if ai != now]
+
+
 async def model(arg: str = "") -> dict:
     """No argument lists the home chat's models; `/model opus` switches."""
     backend = ENGINE.backend(HOME)
     models = await model_choices(backend)
     want = arg.strip().lower()
     if credits_model(backend):
+        if [ai for ai in other_ais() if ai != "credits"]:  # their own AI is connected: say what's on, and how long
+            until = ENGINE.credits_until()
+            return {"reply": f"Ken is on Ken AI credits{f' until {until}' if until else ''}, where Ken picks the model.",
+                    "choices": [], "current": ""}
         return {"reply": "On Ken AI credits Ken picks the model for you. For other models, connect your own Claude or ChatGPT in Settings.",
                 "choices": [], "current": ""}
     if not want:
@@ -3131,6 +3150,8 @@ async def cmd_model(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                               callback_data=f"model:{ENGINE.backend(HOME)}:{m}")]
         for m in result.get("choices", [])
     ]
+    if not (context.args or []):  # the plain menu also switches AI, like the app's top bar
+        keyboard += [[InlineKeyboardButton(f"Use {AI_NAMES[ai]}", callback_data=f"model:ai:{ai}")] for ai in other_ais()]
     await update.effective_message.reply_text(
         result["reply"], reply_markup=InlineKeyboardMarkup(keyboard) if keyboard else None
     )
@@ -3141,6 +3162,17 @@ async def on_model_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if q is None or q.from_user is None or q.from_user.id != ALLOWED_USER_ID:
         return
     selection = q.data.split(":", 2)
+    if len(selection) == 3 and selection[1] == "ai":  # "Use Ken AI credits" / "Use your own Claude"
+        try:
+            await use_ai(ENGINE, ACCOUNTS, selection[2])
+            until = ENGINE.credits_until() if selection[2] == "credits" else ""
+            told = f"✓ Ken now uses {AI_NAMES.get(selection[2], selection[2])}{f' until {until}, then your own plan again' if until else ''}."
+        except ValueError as e:
+            told = str(e)
+        await q.answer(told)
+        with contextlib.suppress(Exception):
+            await q.edit_message_text(told)
+        return
     backend = ENGINE.backend(HOME)
     if len(selection) == 3 and selection[1] != backend:
         await q.answer("This chat's brain changed. Open /model again.", show_alert=True)
