@@ -134,9 +134,38 @@ async def test_a_long_job_says_so_at_once_and_ken_finishes_in_the_chat(engine, a
 
     monkeypatch.setattr(engine, "send_message", slow)
     r = await (await client.post("/api/voice/ask", json={"request": "make a reel of yesterday's clips"})).json()
-    assert r == {"done": False, "answer": "So far: Starting on the reel now. Ken is still working on it and will finish in the chat."}
+    # Not Ken thinking out loud ("Starting on the reel now"): on a call that was a running commentary.
+    assert r == {"done": False, "answer": "Ken is still working on it and will finish in the chat."}
     await asyncio.wait_for(finished.wait(), 2)
     assert engine.messages(HOME)[-1]["text"] == "Your reel is ready."
+
+
+async def test_a_call_hears_kens_answer_not_its_running_commentary(engine, aiohttp_client, monkeypatch):  # noqa: F811
+    app, client = await signed_in(engine, aiohttp_client)
+
+    async def chatty(pid, text, files=None, **kw):
+        for line in ("Let me check your calendar.", "Now looking at your email.", "You're free after 3, and Miller Flour ships Thursday."):
+            await kw["listener"](line)
+        return True
+
+    monkeypatch.setattr(engine, "send_message", chatty)
+    answer = (await (await client.post("/api/voice/ask", json={"request": "am I free this afternoon?"})).json())["answer"]
+    # The answer comes first and is marked as the answer; the commentary is kept, marked as not for reading out.
+    assert answer.startswith("Ken's answer: You're free after 3, and Miller Flour ships Thursday.")
+    assert "Don't read it out; use it only if the answer above doesn't answer them: Let me check your calendar. / Now looking at your email.)" in answer
+
+    async def plain(pid, text, files=None, **kw):
+        await kw["listener"]("The dentist at three.")
+        return True
+
+    monkeypatch.setattr(engine, "send_message", plain)
+    assert (await (await client.post("/api/voice/ask", json={"request": "what's on?"})).json())["answer"] == "The dentist at three."
+
+    async def silent(pid, text, files=None, **kw):
+        return True
+
+    monkeypatch.setattr(engine, "send_message", silent)
+    assert (await (await client.post("/api/voice/ask", json={"request": "do it"})).json())["answer"] == "Done."
 
 
 async def test_off_the_hosted_service_ken_doesnt_open_the_page_to_elevenlabs(engine, aiohttp_client, monkeypatch):  # noqa: F811

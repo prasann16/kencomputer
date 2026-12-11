@@ -622,11 +622,28 @@ class WebApp:
         try:
             await asyncio.wait_for(asyncio.shield(work), self.ASK_WAIT)
         except asyncio.TimeoutError:
-            first = f"So far: {said[0][:600]} " if said else ""
-            return _json({"done": False, "answer": f"{first}Ken is still working on it and will finish in the chat."})
+            # Not what Ken has said so far: that's it thinking out loud ("Checking your inbox now"), and read out on a
+            # call it was a running commentary (owner, 2026-12-10). One plain line; the rest is in the chat.
+            return _json({"done": False, "answer": "Ken is still working on it and will finish in the chat."})
         except Exception:
             return _json({"done": True, "answer": "That didn't work just now. It's in the chat to try again."})
-        return _json({"done": True, "answer": "\n".join(said)[-2000:] or "Done."})
+        return _json({"done": True, "answer": self.spoken_answer(said)})
+
+    @staticmethod
+    def spoken_answer(said: list[str]) -> str:
+        """What a call hears back: Ken's answer, which is the last thing it said. What it said on the way there
+        ("Let me look at your calendar") goes along marked as earlier lines, so nothing is lost and it isn't read out.
+        The last line can also be a sign-off after the real answer ("Saved that too."), so the earlier lines stay
+        usable for that case."""
+        said = [t.strip() for t in said if t.strip()]
+        if not said:
+            return "Done."
+        answer = said[-1][-2000:]
+        if len(said) == 1:
+            return answer
+        notes = " / ".join(said[:-1])[-600:]
+        return (f"Ken's answer: {answer}\n\n(What Ken said earlier while working, usually just thinking out loud. "
+                f"Don't read it out; use it only if the answer above doesn't answer them: {notes})")
 
     async def voice_remember(self, request):
         try:
