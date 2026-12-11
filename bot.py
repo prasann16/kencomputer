@@ -2552,6 +2552,11 @@ async def library_pass() -> None:
         await asyncio.to_thread(check_roll)
         if done:
             log.info("library: %d new item(s) ready", done)
+        if LIBRARY_ON:  # what they sent in a chat goes into their Library too (keeper.py)
+            import keeper
+            saved = await asyncio.to_thread(keeper.save_uploads, ENGINE.home, log)
+            if saved:
+                log.info("library: saved %d of their upload(s)", saved)
     except Exception as e:
         log.warning("library pass failed: %s", e)
     finally:
@@ -2567,6 +2572,9 @@ def library_since(since: float) -> str:
         items = library.call(f"find?added_from={int(since * 1000)}&sort=added&limit=200", timeout=5).get("items", [])
     except Exception:
         return ""
+    import keeper
+    mine = keeper.kept_ids(ENGINE.home)  # saved here automatically from a chat: not news to this chat
+    items = [it for it in items if it.get("id") not in mine]
     if not items:
         return ""
     kinds = {}
@@ -2590,12 +2598,24 @@ def library_prompt() -> str:
         f"`{KEN_CMD} --library thumb <id> …` gives small previews to open. Then fetch only what you'll use: "
         f"`{KEN_CMD} --library get <id> …` (add `--seconds 12-20` for just part of a long video), and delete those copies "
         f"when you're done. After you've looked at one, save a line on what's in it: `{KEN_CMD} --library note <id> "
-        "<what's in it>`, so the next search finds it. Something you made that they'll want to keep (a finished reel): "
-        f"`{KEN_CMD} --library add <file>`. To show them the ones you picked (so they see the photos, not names or ids): "
+        "<what's in it>`, so the next search finds it. Every photo and video they send you in a chat, and every video you "
+        "send them, is saved into their Library by itself in the background: don't add those yourself. This computer only "
+        "holds working copies and tidies old ones away, so when a file from an earlier chat is gone (\"re-edit the Lisbon "
+        f"reel\"), find it by its file name with `{KEN_CMD} --library find <name>` and `get` it back. Anything else you made "
+        f"that they'll want to keep: `{KEN_CMD} --library add <file>`. To show them the ones you picked (so they see the photos, not names or ids): "
         f"`{KEN_CMD} --library show <id> …`, then say what you chose and why. An app tool that takes only a link to a file "
         f"(not the file itself): `{KEN_CMD} --library link <file>` gives one that works for 24 hours; never serve files "
         "from this computer or put them on other hosting sites. Never remove anything from it; they do that in the app's Library."
-    ) + (roll_prompt() if ROLL_ON else "")
+    ) + library_full_note() + (roll_prompt() if ROLL_ON else "")
+
+
+def library_full_note() -> str:
+    import keeper
+    if not keeper.is_full(ENGINE.home):
+        return ""
+    return (" Their Library is FULL: new files they send and videos you make stay only on this computer for now, and get "
+            "tidied away after a week. Tell them once, plainly, when it matters (they're sending clips, or you just finished "
+            "a reel): they can delete things in the app's Library or move to a bigger plan.")
 
 
 def roll_prompt() -> str:

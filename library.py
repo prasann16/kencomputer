@@ -40,6 +40,14 @@ class Off(Exception):
     """No Library for this person (not hosted, or not switched on for them)."""
 
 
+class Refused(RuntimeError):
+    """The site said no; `status` says why (413: their Library is full)."""
+
+    def __init__(self, msg: str, status: int):
+        super().__init__(msg)
+        self.status = status
+
+
 def call(path: str, body: dict | bytes | None = None, method: str | None = None, headers: dict | None = None, timeout: int = 60):
     where = site()
     if not where:
@@ -59,7 +67,7 @@ def call(path: str, body: dict | bytes | None = None, method: str | None = None,
             msg = json.loads(msg).get("error", msg)
         except ValueError:
             pass
-        raise RuntimeError(msg[:300]) from None
+        raise Refused(msg[:300], e.code) from None
     return json.loads(raw) if raw[:1] in (b"{", b"[") else raw
 
 
@@ -383,7 +391,7 @@ def main(args: list[str], home: Path) -> int:
         if cmd == "link" and rest:
             hours = next((rest[i + 1] for i, a in enumerate(rest) if a == "--hours" and i + 1 < len(rest)), "")
             what = rest[0]
-            item_id = what if re.fullmatch(r"[0-9a-f]{16}", what) else add(Path(what))
+            item_id = what if re.fullmatch(r"[0-9a-f]{16}", what) else _keep(home, Path(what))
             r = call(f"link?id={item_id}" + (f"&hours={urllib.parse.quote(hours)}" if hours else ""))
             print(r["url"])
             print(f"Anyone with this link can open it for {r.get('hours', 24)} hours. Use it only to hand the file to an app "
@@ -391,7 +399,7 @@ def main(args: list[str], home: Path) -> int:
             return 0
         if cmd == "add" and rest:
             for f in rest:
-                print(f"{f}: added ({add(Path(f))})")
+                print(f"{f}: added ({_keep(home, Path(f))})")
             return 0
     except Off:
         print("Their Library isn't on for this computer.")
@@ -401,6 +409,18 @@ def main(args: list[str], home: Path) -> int:
         return 1
     print(main.__doc__)
     return 2
+
+
+def _keep(home: Path, path: Path) -> str:
+    """Into their Library once (keeper.py's ledger): a file already saved gives its item, not a second copy."""
+    import keeper
+    try:
+        item = keeper.keep(home, path)
+    except keeper.Full as e:
+        raise RuntimeError(str(e)) from None
+    if item is None:
+        raise RuntimeError(f"{path} isn't a file")
+    return item
 
 
 def _download(url: str, token: str, out: Path) -> bool:

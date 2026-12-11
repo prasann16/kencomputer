@@ -1163,6 +1163,7 @@ class WebApp:
                     continue
                 for path, refs in self._videos_named(str(event.get("text") or "")):
                     self._spawn(self._warm(path, refs))
+                    self._spawn(self._keep(path))
         finally:
             self.engine.unsubscribe(q)
 
@@ -1172,6 +1173,13 @@ class WebApp:
         (a 391 MB clip, owner, 2026-12-09)."""
         if self._preview_key(video):
             self._spawn(self._warm(video, [f"chat:{pid}/{video.name}"]))
+
+    async def _keep(self, path: Path) -> None:
+        """A video Ken sent them goes into their Library too (keeper.py), so every version they saw is kept."""
+        import keeper
+        import library
+        if library.site() and time.time() >= self._store_off_until:
+            await asyncio.to_thread(keeper.save_made, self.engine.home, path, log)
 
     async def _warm(self, path: Path, refs: list[str] | None = None) -> None:
         await self._name_first(path, refs or [])

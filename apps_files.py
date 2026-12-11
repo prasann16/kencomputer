@@ -33,8 +33,9 @@ def _local_file(value: object) -> Path | None:
 def _handoff(slug: str, kind: str, path: Path):
     """What the tool gets instead of the path: the staged file for a file input, a link for a link input."""
     if kind == "link":
+        import keeper
         import library
-        item = library.add(path)
+        item = keeper.keep(Path(os.environ.get("KEN_HOME", str(Path.home() / ".ken"))), path) or library.add(path)
         return library.call(f"link?id={item}")["url"]
     import apps
     return apps.stage_file(str(path), slug)
