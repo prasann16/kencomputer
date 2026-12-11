@@ -3195,18 +3195,20 @@ class Engine:
     # ------------------------------------------------------------------- views
 
     def chats_list(self) -> list[dict]:
-        """Ken first, then each project — like a chat app's list."""
-        rows = [(HOME, self.home_name(), "#1B1A17", "")] + [
-            (p["id"], p["name"], p["color"], picture(p)) for p in self.list_agents()]
+        """Like a chat app's list: Ken stays pinned on top; under it, whichever agent has the newest message comes
+        first (an agent with no messages yet counts from when it was made, so a new one shows up on top)."""
+        rows = [(HOME, self.home_name(), "#1B1A17", "", 0)] + [
+            (p["id"], p["name"], p["color"], picture(p), p.get("created", 0)) for p in self.list_agents()]
         out = []
-        for pid, name, color, emoji in rows:
+        for pid, name, color, emoji, created in rows:
             last = self.messages(pid, 1)
             preview = ""
             if last:
                 preview = plain_text(last[0]["text"] or "") or ("📎 " + ", ".join(last[0].get("files") or []))
-            out.append({"id": pid, "name": name, "color": color, "emoji": emoji, "last": preview[:120],
-                        "last_ts": last[0]["ts"] if last else 0, "busy": self.chat_working(pid)})
-        return out
+            out.append(({"id": pid, "name": name, "color": color, "emoji": emoji, "last": preview[:120],
+                         "last_ts": last[0]["ts"] if last else 0, "busy": self.chat_working(pid)}, created))
+        rest = sorted(out[1:], key=lambda c: -(c[0]["last_ts"] or c[1]))  # stable: ties keep the order they were made in
+        return [c for c, _ in [out[0], *rest]]
 
     def today(self) -> dict:
         running = self.list_runs(active=True)

@@ -227,6 +227,25 @@ async def test_chat_list_and_reset(engine):
     assert engine.kv_get("session:p") is None
 
 
+async def test_chat_list_newest_message_first_under_ken(engine):
+    """Like a chat app (owner, 2026-12-11): Ken is pinned; the agent that last got a message sits right under it."""
+    for name in ("Alpha", "Beta", "Gamma"):
+        engine.create_agent(name)
+    order = lambda: [c["id"] for c in engine.chats_list()]
+    assert order()[0] == HOME and set(order()[1:]) == {"alpha", "beta", "gamma"}
+    stamp = lambda pid, ts: engine.db.execute("UPDATE events SET ts=? WHERE project=? AND type='message'", (ts, pid))
+    await engine.send_message("alpha", "one")
+    stamp("alpha", 2_000_000_000)
+    assert order()[:2] == [HOME, "alpha"]
+    await engine.send_message("gamma", "two")
+    stamp("gamma", 2_000_000_100)
+    assert order() == [HOME, "gamma", "alpha", "beta"]
+    await engine.send_message(HOME, "hello")  # a message to Ken moves nothing: it's pinned anyway
+    await engine.send_message("alpha", "three")
+    stamp("alpha", 2_000_000_200)
+    assert order() == [HOME, "alpha", "gamma", "beta"]
+
+
 def test_chat_list_preview_is_plain():
     from engine import plain_text
 
