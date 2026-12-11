@@ -152,7 +152,7 @@ async def test_a_call_hears_kens_answer_not_its_running_commentary(engine, aioht
     answer = (await (await client.post("/api/voice/ask", json={"request": "am I free this afternoon?"})).json())["answer"]
     # The answer comes first and is marked as the answer; the commentary is kept, marked as not for reading out.
     assert answer.startswith("Ken's answer: You're free after 3, and Miller Flour ships Thursday.")
-    assert "never read out: Let me check your calendar. / Now looking at your email.)" in answer
+    assert "Don't read it out; use it only if the answer above doesn't answer them: Let me check your calendar. / Now looking at your email.)" in answer
 
     async def plain(pid, text, files=None, **kw):
         await kw["listener"]("The dentist at three.")

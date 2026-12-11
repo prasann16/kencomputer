@@ -632,7 +632,9 @@ class WebApp:
     @staticmethod
     def spoken_answer(said: list[str]) -> str:
         """What a call hears back: Ken's answer, which is the last thing it said. What it said on the way there
-        ("Let me look at your calendar") goes along marked as notes, so nothing is lost and none of it is read out."""
+        ("Let me look at your calendar") goes along marked as earlier lines, so nothing is lost and it isn't read out.
+        The last line can also be a sign-off after the real answer ("Saved that too."), so the earlier lines stay
+        usable for that case."""
         said = [t.strip() for t in said if t.strip()]
         if not said:
             return "Done."
@@ -640,7 +642,8 @@ class WebApp:
         if len(said) == 1:
             return answer
         notes = " / ".join(said[:-1])[-600:]
-        return f"Ken's answer: {answer}\n\n(Ken's own notes while working, for your context only, never read out: {notes})"
+        return (f"Ken's answer: {answer}\n\n(What Ken said earlier while working, usually just thinking out loud. "
+                f"Don't read it out; use it only if the answer above doesn't answer them: {notes})")
 
     async def voice_remember(self, request):
         try:
