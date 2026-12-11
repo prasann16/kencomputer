@@ -637,6 +637,8 @@ class Engine:
         )
         self._bg.append(asyncio.create_task(self._watch_requests()))
         self._bg.append(asyncio.create_task(self._watch_held()))
+        import homequeue  # work their hosted Ken queued for this computer; does nothing unless linked (homequeue.py)
+        self._bg.append(asyncio.create_task(homequeue.watch(self, self.home)))
         from workspace import keep_tidy  # old uploads, raw videos and renders go by themselves (workspace.py)
         self._bg.append(asyncio.create_task(keep_tidy(self.home)))
         removing = self.home / "removing"  # a removed agent's files a restart stopped on their way to the Library

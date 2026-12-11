@@ -121,6 +121,13 @@ if sys.argv[1:2] == ["--apps"]:  # hosted Ken: which apps are connected, and one
     import apps
     raise SystemExit(apps.main(sys.argv[2:]))
 
+if sys.argv[1:2] == ["--home-queue"]:  # link this computer to their hosted Ken, for work a server gets blocked on (homequeue.py)
+    import os
+    from pathlib import Path
+
+    import homequeue
+    raise SystemExit(homequeue.main(sys.argv[2:], Path(os.environ.get("KEN_HOME", str(Path.home() / ".ken")))))
+
 if sys.argv[1:2] == ["--apps-file"]:  # hosted Ken: a file here, ready for an apps tool that takes one (apps.py)
     import apps
     raise SystemExit(apps.file_main(sys.argv[2:]))
