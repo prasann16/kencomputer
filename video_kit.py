@@ -417,7 +417,7 @@ def _parse_keep(spec: str, count: int) -> list[tuple[int, int]]:
     return keep  # in the order they play: a range moved earlier moves that clip
 
 
-CUT_VERSION = 3  # bump when the picture of a part changes, so no part from an older cut is reused
+CUT_VERSION = 4  # bump when the picture of a part changes, so no part from an older cut is reused
 
 
 def _identity(path: Path) -> dict:

@@ -77,6 +77,25 @@ def test_squashing_hdr_without_converting_is_what_washed_it_out(tmp_path):
 
 
 @needs_zscale
+@pytest.mark.parametrize("transfer", ["arib-std-b67", "smpte2084"])
+def test_hdr_keeps_its_brightness(tmp_path, transfer):
+    """A dark-to-light ramp filmed in HDR comes back as bright as it was: faces aren't lifted pale. With HDR's
+    white read as 100 nits, mid-grey 0.50 came out 0.66 (a creator's washed-out reel, 2026-12-11)."""
+    import numpy as np
+    ramp = ["-f", "lavfi", "-i", "color=c=black:s=640x64:d=1,format=gbrp,geq=r='255*X/W':g='255*X/W':b='255*X/W'"]
+    src = tmp_path / "ramp.mov"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *ramp, "-vf", "zscale=tin=bt709:t=linear:pin=bt709:p=bt2020:min=gbr:rin=full,"
+                    f"format=gbrpf32le,zscale=t={transfer}:npl=203:m=bt2020nc:r=tv,format=yuv422p10le", "-c:v", "prores_ks",
+                    "-color_primaries", "bt2020", "-color_trc", transfer, "-colorspace", "bt2020nc", str(src)], check=True)
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-vf", video.sdr_filter(video.video_stream(src)), "-frames:v", "1",
+                          "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+    row = np.frombuffer(raw, np.uint8).reshape(64, 640)[32].astype(float) / 255
+    for was in (0.2, 0.35, 0.5, 0.65):  # shadows to skin tones: as they were
+        assert abs(row[int(640 * was)] - was) < 0.04, (was, row[int(640 * was)])
+    assert 0.8 < row[int(640 * 0.95)] <= 1  # near-white stays bright, with room left for HDR's highlights
+
+
+@needs_zscale
 def test_pq_footage_keeps_its_colours_too(tmp_path):
     src = make_hdr(tmp_path / "pq.mov", "smpte2084")
     assert kept_colours(src, video.sdr_filter(video.video_stream(src)) + "," + FRAME)
