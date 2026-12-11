@@ -8,9 +8,9 @@ import keeper
 import library
 
 
-def _old(p: Path, data: bytes = b"x" * 10) -> Path:
+def _old(p: Path, data: bytes | None = None) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(data)
+    p.write_bytes(data if data is not None else p.name.encode() * 10)
     t = time.time() - 120
     os.utime(p, (t, t))
     return p
@@ -43,6 +43,8 @@ def test_their_chat_photos_and_videos_go_up_once(tmp_path, monkeypatch):
     assert keeper.save_uploads(tmp_path) == 3
     assert sorted(added) == ["IMG_1.MOV", "beach.jpg", "clip.mp4"]
     assert keeper.save_uploads(tmp_path) == 0  # nothing twice
+    _old(tmp_path / "inbox" / "IMG_1 (1).MOV", b"IMG_1.MOV" * 10)  # the same clip sent again
+    assert keeper.save_uploads(tmp_path) == 0
     assert len(keeper.kept_ids(tmp_path)) == 3
     assert (tmp_path / "inbox" / "IMG_1.MOV").exists()  # never deletes
 

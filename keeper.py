@@ -2,12 +2,13 @@
 them, goes into their Library in the background. So nothing is lost when this computer's small disk is tidied
 (workspace.py), and Ken can always fetch it back (`ken --library find` / `get`). This computer only holds working copies.
 
-A ledger (~/.ken/library-kept.db) maps each file (inode, size, modified time) to its Library item, so nothing goes up
-twice: not a file sent again, nor one Ken also links or adds itself. A full Library (the site's 413) pauses saving for a
+A ledger (~/.ken/library-kept.db) maps each file's content (its size and a fingerprint of its start and end) to its
+Library item, so nothing goes up twice: not the same clip sent again, nor one Ken also links or adds itself. A full Library (the site's 413) pauses saving for a
 while and leaves the files here; Ken is told so in its notes. Nothing here ever deletes a file.
 """
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import threading
 import time
@@ -29,15 +30,23 @@ class Full(RuntimeError):
 
 def _db(home: Path) -> sqlite3.Connection:
     c = sqlite3.connect(home / "library-kept.db", timeout=30)
-    c.execute("CREATE TABLE IF NOT EXISTS kept (ino INTEGER, size INTEGER, mtime REAL, item TEXT, path TEXT, at REAL, "
-              "PRIMARY KEY (ino, size, mtime))")
+    c.execute("CREATE TABLE IF NOT EXISTS kept (fp TEXT, size INTEGER, item TEXT, path TEXT, at REAL, PRIMARY KEY (fp, size))")
     c.execute("CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT)")
     return c
 
 
-def _ident(path: Path) -> tuple[int, int, float]:
-    st = path.stat()
-    return st.st_ino, st.st_size, round(st.st_mtime, 3)
+EDGE = 1024 * 1024  # how much of the start and the end the fingerprint reads: quick on a 2 GB clip
+
+
+def _ident(path: Path) -> tuple[str, int]:
+    size = path.stat().st_size
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        h.update(f.read(EDGE))
+        if size > 2 * EDGE:
+            f.seek(size - EDGE)
+            h.update(f.read(EDGE))
+    return h.hexdigest(), size
 
 
 def is_media(path: Path, video_only: bool = False) -> bool:
@@ -77,7 +86,7 @@ def keep(home: Path, path: Path) -> str | None:
     with _lock:
         ident = _ident(path)
         with _db(home) as c:
-            row = c.execute("SELECT item FROM kept WHERE ino=? AND size=? AND mtime=?", ident).fetchone()
+            row = c.execute("SELECT item FROM kept WHERE fp=? AND size=?", ident).fetchone()
         if row:
             return row[0]
         try:
@@ -89,7 +98,7 @@ def keep(home: Path, path: Path) -> str | None:
                 raise Full(str(e)) from None
             raise
         with _db(home) as c:
-            c.execute("INSERT OR REPLACE INTO kept VALUES (?, ?, ?, ?, ?, ?)", (*ident, item, str(path), time.time()))
+            c.execute("INSERT OR REPLACE INTO kept VALUES (?, ?, ?, ?, ?)", (*ident, item, str(path), time.time()))
             c.execute("DELETE FROM state WHERE k='full_until'")
         return item
 
@@ -126,7 +135,7 @@ def save_uploads(home: Path, log=None, limit: int = 20) -> int | None:
             break
         try:
             with _db(home) as c:
-                if c.execute("SELECT 1 FROM kept WHERE ino=? AND size=? AND mtime=?", _ident(p)).fetchone():
+                if c.execute("SELECT 1 FROM kept WHERE fp=? AND size=?", _ident(p)).fetchone():
                     continue
             keep(home, p)
             done += 1
