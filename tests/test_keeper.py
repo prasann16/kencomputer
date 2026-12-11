@@ -38,6 +38,7 @@ def test_their_chat_photos_and_videos_go_up_once(tmp_path, monkeypatch):
     _old(tmp_path / "inbox" / "voice.webm")  # a voice note
     _old(tmp_path / "inbox" / ".uploads" / "x.mp4")  # pieces still arriving
     _old(tmp_path / "inbox" / "Removed chats" / "old" / "a.mp4")  # a removed agent's files: the engine sends those
+    _old(tmp_path / "agents" / "brand" / "files" / "drafts" / "frame.png")  # a bot's own work below its files
     (tmp_path / "inbox" / "fresh.mp4").write_bytes(b"still being written")
     assert keeper.save_uploads(tmp_path) == 3
     assert sorted(added) == ["IMG_1.MOV", "beach.jpg", "clip.mp4"]
@@ -85,6 +86,6 @@ def test_videos_ken_sends_are_kept_but_not_library_copies_or_photos(tmp_path, mo
     keeper.save_made(tmp_path, _old(tmp_path / "work" / "library" / "IMG_9.MOV"))  # fetched from the Library
     keeper.save_made(tmp_path, _old(tmp_path / "work" / "thumb.jpg"))
     assert added == ["lisbon-v2.mp4"]
-    reel.write_bytes(b"a re-edit at the same path")
+    _old(reel, b"a re-edit at the same path")
     keeper.save_made(tmp_path, reel)
     assert added == ["lisbon-v2.mp4", "lisbon-v2.mp4"]  # each version they saw

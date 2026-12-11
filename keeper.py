@@ -8,7 +8,6 @@ while and leaves the files here; Ken is told so in its notes. Nothing here ever 
 """
 from __future__ import annotations
 
-import os
 import sqlite3
 import threading
 import time
@@ -18,13 +17,13 @@ PHOTOS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif"}
 VIDEOS = {".mp4", ".mov", ".m4v", ".mkv"}  # not .webm: the web app's voice notes are .webm audio
 SETTLED_S = 30  # an upload still being written isn't saved yet
 FULL_PAUSE_S = 6 * 3600  # after the Library said it's full, try again this much later
-SKIP = {".uploads", "Removed chats", "library", "previews"}  # pieces in flight, a removed agent's files (engine
-# sends those itself), copies fetched from the Library (work/library), watching copies
+SKIP = {"library", "previews"}  # a video Ken names from here isn't new: copies fetched from the Library (work/library),
+# watching copies
 
 _lock = threading.Lock()
 
 
-class Full(Exception):
+class Full(RuntimeError):
     """Their Library has no room for this file."""
 
 
@@ -105,17 +104,14 @@ def uploads(home: Path) -> list[Path]:
     for root in roots:
         if not root.is_dir() or root.is_symlink():
             continue
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames[:] = [d for d in dirnames if d not in SKIP and not d.startswith(".")]
-            for name in filenames:
-                p = Path(dirpath) / name
-                try:
-                    if (name.startswith(".") or not is_media(p) or p.is_symlink()
-                            or now - p.stat().st_mtime < SETTLED_S or p.stat().st_size == 0):
-                        continue
-                except OSError:
+        for p in root.iterdir():  # what arrived: uploads land at the top; folders below are work or kept files
+            try:
+                if (p.name.startswith(".") or p.is_symlink() or not p.is_file() or not is_media(p)
+                        or now - p.stat().st_mtime < SETTLED_S or p.stat().st_size == 0):
                     continue
-                found.append(p)
+            except OSError:
+                continue
+            found.append(p)
     return sorted(found, key=lambda p: p.stat().st_mtime)
 
 
@@ -159,6 +155,10 @@ def save_made(home: Path, path: Path, log=None) -> None:
     if not is_media(path, video_only=True) or is_full(home):
         return
     try:
+        for _ in range(20):  # named while still rendering: wait until it stops changing, so only the finished file goes up
+            if time.time() - path.stat().st_mtime >= SETTLED_S:
+                break
+            time.sleep(SETTLED_S / 2)
         keep(home, path)
     except (library.Off, Full):
         pass
