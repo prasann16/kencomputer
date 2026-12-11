@@ -459,7 +459,12 @@ textarea.about-editor { width: 100%; height: min(56vh, 520px); font: var(--text-
   .ai-uses .ai-limit-text { grid-column: 2; grid-row: 1; white-space: nowrap; }
   .ai-uses .ai-bar { grid-column: 1 / -1; width: 100%; }
 }
-@media (max-width: 600px) { .conn-list.ai-uses > div > .ai-name { flex-basis: 100%; } .ai-uses .ai-name:not(:has(.ai-dot)) { padding-left: 0; } }
+@media (max-width: 600px) {
+  .conn-list.ai-uses > div > .ai-name { flex-basis: 100%; } .ai-uses .ai-name:not(:has(.ai-dot)) { padding-left: 0; }
+  /* The status keeps its own width and the buttons wrap under it: squeezed, "Connected · in use" and "$3.11 left" ran into them (2026-12-10) */
+  .ai-uses .ai-state { flex: 1 0 auto; max-width: 100%; }
+  .conn-list.ai-uses > .ai-auto > .ai-name { flex: 1 1 0; padding-left: 0; } /* the switch stays beside its words, lined up with the rows above */
+}
 .conn-list .text-action, .conn-right .text-action, .plan-usage > .text-action { min-height: var(--control-sm); padding: 0 14px; border-radius: var(--r-pill); box-shadow: inset 0 0 0 1.5px var(--ink);
   font-size: var(--text-ui); font-weight: 500; text-decoration: none; }
 .conn-list .text-action:hover, .conn-right .text-action:hover, .plan-usage > .text-action:hover { opacity: .8; }
@@ -623,6 +628,7 @@ ol.conn-steps li { margin: 2px 0; }
 /* Settings tabs: one section at a time. */
 .sp-tabs { display: flex; gap: 4px; width: max-content; max-width: 100%; margin: 0 0 var(--s7, 28px); padding: 4px; border-radius: var(--r-pill); background: var(--well); overflow-x: auto; scrollbar-width: none; }
 .sp-tabs button { flex-shrink: 0; padding: 8px 16px; border: 0; border-radius: var(--r-pill); background: none; color: var(--muted); font: 500 var(--text-ui)/1 var(--sans); cursor: pointer; white-space: nowrap; }
+@media (max-width: 600px) { .sp-tabs { width: 100%; } .sp-tabs button { flex: 1 0 auto; padding: 10px; } } /* phone width: all five tabs show, none cut off */
 .sp-tabs button.on { background: var(--bg); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
 .sp-tabs button:hover:not(.on) { color: var(--ink); }
 .settings-page .sp-section h2 { display: none; } /* the tab already names the section */
@@ -890,3 +896,18 @@ ol.conn-steps li { margin: 2px 0; }
 .txt .connect-card img { width: 22px; height: 22px; border-radius: 5px; flex: none; }
 .txt .connect-name { font-weight: 600; font-size: var(--text-sm); margin-right: var(--s2); }
 .txt .connect-card .connect-app { min-height: 30px; padding: 0 14px; border: 1px solid var(--ink); border-radius: var(--r-pill); background: var(--ink); color: var(--bg); font-size: var(--text-sm); }
+
+/* Phones (2026-12-10): Settings clears the notch and the home bar, controls are big enough for a finger, and text boxes
+   are 16px so iPhone doesn't zoom the page when one is tapped. */
+.sp-top { padding-top: max(14px, env(safe-area-inset-top)); }
+.sp-wrap { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+.toast { bottom: calc(110px + env(safe-area-inset-bottom)); }
+@media (hover: none) and (pointer: coarse) {
+  .proj-more { position: relative; } .proj-more::before { content: ''; position: absolute; inset: -6px; } /* a 40px target, same look */
+  .code-copy { min-height: 36px; }
+  .sp-tabs button { min-height: 40px; }
+  .job-switch { width: 48px; height: 28px; }
+  .job-switch::after { width: 22px; height: 22px; }
+  .job-switch:checked::after { transform: translateX(20px); }
+  .np-input, .connect-input, .apps-search, .composer textarea, .approval textarea, textarea.about-editor, .job-time { font-size: 16px; }
+}
