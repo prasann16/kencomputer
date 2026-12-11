@@ -55,7 +55,9 @@ def has_zscale() -> bool:
 def sdr_filter(stream: dict) -> str:
     """ffmpeg filters that turn this HDR stream into normal 8-bit bt709 video (yuv420p) with its colours kept.
     The proper way is zscale's tone map; mobius keeps everyday colours as they are and only rolls off the
-    highlights (hable, the usual pick, left colours dull). An ffmpeg without zscale gets a plain colour-space
+    highlights (hable, the usual pick, left colours dull). HDR's ordinary white is 203 nits (BT.2408), so that is
+    what becomes normal white: read as 100, everything came out about a stop too bright, and faces filmed
+    outdoors went pale (a creator's reel, 2026-12-11). An ffmpeg without zscale gets a plain colour-space
     conversion with a lift in saturation and contrast: close for HLG (what phones film), still pale for PQ."""
     if has_zscale():
         tin = _ZSCALE_TRANSFER.get(stream.get("color_transfer"), "arib-std-b67")  # untagged Dolby Vision: iPhones' is HLG
@@ -63,8 +65,8 @@ def sdr_filter(stream: dict) -> str:
         rin = "full" if stream.get("color_range") == "pc" else "limited"
         # Both sides of the first step are spelled out: a clip tagged only in part (just the transfer, or only
         # Dolby Vision side data) otherwise leaves zscale with "no path between colorspaces".
-        return (f"zscale=tin={tin}:pin=2020:min={min_}:rin={rin}:t=linear:npl=100:p=bt709,format=gbrpf32le,"
-                "tonemap=tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+        return (f"zscale=tin={tin}:pin=2020:min={min_}:rin={rin}:t=linear:npl=203:p=bt709,format=gbrpf32le,"
+                "tonemap=tonemap=mobius:param=0.5:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
     return "colorspace=all=bt709:iall=bt2020:format=yuv420p,eq=saturation=1.3:contrast=1.3"
 
 
