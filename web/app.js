@@ -193,7 +193,29 @@ let lastChat = 'home';
 function ChatList({ chats, pid, open, seenAt, onNew, onSettings, onReport, library, libraryOn, libData, libShow, onAgentMenu }) {
   const list = chats.length ? chats : [{ id: 'home', name: 'Ken', color: '' }];
   if (!library) lastChat = pid;
-  return html`<aside class="chat-list side" aria-label="Ken">
+  // The chat whose ⋯ menu is open, and where the menu goes: beside the sidebar, level with its row. The menu is drawn
+  // here, as the sidebar's own child, not inside the row: in there the scrolling list cut it off at the sidebar's edge
+  // and the chat was painted over it, so only its shadow showed (2026-12-14).
+  const [menu, setMenu] = useState(null), side = useRef(null), menuBox = useRef(null);
+  const dots = (id) => (e) => {
+    if (menu?.id === id) return setMenu(null);
+    const b = e.currentTarget.getBoundingClientRect(), edge = side.current.getBoundingClientRect().right;
+    setMenu({ id, at: { left: Math.max(8, Math.min(edge + 6, innerWidth - 208)), top: Math.max(8, Math.min(b.top - 4, innerHeight - 230)) } }); // on a phone (list full width) at the right edge
+  };
+  // It closes on a click anywhere else, Esc, another chat opening, and when the list of chats scrolls or the window
+  // changes size (it is fixed to the window). Only the list: the chat scrolls by itself while Ken replies, and closing
+  // on that shut the menu the moment it opened.
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null), rows = side.current?.querySelector('.chat-rows');
+    const away = (e) => { if (!menuBox.current?.contains(e.target) && !e.target.closest?.('.row-more')) close(); };
+    const key = (e) => e.key === 'Escape' && close();
+    addEventListener('pointerdown', away); addEventListener('keydown', key); addEventListener('hashchange', close); addEventListener('resize', close); rows?.addEventListener('scroll', close);
+    return () => { removeEventListener('pointerdown', away); removeEventListener('keydown', key); removeEventListener('hashchange', close); removeEventListener('resize', close); rows?.removeEventListener('scroll', close); };
+  }, [menu]);
+  const menuChat = menu && !library && list.find((c) => c.id === menu.id), isAgent = menuChat && menuChat.id !== 'home';
+  const item = (id, label, danger) => html`<${MenuRow} icon=${id} label=${label} danger=${danger} onClick=${() => { setMenu(null); onAgentMenu(id, menuChat.id); }}/>`;
+  return html`<aside class="chat-list side" aria-label="Ken" ref=${side}>
     <div class="chat-list-head"><img class="ken-mark wide-only" src="/ken.svg" alt=""/><b>Ken</b><button class="icon-btn" aria-label="New agent" title="New agent" onClick=${onNew}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
     ${libraryOn && html`<nav class="side-tabs" aria-label="Chats or Library"><a href=${chatHref(lastChat)} aria-current=${!library ? 'page' : undefined}>Chats</a><a href="#/library" aria-current=${library ? 'page' : undefined}>Library</a></nav>`}
     ${library ? html`<${LibraryNav} lib=${libData} show=${libShow}/>` : html`<nav class="chat-rows">${list.map((c) => html`<div class="chat-row-wrap"><a class=${'chat-row' + (open && !library && c.id === pid ? ' sel' : '')} href=${chatHref(c.id)}>
@@ -201,7 +223,8 @@ function ChatList({ chats, pid, open, seenAt, onNew, onSettings, onReport, libra
       <span class="chat-row-text"><span class="chat-row-top"><b>${c.name}</b><small>${c.busy ? 'working…' : c.last_ts ? ago(c.last_ts) : ''}</small></span>
       <span class="chat-row-last">${c.last ? firstLine(c.last) : ' '}</span></span>
       ${!(open && c.id === pid) && c.last_ts > (seenAt[c.id] || 0) && html`<i class="chat-unread" aria-label="Unread"></i>`}</a>
-      ${onAgentMenu && html`<${RowMenu} name=${c.name} agent=${c.id !== 'home'} onPick=${(picked) => onAgentMenu(picked, c.id)}/>`}</div>`)}</nav>`}
+      ${onAgentMenu && html`<${RowDots} name=${c.name} open=${menu?.id === c.id} onToggle=${dots(c.id)}/>`}</div>`)}</nav>`}
+    ${menuChat && html`<div class="pop-menu side-menu" role="menu" style=${menu.at} ref=${menuBox}>${item('edit', 'Brain')}${isAgent && item('rename', 'Rename…')}${item('clear', 'Clear…')}${window.kenDesktop?.openFolder && isAgent && item('open', 'Open in Finder')}${isAgent && item('delete', 'Delete…', true)}</div>`}
     <div class="chat-list-foot"><button class="settings-link side-settings" onClick=${onSettings}>${Glyph('settings')}Settings</button>${onReport && html`<button class="report-link" aria-label="Report a problem" title="Report a problem" onClick=${onReport}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg></button>`}</div>
   </aside>`;
 }
@@ -481,9 +504,9 @@ function LibraryViewer({ items, at, onAt, onClose, onDownload, onRemove }) {
   </div>`;
 }
 
-// ⋯ on a chat in the sidebar (on hover, wide screens): Brain, Rename, Clear, Delete. It opens to the right of
-// the sidebar, like a messaging app's: fixed to the window, because the list scrolls and would clip it. Ken itself
-// can't be renamed or deleted, so it only has Brain and Clear.
+// ⋯ on a chat in the sidebar (on hover, wide screens): Brain, Rename, Clear, Delete. Its menu opens to the right of
+// the sidebar, like a messaging app's; the sidebar draws it (ChatList). Ken itself can't be renamed or deleted, so it
+// only has Brain and Clear.
 const MENU_ICONS = {
   edit: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M8 15v4',
   rename: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z',
@@ -499,24 +522,7 @@ const MenuRow = ({ icon, label, onClick, danger, href, disabled }) => {
   const cls = 'pop-row' + (danger ? ' danger' : '');
   return href ? html`<a role="menuitem" class=${cls} href=${href} onClick=${onClick}>${svg}</a>` : html`<button role="menuitem" class=${cls} disabled=${disabled} onClick=${onClick}>${svg}</button>`;
 };
-function RowMenu({ name, onPick, agent }) {
-  const [open, setOpen, box] = usePopover();
-  const [at, setAt] = useState(null);
-  const pick = (id) => { setOpen(false); onPick(id); };
-  const toggle = (e) => {
-    if (!open) {
-      const b = e.currentTarget.getBoundingClientRect(), side = e.currentTarget.closest('.chat-list')?.getBoundingClientRect();
-      setAt({ left: Math.max(8, Math.min((side ? side.right : b.right) + 6, innerWidth - 208)), top: Math.max(8, Math.min(b.top - 4, innerHeight - 230)) }); // beside the sidebar; on a phone (list full width) at the right edge
-    }
-    setOpen(!open);
-  };
-  // The menu is fixed to the window beside its row, so it closes when the list of chats scrolls. Only the list: the
-  // chat scrolls by itself while Ken replies, and closing on that shut the menu the moment it opened (2026-12-14).
-  useEffect(() => { if (!open) return; const close = () => setOpen(false), list = box.current?.closest('.chat-rows'); list?.addEventListener('scroll', close); addEventListener('resize', close); return () => { list?.removeEventListener('scroll', close); removeEventListener('resize', close); }; }, [open]);
-  const item = (id, label, danger) => html`<${MenuRow} icon=${id} label=${label} danger=${danger} onClick=${() => pick(id)}/>`;
-  return html`<div class="pop row-more" ref=${box}><button class="proj-more" aria-label=${`${name} options`} title="Options" aria-haspopup="menu" aria-expanded=${open} onClick=${toggle}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
-    ${open && at && html`<div class="pop-menu side-menu" role="menu" style=${at}>${item('edit', 'Brain')}${agent && item('rename', 'Rename…')}${item('clear', 'Clear…')}${window.kenDesktop?.openFolder && agent && item('open', 'Open in Finder')}${agent && item('delete', 'Delete…', true)}</div>`}</div>`;
-}
+const RowDots = ({ name, open, onToggle }) => html`<div class=${'pop row-more' + (open ? ' open' : '')}><button class="proj-more" aria-label=${`${name} options`} title="Options" aria-haspopup="menu" aria-expanded=${open} onClick=${onToggle}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></div>`;
 
 // ⋯ at the top of a chat on a phone: everything the wide bar and the sidebar's ⋯ offer, so nothing is hidden on a small
 // screen: its model, Brain, Rename, Clear, Settings and Delete.
