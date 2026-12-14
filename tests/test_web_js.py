@@ -85,3 +85,24 @@ def test_settings_shows_the_apps_bar_too_except_on_the_apps_tab():
     assert "current !== 'apps' && html`<${AppsNote}" in js
     note = js.split("function AppsNote(", 1)[1].split("\n}", 1)[0]
     assert "fetch('/account/apps/status.json'" in note and "onClick=${onGo}" in note
+
+
+def test_a_chats_menu_is_never_inside_the_scrolling_list():
+    # The sidebar's ⋯ menu was drawn inside its row, in the scrolling list of chats: the list cut it off at the
+    # sidebar's edge and the chat was painted over it, so pressing ⋯ showed only a shadow. The sidebar draws it now,
+    # after the list, and no row is raised above the page for it.
+    js = (WEB / "app.js").read_text()
+    side = js.split("function ChatList(", 1)[1].split("\n}", 1)[0]
+    rows, after = side.split('<nav class="chat-rows">', 1)[1].split("</nav>", 1)
+    assert "pop-menu" not in rows and 'class="pop-menu side-menu"' in after
+    css = (WEB / "style.css").read_text()
+    assert ":has(.pop-menu)" not in css and ".row-more.open" in css
+
+
+def test_a_chats_menu_stays_open_while_ken_replies():
+    # The menu closed on any scroll anywhere on the page. The chat scrolls by itself while Ken replies (and when a
+    # message or picture comes in), so pressing ⋯ then did nothing. It closes when its own list scrolls.
+    js = (WEB / "app.js").read_text()
+    side = js.split("function ChatList(", 1)[1].split("\n}", 1)[0]
+    assert "rows?.addEventListener('scroll', close)" in side
+    assert "addEventListener('scroll', close, true)" not in js

@@ -840,15 +840,13 @@ ol.conn-steps li { margin: 2px 0; }
 
 /* An agent's ⋯ in the sidebar: shows on hover (or while its menu is open), over the row's right end */
 .chat-row-wrap { position: relative; }
-.row-more { position: absolute; right: 6px; top: 0; bottom: 0; display: flex; align-items: center; opacity: 0; } /* no transform: the menu inside is position: fixed */
-.side-menu { position: fixed; right: auto; top: auto; width: 200px; z-index: 60; }
+.row-more { position: absolute; right: 6px; top: 0; bottom: 0; display: flex; align-items: center; opacity: 0; }
+.side-menu { position: fixed; right: auto; top: auto; width: 200px; z-index: 60; } /* the sidebar's own child (ChatList): never inside the scrolling list or a row, which cut it off */
 .pop-menu .pop-row:has(svg) { gap: 10px; }
 .pop-menu .pop-row svg { flex-shrink: 0; color: var(--muted); }
 .pop-menu .pop-row.danger svg { color: var(--danger); }
 .row-more .proj-more { background: var(--hover); border-radius: var(--r-md); }
-.chat-row-wrap:hover .row-more, .row-more:focus-within { opacity: 1; }
-.chat-row-wrap:has(.pop-menu) { z-index: 5; }
-.chat-row-wrap:has(.pop-menu) .row-more { opacity: 1; }
+.chat-row-wrap:hover .row-more, .row-more:focus-within, .row-more.open { opacity: 1; }
 .chat-row-wrap:has(.row-more):hover .chat-row-top small, .chat-row-wrap:has(.row-more:focus-within) .chat-row-top small { visibility: hidden; }
 /* Always there, never hover-only, where there is no hover (touch) or the list is the whole screen (phone): room for it at the row's end */
 @media (hover: none), (max-width: 760px) {
