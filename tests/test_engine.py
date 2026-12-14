@@ -725,8 +725,13 @@ async def test_a_new_message_while_ken_is_busy_is_answered_at_once(engine):
     class Busy(FakeSession):  # the chat, stuck on a long piece of work
         steered = []
 
-        async def steer(self, prompt):
+        async def steer(self, prompt, taken=None):
             self.steered.append(prompt)
+            self.taken = taken
+            return True
+
+        async def read_now(self):
+            self.hurried = True
             return True
 
     busy = Busy(engine.brain, str(engine.home_cwd), lambda: "", None)
@@ -734,11 +739,23 @@ async def test_a_new_message_while_ken_is_busy_is_answered_at_once(engine):
     engine.chats[HOME] = busy
     lock = engine.chat_locks.setdefault(HOME, asyncio.Lock())
     await lock.acquire()
+    live = engine.subscribe()
+
+    def told():  # what the screens heard about messages waiting to be read
+        out = []
+        while not live.empty():
+            ev = live.get_nowait()
+            if ev["type"] == "chat.queued":
+                out.append(ev["ids"])
+        return out
     try:
         assert await engine.send_message(HOME, "what's 2+2?", steer=True)
         side = engine.brain.asks[-1]
         assert "You're busy in the main chat" in side["system"] and "what's 2+2?" in side["prompt"]
         assert engine.messages(HOME)[-1]["text"] == "did it" and not busy.steered  # answered, the work left alone
+        asked = next(m["id"] for m in engine.messages(HOME) if m.get("text") == "what's 2+2?")
+        assert told() == [[asked], []] and not engine.chat_view(HOME)["queued"]  # Queued until the answer, then not
+        assert not await engine.send_now(HOME)  # nothing waits: Send now has nothing to do
 
         async def about_the_work(prompt, on_text, on_tool=None, on_delta=None):
             await on_text("STEER")
@@ -748,11 +765,59 @@ async def test_a_new_message_while_ken_is_busy_is_answered_at_once(engine):
         finally:
             FakeSession.ask = real
         assert busy.steered and "make it blue" in busy.steered[0]  # a change to the work joins the work
+        # It waits in the work until Ken's next step: Queued on their screens, with Send now.
+        blue = next(m["id"] for m in engine.messages(HOME) if m.get("text") == "actually make it blue")
+        assert engine.chat_view(HOME)["queued"] == [blue] and told() == [[blue]]
+        assert await engine.send_now(HOME) and busy.hurried  # Send now: Ken stops its step and reads it
+        busy.taken()  # the AI has read it
+        assert not engine.chat_view(HOME)["queued"] and told() == [[]]
     finally:
+        engine.unsubscribe(live)
         lock.release()
     engine.chats.pop(HOME, None)
     await engine.send_message(HOME, "thanks")
     assert "you also answered these on the side" in engine.brain.asks[-1]["prompt"] and "2+2" in engine.brain.asks[-1]["prompt"]
+
+
+async def test_send_now_pressed_before_the_message_reached_the_work(engine):
+    # The side answer is still deciding whether the message is about the work. Send now pressed then is remembered:
+    # the message is read the moment it joins the work.
+    class Busy(FakeSession):
+        hurried = False
+
+        async def steer(self, prompt, taken=None):
+            self.taken = taken
+            return True
+
+        async def read_now(self):
+            self.hurried = True
+            return True
+
+    busy = Busy(engine.brain, str(engine.home_cwd), lambda: "", None)
+    busy.busy = True
+    engine.chats[HOME] = busy
+    lock = engine.chat_locks.setdefault(HOME, asyncio.Lock())
+    await lock.acquire()
+
+    async def about_the_work(self, prompt, on_text, on_tool=None, on_delta=None):
+        assert engine.chat_view(HOME)["queued"]  # Queued from the moment it arrives
+        busy.read_now, real_now = None, busy.read_now  # nothing of theirs is in the work yet
+        try:
+            engine.chats[HOME] = None
+            assert await engine.send_now(HOME)
+        finally:
+            engine.chats[HOME], busy.read_now = busy, real_now
+        await on_text("STEER")
+    FakeSession.ask, real = about_the_work, FakeSession.ask
+    try:
+        assert await engine.send_message(HOME, "stop, use the other file", steer=True)
+    finally:
+        FakeSession.ask = real
+        lock.release()
+    assert busy.hurried
+    busy.taken()
+    assert not engine.queued and not engine._hurry
+
 
 
 def test_room_for_one_more_job_is_read_from_the_computer(monkeypatch):

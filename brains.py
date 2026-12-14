@@ -73,9 +73,15 @@ class Session:
     async def warm(self) -> None:
         """Get ready to answer (connect, spawn a process) before the first prompt."""
 
-    async def steer(self, prompt: str) -> bool:
+    async def steer(self, prompt: str, taken=None) -> bool:
         """Add a message to the turn that's running, the way Claude Code takes messages while it works.
-        False when there's no turn it can join; the engine then answers it after this one."""
+        False when there's no turn it can join; the engine then answers it after this one.
+        `taken()` is called once the AI has read it (or will never: the turn ended without it)."""
+        return False
+
+    async def read_now(self) -> bool:
+        """Stop the step that's running so the messages waiting in this turn are read now, not at the next step.
+        Unlike interrupt (Stop), the waiting messages are kept and answered. False when nothing is waiting."""
         return False
 
     async def interrupt(self) -> None:
@@ -232,6 +238,7 @@ class ClaudeSession(Session):
         self._connecting = asyncio.Lock()
         # Messages sent into the running turn that Claude Code hasn't taken in yet (it echoes each one it takes).
         self._waiting: list[str] = []
+        self._taken: list = []  # for each waiting message, what to call once it's read (or dropped)
         self._stopping = self._ended = False
         self._on_credits = False
 
@@ -335,7 +342,8 @@ class ClaudeSession(Session):
             await self.client.set_model(model or None)
             self.model = model
         self.busy, self._heard, self.heard = True, False, False
-        self._waiting, self._stopping, self._ended = [], False, False
+        self._read()
+        self._stopping, self._ended = False, False
         retrying, failed = None, None  # when Claude Code started retrying the AI, and why Ken stopped it
         self.usage = []
         self.last_activity = time.monotonic()
@@ -388,7 +396,7 @@ class ClaudeSession(Session):
                     said = msg.content if isinstance(msg.content, str) else "\n".join(
                         b.text for b in msg.content if isinstance(b, TextBlock))
                     if msg.parent_tool_use_id is None and said in self._waiting:
-                        self._waiting.remove(said)
+                        self._read(self._waiting.index(said))
                         if self._stopping:
                             await self.client.interrupt()  # they stopped: a message sent mid-turn starts no new work
                     continue
@@ -436,7 +444,21 @@ class ClaudeSession(Session):
             raise
         finally:
             self.busy = False
+            self._read()  # the turn is over: nothing is waiting in it any more
         return final
+
+    def _read(self, i: int | None = None) -> None:
+        """A waiting message was read (or, with no `i`, none of them ever will be): it stops waiting, and whoever sent
+        it hears."""
+        took = [self._taken.pop(i)] if i is not None else self._taken[:]
+        if i is not None:
+            self._waiting.pop(i)
+        else:
+            self._waiting.clear()
+            self._taken.clear()
+        for done in took:
+            if done is not None:
+                done()
 
     async def _messages(self):
         """Claude Code's messages for this ask. Between a turn's end and the turn of a message still waiting,
@@ -446,20 +468,32 @@ class ClaudeSession(Session):
             try:
                 msg = await (asyncio.wait_for(anext(stream), 30) if self._ended else anext(stream))
             except (StopAsyncIteration, asyncio.TimeoutError):
-                self._waiting.clear()
+                self._read()
                 return
             self._ended = False
             yield msg
 
-    async def steer(self, prompt: str) -> bool:
+    async def steer(self, prompt: str, taken=None) -> bool:
         if self.client is None or not self.busy or self._stopping:
             return False
         self._waiting.append(prompt)
+        self._taken.append(taken)
         try:
             await self.client.query(prompt)
         except Exception:
-            self._waiting.remove(prompt)
+            i = len(self._waiting) - 1 - self._waiting[::-1].index(prompt)
+            self._waiting.pop(i)
+            self._taken.pop(i)
             return False
+        return True
+
+    async def read_now(self) -> bool:
+        # Claude Code takes a waiting message at its next step. Interrupting the step that's running, without the
+        # "they pressed Stop" mark, makes it take it at once and carry on from there (checked on a real one, 2026-12-14:
+        # read about a second after the interrupt).
+        if self.client is None or not self.busy or self._stopping or not self._waiting:
+            return False
+        await self.client.interrupt()
         return True
 
     async def interrupt(self) -> None:

@@ -955,7 +955,8 @@ class WebApp:
         self._release_first_task()
         # A voice note's files are its recording and anything attached with it: Ken gets them all, and knows the
         # recording is the note it already has in words (see send_message).
-        self._spawn(self.engine.send_message(pid, text, files, log_user=False, via="app", steer=True, library=library))
+        self._spawn(self.engine.send_message(pid, text, files, log_user=False, via="app", steer=True, library=library,
+                                             message_id=message["id"]))
         return _json({"ok": True, "message": message})
 
     async def retry(self, request):
@@ -970,6 +971,10 @@ class WebApp:
 
     async def stop(self, request):
         return _json({"stopped": await self.engine.stop_chat(self._pid(request))})
+
+    async def send_now(self, request):
+        """Send now on a Queued message: Ken stops its current step and reads what's waiting."""
+        return _json({"sent": await self.engine.send_now(self._pid(request))})
 
     async def upload(self, request):
         """Dropped files land in the chat's folder and Ken looks at them right away."""
@@ -1716,6 +1721,7 @@ class WebApp:
         r.add_post("/api/chats/{pid}/warm", self.warm_chat)
         r.add_post("/api/chats/{pid}/messages", self.post_message)
         r.add_post("/api/chats/{pid}/stop", self.stop)
+        r.add_post("/api/chats/{pid}/now", self.send_now)
         r.add_post("/api/chats/{pid}/retry", self.retry)
         r.add_post("/api/chats/{pid}/files", self.upload)
         r.add_post("/api/chats/{pid}/files/paths", self.attach_paths)

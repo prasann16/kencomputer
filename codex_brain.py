@@ -219,14 +219,16 @@ class CodexSession(Session):
             self.busy = False
             self.turn = None
 
-    async def steer(self, prompt):
+    async def steer(self, prompt, taken=None):
         if self.turn is None:
             return False
         try:
             await self.turn.steer(prompt)  # rejected once the turn has ended; then it waits its turn
-            return True
         except Exception:
             return False
+        if taken is not None:
+            taken()  # Codex takes it into the turn as it arrives: it never waits here
+        return True
 
     async def interrupt(self):
         if self.turn is not None:

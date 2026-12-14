@@ -233,3 +233,73 @@ async def test_claude_codes_own_api_error_line_is_not_a_reply():
     with pytest.raises(RuntimeError, match='402'):
         await session.ask('hi', on_text)
     assert said == []
+
+
+async def test_a_message_sent_mid_reply_says_when_it_is_read_and_send_now_keeps_it():
+    """Screens mark a message sent mid-reply Queued until Claude Code takes it in (it echoes each one it takes).
+    Send now interrupts the step that's running without the Stop mark, so the message is read and answered."""
+    from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, UserMessage
+
+    def done(text):
+        return ResultMessage(subtype='success', duration_ms=1, duration_api_ms=1, is_error=False,
+                             num_turns=1, session_id='s', result=text)
+
+    read, interrupts = [], []
+
+    class Client:
+        async def query(self, prompt):
+            pass
+
+        async def interrupt(self):
+            interrupts.append(session._stopping)
+
+        async def receive_messages(self):
+            yield UserMessage(content='first')
+            assert not await session.read_now()  # nothing waits yet
+            assert await session.steer('second', lambda: read.append('second'))
+            assert not read
+            assert await session.read_now()  # Send now
+            yield done('')  # the step it was on ends
+            yield UserMessage(content='second')  # and Claude Code takes their message in
+            assert read == ['second']
+            yield AssistantMessage(content=[TextBlock(text='two')], model='m')
+            yield done('two')
+
+    session = ClaudeSession(ClaudeBrain(), '.', '', None)
+    session.client, session.model = Client(), ''
+    said = []
+
+    async def on_text(text):
+        said.append(text)
+
+    await session.ask('first', on_text)
+    assert said == ['two'] and interrupts == [False]  # interrupted once, not as a Stop: the message was answered
+
+
+async def test_a_message_still_waiting_when_the_turn_ends_stops_being_queued():
+    from claude_agent_sdk import ResultMessage, UserMessage
+    read = []
+
+    class Client:
+        async def query(self, prompt):
+            pass
+
+        async def interrupt(self):
+            pass
+
+        async def receive_messages(self):
+            yield UserMessage(content='first')
+            assert await session.steer('second', lambda: read.append('second'))
+            await session.interrupt()  # they press Stop
+            yield UserMessage(content='second')  # taken in after the stop: it starts no new work
+            yield ResultMessage(subtype='success', duration_ms=1, duration_api_ms=1, is_error=False,
+                                num_turns=1, session_id='s', result='')
+
+    session = ClaudeSession(ClaudeBrain(), '.', '', None)
+    session.client, session.model = Client(), ''
+
+    async def on_text(text):
+        pass
+
+    await session.ask('first', on_text)
+    assert read == ['second'] and not session._waiting and not session._taken

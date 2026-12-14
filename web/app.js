@@ -1299,6 +1299,12 @@ function ChatPage({ pid, seenTs, chat, data, files, stream, activity, voice, toa
   useEffect(() => setRetrying(false), [last?.id]);
   const retry = () => { setRetrying(true); api(`/api/chats/${pid}/retry`, { json: {} }).catch((e) => { setRetrying(false); toast(e.message); }); };
   const stop = () => api(`/api/chats/${pid}/stop`, { json: {} }).catch((e) => toast(e.message));
+  // Their messages Ken hasn't read yet: sent while it was busy, they wait for its next step. Under the newest one,
+  // Send now makes Ken stop that step and read them (Stop is different: it ends the work and they go unanswered).
+  // An older Ken says nothing about what waits, and then nothing shows.
+  const queued = (chat && chat.queued) || [], lastQueued = queued[queued.length - 1];
+  const [hurrying, setHurrying] = useState(0);
+  const sendNow = (id) => { setHurrying(id); api(`/api/chats/${pid}/now`, { json: {} }).catch((e) => { setHurrying(0); toast(e.message); }); };
   const clearedAt = chat ? chat.cleared_at || 0 : 0;
   const busy = chat && chat.busy;
   const byId = Object.fromEntries(projects.map((p) => [p.id, p]));
@@ -1306,7 +1312,7 @@ function ChatPage({ pid, seenTs, chat, data, files, stream, activity, voice, toa
   const runs = data ? data.running.filter((r) => r.project === pid) : [];
   const ended = data ? (data.done || []).filter((r) => r.project === pid && r.created > clearedAt && !runs.some((x) => x.id === r.id)) : [];
   const timeline = [
-    ...messages.map((m, i) => ({ t: m.ts, key: 'm' + (m.client_id || m.id), mine: m.role === 'you', el: html`<${Message} m=${m} label=${m.job && messages[i - 1]?.job?.at !== m.job.at}/>${m.note && m.action === 'credits' && html`<${CreditChoices} onConnect=${onConnect} usage=${usage}/>`}${m.delivery === 'failed' && !m.audio && html`<div class="delivery" role="status">Couldn’t send. <button class="text-action" onClick=${() => onSend(m.text, m.files, m.client_id, undefined, m.library).catch((e) => toast(e.message))}>Retry</button></div>`}` })),
+    ...messages.map((m, i) => ({ t: m.ts, key: 'm' + (m.client_id || m.id), mine: m.role === 'you', el: html`<${Message} m=${m} label=${m.job && messages[i - 1]?.job?.at !== m.job.at}/>${m.note && m.action === 'credits' && html`<${CreditChoices} onConnect=${onConnect} usage=${usage}/>`}${queued.includes(m.id) && html`<div class="delivery" role="status">${hurrying === m.id ? 'Sending…' : 'Queued'}${m.id === lastQueued && hurrying !== m.id && html` · <button class="text-action" onClick=${() => sendNow(m.id)}>Send now</button>`}</div>`}${m.delivery === 'failed' && !m.audio && html`<div class="delivery" role="status">Couldn’t send. <button class="text-action" onClick=${() => onSend(m.text, m.files, m.client_id, undefined, m.library).catch((e) => toast(e.message))}>Retry</button></div>`}` })),
     ...approvals.map((a) => ({ t: a.created, key: 'a' + a.id, el: html`<${ApprovalCard} a=${a} project=${byId[a.project]} toast=${toast}/>` })),
     ...[...runs, ...ended].map((r) => ({ t: r.created, key: 'r' + r.id, el: html`<${RunCard} run=${r} project=${byId[r.project]} openRun=${openRun} toast=${toast} showProject=${r.project !== 'home'}/>` })),
     // A file nobody's message names (one Ken made) shows as its own card, but only against the whole chat: the copy
@@ -2865,6 +2871,7 @@ function App() {
         if (ev.type === 'chat.runtime') { if(project===pidRef.current)loadModel(); return; }
         if (ev.type === 'chat.delta') { setStream((s) => ({ ...s, [project]: ev.text })); return; }
         if (ev.type === 'chat.tool') { setActivity((a) => ({ ...a, [project]: ev.text })); return; }
+        if (ev.type === 'chat.queued') { setChat((c) => c && c.pid === project ? { ...c, queued: ev.ids } : c); return; }
         if (ev.type === 'chat.busy') {
           generation.current++;
           if (ev.busy) busy.set(project, Date.now()); else busy.delete(project);
