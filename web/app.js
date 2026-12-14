@@ -510,7 +510,9 @@ function RowMenu({ name, onPick, agent }) {
     }
     setOpen(!open);
   };
-  useEffect(() => { if (!open) return; const close = () => setOpen(false); addEventListener('scroll', close, true); addEventListener('resize', close); return () => { removeEventListener('scroll', close, true); removeEventListener('resize', close); }; }, [open]);
+  // The menu is fixed to the window beside its row, so it closes when the list of chats scrolls. Only the list: the
+  // chat scrolls by itself while Ken replies, and closing on that shut the menu the moment it opened (2026-12-14).
+  useEffect(() => { if (!open) return; const close = () => setOpen(false), list = box.current?.closest('.chat-rows'); list?.addEventListener('scroll', close); addEventListener('resize', close); return () => { list?.removeEventListener('scroll', close); removeEventListener('resize', close); }; }, [open]);
   const item = (id, label, danger) => html`<${MenuRow} icon=${id} label=${label} danger=${danger} onClick=${() => pick(id)}/>`;
   return html`<div class="pop row-more" ref=${box}><button class="proj-more" aria-label=${`${name} options`} title="Options" aria-haspopup="menu" aria-expanded=${open} onClick=${toggle}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
     ${open && at && html`<div class="pop-menu side-menu" role="menu" style=${at}>${item('edit', 'Brain')}${agent && item('rename', 'Rename…')}${item('clear', 'Clear…')}${window.kenDesktop?.openFolder && agent && item('open', 'Open in Finder')}${agent && item('delete', 'Delete…', true)}</div>`}</div>`;

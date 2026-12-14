@@ -85,3 +85,12 @@ def test_settings_shows_the_apps_bar_too_except_on_the_apps_tab():
     assert "current !== 'apps' && html`<${AppsNote}" in js
     note = js.split("function AppsNote(", 1)[1].split("\n}", 1)[0]
     assert "fetch('/account/apps/status.json'" in note and "onClick=${onGo}" in note
+
+
+def test_a_chats_menu_stays_open_while_ken_replies():
+    # The sidebar's ⋯ menu closed on any scroll anywhere on the page. The chat scrolls by itself while Ken replies
+    # (and when a message or picture comes in), so pressing ⋯ then did nothing. It closes when its own list scrolls.
+    js = (WEB / "app.js").read_text()
+    menu = js.split("function RowMenu(", 1)[1].split("\n}", 1)[0]
+    assert "closest('.chat-rows'); list?.addEventListener('scroll', close)" in menu
+    assert "addEventListener('scroll', close, true)" not in menu
