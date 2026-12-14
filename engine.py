@@ -607,6 +607,8 @@ class Engine:
         self.run_tasks: dict[str, asyncio.Task] = {}
         self.run_sessions: dict[str, object] = {}
         self._aside: dict[str, list[str]] = {}  # answered on the side while the chat was busy, for the chat to hear next
+        self.queued: dict[str, list[int]] = {}  # chat → their messages Ken hasn't read yet: it was busy when they came
+        self._hurry: set[str] = set()  # chats where they pressed Send now before the message had reached the work
         self._last_start = 0.0  # when the last background job started (monotonic)
         self._bg: list[asyncio.Task] = []
         # The phone message behind the turn in progress, and behind each run/approval it started, so
@@ -2117,18 +2119,20 @@ class Engine:
         origin: int | None = None,
         steer: bool = False,
         library: list[dict] | None = None,
+        message_id: int | None = None,
     ) -> bool:
         """Talk to Ken (or Ken-on-a-project). Replies stream to every screen;
         `listener` also gets each finished utterance (Telegram uses it).
         `steer`: something they wrote. If Ken is mid-reply it joins that reply, the way Claude Code
-        takes messages while it works, instead of waiting for it to finish."""
+        takes messages while it works, instead of waiting for it to finish.
+        `message_id`: their message's id when the caller logged it (log_user=False), so screens can mark it Queued."""
         if pid != HOME:
             self.get_agent(pid)
         if self.is_off():
             return False
         files = [f for f in (files or []) if f]
         if log_user:
-            self.log_message(pid, "you", text, files=files, **({"via": via} if via else {}))
+            message_id = self.log_message(pid, "you", text, files=files, **({"via": via} if via else {}))["id"]
         body = prompt if prompt is not None else text
         library = clean_library(library)
         if library and prompt is None:
@@ -2146,11 +2150,18 @@ class Engine:
         if steer and lock.locked() and session is not None and session.busy:
             # Ken is busy with something: a new message is answered at once on the side, so the chat never makes them
             # wait. One about the work in progress joins that work instead, the way Claude Code takes messages.
+            # Until Ken has read it, it shows as Queued (with Send now) on their screens.
+            self._queue(pid, message_id, True)
+            read = lambda: self._queue(pid, message_id, False)  # noqa: E731
             if text.strip() and await self._reply_aside(pid, text, body, via, listener):
+                read()
                 return True
-            if await session.steer(f"(Sent while you were working, {WHERE.get(via, 'from them')}.)\n{body}"):
+            if await session.steer(f"(Sent while you were working, {WHERE.get(via, 'from them')}.)\n{body}", read):
+                if pid in self._hurry:  # they pressed Send now while the side answer was still deciding
+                    await session.read_now()
                 return True
         await lock.acquire()
+        self._queue(pid, message_id, False)  # its own turn starts: Ken is reading it
         try:
             self.chat_tasks.add(asyncio.current_task())
             if pid == HOME:
@@ -2492,6 +2503,30 @@ class Engine:
         await self.send_message(
             pid, "", log_user=False, via="app", prompt=f"(They dropped in {', '.join(names)}, saved in {self.files_dir(pid)}.)"
         )
+
+    def _queue(self, pid: str, message_id: int | None, waiting: bool) -> None:
+        """Mark one of their messages as waiting to be read, or as read, and tell the screens which ones still wait."""
+        ids = self.queued.get(pid, [])
+        if message_id is None or (message_id in ids) == waiting:
+            return
+        ids = [*ids, message_id] if waiting else [i for i in ids if i != message_id]
+        if ids:
+            self.queued[pid] = ids
+        else:
+            self.queued.pop(pid, None)
+            self._hurry.discard(pid)
+        self.broadcast("chat.queued", pid, ids=ids)
+
+    async def send_now(self, pid: str) -> bool:
+        """Send now on a Queued message: Ken stops the step it's on and reads what's waiting, then carries on from
+        there. Stop is different: it ends the work, and a message waiting in it goes unanswered. False when nothing
+        waits (Ken got to it first)."""
+        if not self.queued.get(pid):
+            return False
+        s = self.chats.get(pid)
+        if s is None or not await s.read_now():
+            self._hurry.add(pid)  # not in the work yet (the side answer is deciding): it's read the moment it gets there
+        return True
 
     async def stop_chat(self, pid: str) -> bool:
         s = self.chats.get(pid)
@@ -3348,7 +3383,7 @@ class Engine:
         boundary = json.loads(self.kv_get(f"thread:{pid}") or "{}")
         messages = [m for m in self.messages(pid) if m["id"] > boundary.get("after", 0)]
         return {"id": pid, "name": name, "messages": messages, "busy": self.chat_working(pid) or pid in self._greeting,
-                "cleared_at": boundary.get("cleared_at", 0)}
+                "cleared_at": boundary.get("cleared_at", 0), "queued": self.queued.get(pid, [])}
 
     # ---------------------------------------------------------------------- kv
 
