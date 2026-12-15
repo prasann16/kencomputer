@@ -82,26 +82,45 @@ async function api(path, opts = {}) {
 // Files the user attached; they show in their message, not as Ken's file cards.
 const ATTACHED = new Set();
 // Big files (a phone's raw video) go in 32 MB pieces: a proxy in front of a Ken in the cloud refuses any one request
-// over 100 MB. A piece that fails is sent again (three tries), and Ken says where to carry on, so nothing doubles.
+// over 100 MB. A piece that doesn't get through (no connection, Ken waking or restarting) is tried again for up to
+// 5 minutes, from what Ken already has, so a long upload isn't lost to a blip and nothing doubles. It used to give up
+// after 6 seconds. Anything else (no room on Ken, signed out) is said at once.
 const PIECE = 32 * 1024 * 1024;
+const KEEP_TRYING_MS = 5 * 60000;
+const notThrough = (e) => (e.status === undefined ? e.message !== 'signed out' : e.status >= 500 && e.status !== 507);
 async function uploadPieces(pid, file, query, onProgress) {
-  const { id } = await api(`/api/chats/${pid}/uploads`, { json: { name: file.name, size: file.size } });
   let offset = 0;
-  while (offset < file.size) {
-    let tries = 0;
-    for (;;) {
+  // step(again): `again` is true when this isn't its first try. onProgress's second argument: it's waiting.
+  const patient = async (step) => {
+    for (let tries = 0, since = 0; ; tries++) {
       try {
-        const r = await api(`/api/chats/${pid}/uploads/${id}?offset=${offset}`, { method: 'PUT', body: file.slice(offset, offset + PIECE), timeout: 300000 });
-        offset = r.received;
-        break;
+        const r = await step(tries > 0);
+        if (tries) onProgress?.(offset / file.size, false);
+        return r;
       } catch (e) {
-        if (++tries >= 3) throw new Error(`Couldn’t finish uploading ${file.name}. ${e.message}`);
-        await new Promise((ok) => setTimeout(ok, 2000 * tries));
+        since = since || Date.now();
+        if (!notThrough(e) || Date.now() - since >= KEEP_TRYING_MS) throw new Error(`Couldn’t finish uploading ${file.name}. ${e.message}`);
+        onProgress?.(offset / file.size, true);
+        await new Promise((ok) => setTimeout(ok, Math.min(10000, 2000 * (tries + 1))));
       }
     }
-    onProgress?.(offset / file.size);
+  };
+  const { id } = await patient(() => api(`/api/chats/${pid}/uploads`, { json: { name: file.name, size: file.size } }));
+  // How much Ken has: a piece offered at the wrong place is answered with where to carry on, so an empty one asks.
+  const has = () => api(`/api/chats/${pid}/uploads/${id}?offset=-1`, { method: 'PUT', body: '' });
+  while (offset < file.size) {
+    const from = offset;
+    const r = await patient(async (again) => {
+      if (again) {
+        const now = await has();
+        if (now.received !== from) return now;
+      }
+      return api(`/api/chats/${pid}/uploads/${id}?offset=${from}`, { method: 'PUT', body: file.slice(from, from + PIECE), timeout: 300000 });
+    });
+    offset = r.received;
+    onProgress?.(offset / file.size, false);
   }
-  return (await api(`/api/chats/${pid}/uploads/${id}/done${query}`, { json: {}, timeout: 120000 })).saved || [];
+  return (await patient(() => api(`/api/chats/${pid}/uploads/${id}/done${query}`, { json: {}, timeout: 120000 }))).saved || [];
 }
 
 // fetch can't report how much it has sent, so a file upload goes through XMLHttpRequest to show a live percentage.
@@ -150,7 +169,7 @@ async function upload(pid, list, attach, onProgress) {
       done += b.size;
     }
     for (const f of big) {
-      saved.push(...await uploadPieces(pid, f, query, (part) => onProgress?.((done + part * f.size) / total)));
+      saved.push(...await uploadPieces(pid, f, query, (part, waiting) => onProgress?.((done + part * f.size) / total, waiting)));
       done += f.size;
     }
   }
@@ -844,6 +863,7 @@ function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop,
   const sendingRef = useRef(false);
   const [uploading, setUploading] = useState(0);
   const [uploaded, setUploaded] = useState(null);  // a big file's progress, 0 to 1
+  const [waiting, setWaiting] = useState(false);  // a big file's upload isn't getting through, and is trying again
   const ta = useRef(null);
   const picker = useRef(null);
   const id = useRef('c' + Math.random().toString(36).slice(2, 8)).current;
@@ -869,10 +889,10 @@ function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop,
     if (!onAttach || !list || !list.length) return;
     setUploading((n) => n + 1);
     try {
-      const saved = await onAttach([...list], setUploaded);
+      const saved = await onAttach([...list], (part, waiting) => { setUploaded(part); setWaiting(!!waiting); });
       setFiles((f) => [...new Set([...f, ...saved])]);
     } catch (e) { toast(e.message); }
-    finally { setUploading((n) => n - 1); setUploaded(null); }
+    finally { setUploading((n) => n - 1); setUploaded(null); setWaiting(false); }
   };
   useEffect(() => { if (dropped) attach(dropped); }, [dropped]);
   const send = async () => {
@@ -908,7 +928,7 @@ function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop,
     ${recording && !recorder.heard && recorder.seconds>2 && html`<div class="mic-error" role="status">No sound from your microphone.${window.kenDesktop?.microphoneSettings && html` <button class="text-action" onClick=${()=>window.kenDesktop.microphoneSettings('input')}>Check input</button>`}</div>`}
     ${voiceBusy && html`<div class="rec-keys" aria-hidden="true">Enter to send · Esc to cancel</div>`}
     ${commands.length>0 && html`<div class="command-list" role="listbox" aria-label="Chat commands">${commands.map(([name,description],i)=>html`<button role="option" aria-selected=${i===commandIndex} onClick=${()=>{setText(name+' ');ta.current.focus();}}><b>${name}</b><span>${description}</span></button>`)}</div>`}
-    ${uploading > 0 && html`<div class="upload-status" role="status">${uploaded === null ? 'Attaching files…' : uploaded >= 1 ? 'Saving on Ken…' : `Uploading… ${Math.round(uploaded * 100)}%`}${uploaded !== null && html`<div class="upload-bar"><span style=${`width:${Math.round(uploaded * 100)}%`}></span></div>`}</div>`}
+    ${uploading > 0 && html`<div class="upload-status" role="status">${uploaded === null ? 'Attaching files…' : waiting ? `Waiting for connection… ${Math.round(uploaded * 100)}% so far. It carries on by itself.` : uploaded >= 1 ? 'Saving on Ken…' : `Uploading… ${Math.round(uploaded * 100)}%`}${uploaded !== null && html`<div class="upload-bar"><span style=${`width:${Math.round(uploaded * 100)}%`}></span></div>`}</div>`}
     ${files.length > 0 && html`<div class="attached">${files.map((f) => html`<span class="filechip">${isImage(f)?html`<img src=${`/api/chats/${storageKey}/files/${encodeURIComponent(f)}`} alt=${f}/>`:Icon.file}${f}
       <button class="x" aria-label=${'Remove ' + f} onClick=${() => setFiles(files.filter((x) => x !== f))}>${Icon.close}</button></span>`)}</div>`}
     ${libItems.length > 0 && html`<div class="attached lib-attached">${libItems.map((it) => { const full = libIndex.get(it.id), pic = full && (full.thumb || libraryPicture.get(full.id)); return html`<span class="lib-chip">${pic ? html`<img src=${pic} alt=""/>` : Glyph(it.kind === 'file' ? 'file' : 'photos')}
