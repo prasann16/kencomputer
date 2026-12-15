@@ -162,7 +162,7 @@ from brains import ClaudeBrain
 from codex_brain import CodexBrain
 from engine import CREDIT_MODELS, HOME, OTHER_SKILLS, Engine, first_contact_prompt, prepare_skills
 from usage import Usage
-from web import DOWNLOADS, WebApp, share_download, use_ai
+from web import DOWNLOADS, UPLOADS, WebApp, share_download, use_ai
 from connections import Connections
 from onboarding import (Onboarding, CodexOnboarding, BrainOnboarding, drop_env, included_ai_in_use, included_ai_key,
                         included_ai_model, own_claude, save_env, use_included_ai, voice_installed)
@@ -2501,7 +2501,7 @@ async def keep_awake() -> None:
     async with httpx.AsyncClient(timeout=15) as client:
         while True:
             try:
-                busy = ENGINE.busy() or bool(ACCOUNTS and ACCOUNTS.active) or bool(DOWNLOADS) or LIBRARY_BUSY
+                busy = ENGINE.busy() or bool(ACCOUNTS and ACCOUNTS.active) or bool(DOWNLOADS) or bool(UPLOADS) or LIBRARY_BUSY
                 # talked / ai: Ken's first answer and how it thinks, for the host's funnel (counted once there).
                 ai = ACCOUNTS.providers["claude"].ai_choice() if ACCOUNTS and hasattr(ACCOUNTS.providers.get("claude"), "ai_choice") else ""
                 stats = await asyncio.to_thread(computer_stats)  # disk and memory, for the owner's fleet page

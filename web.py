@@ -148,11 +148,13 @@ VOICE_FOLLOW_UP = (
 LAST_ASKED = time.monotonic()
 OPEN_PAGES: set = set()
 DOWNLOADS: set = set()  # files going out through download links right now (a big one takes many minutes)
+UPLOADS: set = set()  # pieces of a big file coming in right now (one piece on a slow phone takes minutes)
 
 
 def quiet_seconds() -> float:
-    """How long nobody has asked this Ken anything, with no page open on it or file going out (0 while there is)."""
-    return 0.0 if OPEN_PAGES or DOWNLOADS else time.monotonic() - LAST_ASKED
+    """How long nobody has asked this Ken anything, with no page open on it or file going out or coming in (0 while
+    there is)."""
+    return 0.0 if OPEN_PAGES or DOWNLOADS or UPLOADS else time.monotonic() - LAST_ASKED
 
 
 # Hosted Ken: a file Ken made that's too big for Telegram is linked as <site>/get/<computer>/<key>/<name> (bot.py
@@ -1063,13 +1065,19 @@ class WebApp:
             data = await request.read()  # drain it; tell the browser where to carry on
             return _json({"received": have})
         size = have
-        with open(part, "ab") as f:
-            while chunk := await request.content.read(1 << 16):
-                size += len(chunk)
-                if size > info["size"]:
-                    f.truncate(have)
-                    return _json({"error": "The file sent more than it said it would."}, 400)
-                f.write(chunk)
+        # While a piece comes in Ken isn't quiet: no restart for an update in the middle of someone's video.
+        arriving = object()
+        UPLOADS.add(arriving)
+        try:
+            with open(part, "ab") as f:
+                while chunk := await request.content.read(1 << 16):
+                    size += len(chunk)
+                    if size > info["size"]:
+                        f.truncate(have)
+                        return _json({"error": "The file sent more than it said it would."}, 400)
+                    f.write(chunk)
+        finally:
+            UPLOADS.discard(arriving)
         return _json({"received": size})
 
     async def upload_finish(self, request, pid: str | None = None, attach: bool = False):
