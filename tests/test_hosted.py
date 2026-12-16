@@ -542,6 +542,21 @@ def test_browser_only_when_the_plan_has_one(monkeypatch, hosted, tmp_path):
     assert "--headless" in args and f"--executablePath={chromium}" in args and "--autoConnect" not in args
 
 
+def test_browser_can_upload_files_from_the_home_folder(monkeypatch, tmp_path):
+    """Without a folder the browser server refuses every upload outside the temp folder (a CV in Documents)."""
+    import bot
+    from pathlib import Path
+    script = tmp_path / "mcp.js"
+    script.write_text("")
+    monkeypatch.setenv("KEN_NODE", "/usr/bin/node")
+    monkeypatch.setenv("KEN_BROWSER_MCP", str(script))
+    for platform in ("", "agent37"):
+        monkeypatch.setenv("KEN_PLATFORM", platform)
+        monkeypatch.setenv("KEN_BROWSER", "1")
+        monkeypatch.setenv("KEN_CHROMIUM", str(script))
+        assert f"--workspace={Path.home()}" in bot.browser_command()["browser"]["args"]
+
+
 def test_apps_server_from_the_host(monkeypatch):
     import bot
     monkeypatch.delenv("KEN_APPS_MCP_URL", raising=False)
