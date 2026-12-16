@@ -25,7 +25,7 @@ from typing import Callable
 from aiohttp import WSMsgType, web
 
 import runtimes
-from engine import HOME, Engine, _library_on
+from engine import HOME, Engine, _library_on, settings_ai
 
 log = logging.getLogger("ken")
 FIRST_TASK = "onboarding-first-task"  # the client_id the site's welcome sends its first task with (ken-hosted onboarding.ts)
@@ -220,10 +220,10 @@ async def use_ai(engine: Engine, setup, ai: str, pid: str = HOME) -> dict:
     if ai == "credits" and not included_ai_key():
         raise ValueError("Ken AI credits aren't part of this plan.")
     if ai == "claude" and not own_claude():
-        raise ValueError("Your own Claude isn't connected. Connect it in Settings → AI first.")
+        raise ValueError(f"Your own Claude isn't connected. Connect it in {settings_ai()} first.")
     codex = getattr(setup, "providers", {}).get("codex")
     if ai == "codex" and not (codex and codex.status().get("connected")):
-        raise ValueError("Your own ChatGPT isn't connected. Connect it in Settings → AI first.")
+        raise ValueError(f"Your own ChatGPT isn't connected. Connect it in {settings_ai()} first.")
     if ai == "credits" and (told := engine.switch_to_credits(pid, asked=True)):
         engine.log_message(pid, "ken", told)
         return setup.status()
