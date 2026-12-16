@@ -800,7 +800,7 @@ async def test_a_side_answer_shows_ken_working_not_a_waiting_message(engine):
         seen["while writing"] = (engine.chat_view(HOME)["busy"], engine.chat_view(HOME)["queued"], engine.busy())
         # The reply Ken was busy with ends (as its turn does): the chat must still show Ken working.
         lock.release()
-        engine.broadcast("chat.busy", HOME, busy=bool(engine._answering.get(HOME)))
+        engine._show_working(HOME, bool(engine._answering.get(HOME)))
         seen["other reply over"] = (engine.chat_view(HOME)["busy"], engine.chat_working(HOME), engine.busy())
         assert not await engine.send_now(HOME)  # nothing is waiting
         await on_text("About 500 euros.")
@@ -815,6 +815,10 @@ async def test_a_side_answer_shows_ken_working_not_a_waiting_message(engine):
     while not live.empty():
         events.append(live.get_nowait())
     assert [e["busy"] for e in events if e["type"] == "chat.busy"] == [True, True, False]  # off only when it's answered
+    # With Ken's other reply now the last thing in the chat, the thread still says Ken is thinking.
+    kinds = [e["type"] for e in events if e["type"] in ("chat.busy", "chat.tool")]
+    assert kinds == ["chat.busy", "chat.busy", "chat.tool", "chat.busy"]
+    assert next(e for e in events if e["type"] == "chat.tool")["text"] == "Thinking…"
     assert not [e for e in events if e["type"] == "chat.queued"]
     assert engine.messages(HOME)[-1]["text"] == "About 500 euros."
     assert not engine.chat_view(HOME)["busy"] and not engine._answering and not engine.busy()

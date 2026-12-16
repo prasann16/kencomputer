@@ -1978,6 +1978,14 @@ class Engine:
         lock = self.chat_locks.get(pid)
         return bool(lock and lock.locked())
 
+    def _show_working(self, pid: str, working: bool) -> None:
+        """Tell the screens whether Ken is working in this chat. When it still is right after something of Ken's has
+        appeared (a side answer, or the reply a side answer outlasts), the thread says so too: its working line
+        otherwise hides once Ken's latest message is the last thing in the chat."""
+        self.broadcast("chat.busy", pid, busy=working)
+        if working:
+            self.broadcast("chat.tool", pid, text="Thinking…")
+
     def chat_working(self, pid: str) -> bool:
         """Busy as screens show it: a reply that became a background job shows as its pill, and the chat is free.
         A side answer being written is Ken working too."""
@@ -1994,7 +2002,7 @@ class Engine:
         self.handed[pid] = rid
         self.emit("run.created", project=pid, run=rid, title=title)
         self.emit("run.started", project=pid, run=rid)
-        self.broadcast("chat.busy", pid, busy=bool(self._answering.get(pid)))
+        self._show_working(pid, bool(self._answering.get(pid)))
         log.info("chat %s: the reply went past %ss, carrying on as background job %s", pid, TURN_BACKGROUND_AFTER, rid)
         # Its own task: the reply ending (which cancels this one) mustn't cut the naming short.
         naming = asyncio.create_task(self._name_handed(pid, rid, asked))
@@ -2095,7 +2103,7 @@ class Engine:
             self._answering[pid].remove(stop)
             if not self._answering[pid]:
                 del self._answering[pid]
-            self.broadcast("chat.busy", pid, busy=self.chat_working(pid))
+            self._show_working(pid, self.chat_working(pid))
             self.record_usage(session, pid, "chat", via=via or "app")
             with contextlib.suppress(Exception):
                 await session.close()
@@ -2310,7 +2318,7 @@ class Engine:
                 if to_background is not None:
                     to_background.cancel()
                 self._handed_back(pid, outcome, said_last[0])
-                self.broadcast("chat.busy", pid, busy=bool(self._answering.get(pid)))  # a side answer may still be going
+                self._show_working(pid, bool(self._answering.get(pid)))  # a side answer may still be going
             return outcome == 'ok'
         finally:
             if pid == HOME:
