@@ -740,6 +740,7 @@ async def test_a_new_message_while_ken_is_busy_is_answered_at_once(engine):
     lock = engine.chat_locks.setdefault(HOME, asyncio.Lock())
     await lock.acquire()
     live = engine.subscribe()
+    working = []  # what the screens heard about Ken working
 
     def told():  # what the screens heard about messages waiting to be read
         out = []
@@ -747,14 +748,17 @@ async def test_a_new_message_while_ken_is_busy_is_answered_at_once(engine):
             ev = live.get_nowait()
             if ev["type"] == "chat.queued":
                 out.append(ev["ids"])
+            if ev["type"] == "chat.busy":
+                working.append(ev["busy"])
         return out
     try:
         assert await engine.send_message(HOME, "what's 2+2?", steer=True)
         side = engine.brain.asks[-1]
         assert "You're busy in the main chat" in side["system"] and "what's 2+2?" in side["prompt"]
         assert engine.messages(HOME)[-1]["text"] == "did it" and not busy.steered  # answered, the work left alone
-        asked = next(m["id"] for m in engine.messages(HOME) if m.get("text") == "what's 2+2?")
-        assert told() == [[asked], []] and not engine.chat_view(HOME)["queued"]  # Queued until the answer, then not
+        # Ken was on it the whole time, so it never showed as waiting (Queued): the chat showed Ken working.
+        assert told() == [] and not engine.chat_view(HOME)["queued"]
+        assert working[0] is True
         assert not await engine.send_now(HOME)  # nothing waits: Send now has nothing to do
 
         async def about_the_work(prompt, on_text, on_tool=None, on_delta=None):
@@ -779,44 +783,77 @@ async def test_a_new_message_while_ken_is_busy_is_answered_at_once(engine):
     assert "you also answered these on the side" in engine.brain.asks[-1]["prompt"] and "2+2" in engine.brain.asks[-1]["prompt"]
 
 
-async def test_send_now_pressed_before_the_message_reached_the_work(engine):
-    # The side answer is still deciding whether the message is about the work. Send now pressed then is remembered:
-    # the message is read the moment it joins the work.
-    class Busy(FakeSession):
-        hurried = False
-
-        async def steer(self, prompt, taken=None):
-            self.taken = taken
-            return True
-
-        async def read_now(self):
-            self.hurried = True
-            return True
-
-    busy = Busy(engine.brain, str(engine.home_cwd), lambda: "", None)
+async def test_a_side_answer_shows_ken_working_not_a_waiting_message(engine):
+    # Owner, 2026-12-16: a message sent while Ken was sending an email said "Queued" for 21 seconds with no sign of
+    # work. Ken was answering it on the side the whole time, and the work it was "waiting" for had already finished.
+    # While a side answer is being written the chat shows Ken working, also once the other reply is over; the message
+    # is never marked as waiting, so there is no Send now that does nothing.
+    busy = FakeSession(engine.brain, str(engine.home_cwd), lambda: "", None)
     busy.busy = True
     engine.chats[HOME] = busy
     lock = engine.chat_locks.setdefault(HOME, asyncio.Lock())
     await lock.acquire()
+    live = engine.subscribe()
+    seen = {}
 
-    async def about_the_work(self, prompt, on_text, on_tool=None, on_delta=None):
-        assert engine.chat_view(HOME)["queued"]  # Queued from the moment it arrives
-        busy.read_now, real_now = None, busy.read_now  # nothing of theirs is in the work yet
-        try:
-            engine.chats[HOME] = None
-            assert await engine.send_now(HOME)
-        finally:
-            engine.chats[HOME], busy.read_now = busy, real_now
-        await on_text("STEER")
-    FakeSession.ask, real = about_the_work, FakeSession.ask
+    async def slow_answer(self, prompt, on_text, on_tool=None, on_delta=None):
+        seen["while writing"] = (engine.chat_view(HOME)["busy"], engine.chat_view(HOME)["queued"], engine.busy())
+        # The reply Ken was busy with ends (as its turn does): the chat must still show Ken working.
+        lock.release()
+        engine.broadcast("chat.busy", HOME, busy=bool(engine._answering.get(HOME)))
+        seen["other reply over"] = (engine.chat_view(HOME)["busy"], engine.chat_working(HOME), engine.busy())
+        assert not await engine.send_now(HOME)  # nothing is waiting
+        await on_text("About 500 euros.")
+    FakeSession.ask, real = slow_answer, FakeSession.ask
     try:
-        assert await engine.send_message(HOME, "stop, use the other file", steer=True)
+        assert await engine.send_message(HOME, "what do the old ones cost?", steer=True)
     finally:
         FakeSession.ask = real
+        engine.unsubscribe(live)
+    assert seen == {"while writing": (True, [], True), "other reply over": (True, True, True)}
+    events = []
+    while not live.empty():
+        events.append(live.get_nowait())
+    assert [e["busy"] for e in events if e["type"] == "chat.busy"] == [True, True, False]  # off only when it's answered
+    assert not [e for e in events if e["type"] == "chat.queued"]
+    assert engine.messages(HOME)[-1]["text"] == "About 500 euros."
+    assert not engine.chat_view(HOME)["busy"] and not engine._answering and not engine.busy()
+
+
+async def test_stop_ends_a_side_answer_and_leaves_a_background_job_alone(engine):
+    # Stop shows while a side answer is being written. It ends that answer at once (even one that hasn't started
+    # talking), nothing else picks the message up, and a reply that became a background job carries on.
+    class Job(FakeSession):
+        interrupted = False
+
+        async def interrupt(self):
+            self.interrupted = True
+
+    job = Job(engine.brain, str(engine.home_cwd), lambda: "", None)
+    job.busy = True
+    engine.chats[HOME] = job
+    engine.handed[HOME] = "run-1"
+    lock = engine.chat_locks.setdefault(HOME, asyncio.Lock())
+    await lock.acquire()
+    started = asyncio.Event()
+
+    async def never_answers(self, prompt, on_text, on_tool=None, on_delta=None):
+        started.set()
+        await asyncio.sleep(60)
+    FakeSession.ask, real = never_answers, FakeSession.ask
+    try:
+        sending = asyncio.ensure_future(engine.send_message(HOME, "and the weather?", steer=True))
+        await asyncio.wait_for(started.wait(), 2)
+        assert engine.chat_view(HOME)["busy"]
+        assert await engine.stop_chat(HOME)
+        assert await asyncio.wait_for(sending, 2)
+    finally:
+        FakeSession.ask = real
+        engine.handed.pop(HOME, None)
         lock.release()
-    assert busy.hurried
-    busy.taken()
-    assert not engine.queued and not engine._hurry
+    assert not job.interrupted  # the background job wasn't touched
+    assert not engine.chat_view(HOME)["busy"] and not engine.queued and not engine._answering
+    assert engine.messages(HOME)[-1]["text"] == "and the weather?"  # no answer, and no second try behind their back
 
 
 

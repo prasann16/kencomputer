@@ -608,7 +608,7 @@ class Engine:
         self.run_sessions: dict[str, object] = {}
         self._aside: dict[str, list[str]] = {}  # answered on the side while the chat was busy, for the chat to hear next
         self.queued: dict[str, list[int]] = {}  # chat → their messages Ken hasn't read yet: it was busy when they came
-        self._hurry: set[str] = set()  # chats where they pressed Send now before the message had reached the work
+        self._answering: dict[str, list[asyncio.Event]] = {}  # chat → side answers being written now (set one to stop it)
         self._last_start = 0.0  # when the last background job started (monotonic)
         self._bg: list[asyncio.Task] = []
         # The phone message behind the turn in progress, and behind each run/approval it started, so
@@ -710,7 +710,7 @@ class Engine:
     def busy(self) -> bool:
         if any(not t.done() for t in self.run_tasks.values()):
             return True
-        return any(lock.locked() for lock in self.chat_locks.values())
+        return any(lock.locked() for lock in self.chat_locks.values()) or any(self._answering.values())
 
     # ------------------------------------------------------------------- events
 
@@ -1979,8 +1979,9 @@ class Engine:
         return bool(lock and lock.locked())
 
     def chat_working(self, pid: str) -> bool:
-        """Busy as screens show it: a reply that became a background job shows as its pill, and the chat is free."""
-        return self.chat_busy(pid) and pid not in self.handed
+        """Busy as screens show it: a reply that became a background job shows as its pill, and the chat is free.
+        A side answer being written is Ken working too."""
+        return (self.chat_busy(pid) and pid not in self.handed) or bool(self._answering.get(pid))
 
     async def _hand_off(self, pid: str, asked: str) -> None:
         """The reply has gone on for TURN_BACKGROUND_AFTER: from now on it's a background job of this chat."""
@@ -1993,7 +1994,7 @@ class Engine:
         self.handed[pid] = rid
         self.emit("run.created", project=pid, run=rid, title=title)
         self.emit("run.started", project=pid, run=rid)
-        self.broadcast("chat.busy", pid, busy=False)
+        self.broadcast("chat.busy", pid, busy=bool(self._answering.get(pid)))
         log.info("chat %s: the reply went past %ss, carrying on as background job %s", pid, TURN_BACKGROUND_AFTER, rid)
         # Its own task: the reply ending (which cancels this one) mustn't cut the naming short.
         naming = asyncio.create_task(self._name_handed(pid, rid, asked))
@@ -2047,7 +2048,9 @@ class Engine:
 
     async def _reply_aside(self, pid: str, text: str, body: str, via: str | None, listener) -> bool:
         """Answer a new message in a second session while the chat is busy; the work in progress carries on and reports
-        back as usual. False when the message is about that work (the chat then takes it) or no answer came."""
+        back as usual. False when the message is about that work (the chat then takes it) or no answer came.
+        While it's being written the chat shows Ken working (not a waiting message: Ken is on it), also after the
+        work in progress has finished or become a background job. Stop ends it (True: nothing else takes the message)."""
         context = "\n".join(f"{m['role']}: {m.get('text', '')[:2000]}" for m in self.messages(pid, limit=12))
         note = ("\n\n=== You're busy in the main chat ===\nYou are still working on an earlier request there; that work "
                 "carries on and reports back by itself. They've just written something new: answer it here, now, fully. "
@@ -2060,25 +2063,43 @@ class Engine:
             cwd=str(cwd), system=lambda: self.system(pid) + note, model_fn=lambda: self.model_for(pid),
             mcp_fn=lambda: self.agent_tools(pid), env_fn=lambda: self._session_env(pid))
         said: list[str] = []
+        stop = asyncio.Event()
+        self._answering.setdefault(pid, []).append(stop)
+        self.broadcast("chat.busy", pid, busy=True)
 
         async def on_text(t: str) -> None:
             t = self.mask(pid, t)
-            if t.strip() in ("STEER", "NOTHING_TO_SAY"):
+            if stop.is_set() or t.strip() in ("STEER", "NOTHING_TO_SAY"):
                 return
             said.append(t)
             self.log_message(pid, "ken", t, **({"via": via} if via else {}))
             if listener is not None:
                 await listener(t)
 
+        ask = asyncio.ensure_future(until_idle(session, session.ask(
+            f"Recent conversation (context):\n{context}\n\n{time.strftime('%a %d %b %H:%M')}, "
+            f"{WHERE.get(via, 'from them')}. Their new message:\n{body}", on_text)))
+        stopped = asyncio.ensure_future(stop.wait())
         try:
-            await until_idle(session, session.ask(
-                f"Recent conversation (context):\n{context}\n\n{time.strftime('%a %d %b %H:%M')}, "
-                f"{WHERE.get(via, 'from them')}. Their new message:\n{body}", on_text))
+            await asyncio.wait({ask, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            if ask.done():
+                ask.result()
         except Exception as e:
             log.warning("side reply for %s failed: %s", pid, e)
         finally:
+            for t in (ask, stopped):  # Stop pressed (or Ken closing): the answer isn't waited for
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(ask, stopped, return_exceptions=True)
             self.record_usage(session, pid, "chat", via=via or "app")
-            await session.close()
+            with contextlib.suppress(Exception):
+                await session.close()
+            self._answering[pid].remove(stop)
+            if not self._answering[pid]:
+                del self._answering[pid]
+            self.broadcast("chat.busy", pid, busy=self.chat_working(pid))
+        if stop.is_set():
+            return True
         if said:
             self._aside.setdefault(pid, []).append(f"they: {text[:2000]}\nyou: {' '.join(said)[:2000]}")
         return bool(said)
@@ -2149,16 +2170,15 @@ class Engine:
         session = self.chats.get(pid)
         if steer and lock.locked() and session is not None and session.busy:
             # Ken is busy with something: a new message is answered at once on the side, so the chat never makes them
-            # wait. One about the work in progress joins that work instead, the way Claude Code takes messages.
-            # Until Ken has read it, it shows as Queued (with Send now) on their screens.
+            # wait: the chat shows Ken working on it (owner, 2026-12-16: it said Queued for 21 seconds with no sign of
+            # work while the side answer was being written). One about the work in progress joins that work instead,
+            # the way Claude Code takes messages: only then is it waiting, and shows as Queued (with Send now) until
+            # Ken has read it.
+            if text.strip() and await self._reply_aside(pid, text, body, via, listener):
+                return True
             self._queue(pid, message_id, True)
             read = lambda: self._queue(pid, message_id, False)  # noqa: E731
-            if text.strip() and await self._reply_aside(pid, text, body, via, listener):
-                read()
-                return True
             if await session.steer(f"(Sent while you were working, {WHERE.get(via, 'from them')}.)\n{body}", read):
-                if pid in self._hurry:  # they pressed Send now while the side answer was still deciding
-                    await session.read_now()
                 return True
         await lock.acquire()
         self._queue(pid, message_id, False)  # its own turn starts: Ken is reading it
@@ -2289,7 +2309,7 @@ class Engine:
                 if to_background is not None:
                     to_background.cancel()
                 self._handed_back(pid, outcome, said_last[0])
-                self.broadcast("chat.busy", pid, busy=False)
+                self.broadcast("chat.busy", pid, busy=bool(self._answering.get(pid)))  # a side answer may still be going
             return outcome == 'ok'
         finally:
             if pid == HOME:
@@ -2514,7 +2534,6 @@ class Engine:
             self.queued[pid] = ids
         else:
             self.queued.pop(pid, None)
-            self._hurry.discard(pid)
         self.broadcast("chat.queued", pid, ids=ids)
 
     async def send_now(self, pid: str) -> bool:
@@ -2524,14 +2543,17 @@ class Engine:
         if not self.queued.get(pid):
             return False
         s = self.chats.get(pid)
-        if s is None or not await s.read_now():
-            self._hurry.add(pid)  # not in the work yet (the side answer is deciding): it's read the moment it gets there
-        return True
+        return s is not None and await s.read_now()
 
     async def stop_chat(self, pid: str) -> bool:
+        # A side answer being written stops too. A reply that became a background job is stopped from its pill, not
+        # from the chat: Stop showing for a side answer must not end that job.
+        answering = self._answering.get(pid, [])
+        for stop in answering:
+            stop.set()
         s = self.chats.get(pid)
-        if s is None or not s.busy:
-            return False
+        if s is None or not s.busy or (answering and pid in self.handed):
+            return bool(answering)
         try:
             await s.interrupt()
         except Exception:
