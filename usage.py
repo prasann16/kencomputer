@@ -23,7 +23,15 @@ from typing import Callable
 log = logging.getLogger("ken")
 
 WINDOW_NAMES = {"five_hour": "5 hour", "seven_day": "weekly", "monthly": "monthly", "seven_day_opus": "weekly Opus",
-                "seven_day_sonnet": "weekly Sonnet", "overage": "extra usage"}
+                "seven_day_sonnet": "weekly Sonnet", "overage": "extra usage", "seven_day_overage_included": "weekly extra usage"}
+
+
+def window_name(name: str) -> str:
+    """A window as people say it. One Claude adds later still reads as words, never seven_day_something."""
+    if name in WINDOW_NAMES:
+        return WINDOW_NAMES[name]
+    words = name.replace("seven_day", "weekly").replace("five_hour", "5 hour").replace("overage", "extra usage")
+    return " ".join(words.replace("_", " ").split())
 PLAN_NAMES = {"claude": "Claude", "codex": "ChatGPT"}
 WARN_AT = 90  # % of a window used when Ken gives the heads-up
 LOW_MEMORY_FOR = 120  # seconds memory must stay critical before Ken says so (a short spike isn't news)
@@ -318,7 +326,7 @@ class Usage:
                 if near_limit(w, now) and said.get(f"{plan}:{name}") != w.get("resets_at"):
                     said[f"{plan}:{name}"] = w.get("resets_at")
                     used = f"{w['pct']:.0f}%" if w.get("pct") is not None else "nearly all"
-                    window = WINDOW_NAMES.get(name, name)
+                    window = window_name(name)
                     self.say(f"Heads-up: you've used {used} of your {PLAN_NAMES[plan]} plan's {window} limit. "
                              f"It resets {when(w.get('resets_at'), now)}.")
             self.save(state)
@@ -333,7 +341,7 @@ class Usage:
         for plan in PLAN_NAMES:
             windows = state.get(plan, {})
             order = sorted(windows, key=lambda k: list(WINDOW_NAMES).index(k) if k in WINDOW_NAMES else 99)
-            out[plan] = [{"label": WINDOW_NAMES.get(n, n).capitalize(), "pct": w.get("pct"), "resets_at": w.get("resets_at"),
+            out[plan] = [{"label": window_name(n).capitalize(), "pct": w.get("pct"), "resets_at": w.get("resets_at"),
                           "reset": when(w.get("resets_at"), now), "near": near_limit(w, now)}
                          for n in order if (w := windows[n]) and not (w.get("resets_at") and w["resets_at"] <= now)]
         return out
@@ -355,7 +363,7 @@ class Usage:
             lines.append(f"No reading yet. {plan} reports it as you chat, so ask again after a reply.")
         for name in sorted(windows, key=lambda k: list(WINDOW_NAMES).index(k) if k in WINDOW_NAMES else 99):
             w = windows[name]
-            label = WINDOW_NAMES.get(name, name).capitalize()
+            label = window_name(name).capitalize()
             if w.get("resets_at") and w["resets_at"] <= now:
                 lines.append(f"{label}: reset at {when(w['resets_at'], now)}")
                 continue

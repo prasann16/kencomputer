@@ -282,3 +282,12 @@ def test_shared_browser_memory_is_never_counted_past_the_computers_own(monkeypat
     assert usage.ken_memory() == 4 * GB
     monkeypatch.setattr(usage, "_own_share", lambda pid, rss: rss // 10)  # Linux: each one's real share
     assert usage.ken_memory() < 2 * GB
+
+
+def test_every_window_reads_as_words():
+    # 2026-12-16: Settings → AI showed "Seven_day_overage_included" from a window Claude added.
+    from usage import window_name
+    assert window_name("seven_day_overage_included") == "weekly extra usage"
+    assert window_name("seven_day_something_new") == "weekly something new"
+    assert window_name("five_hour") == "5 hour"
+    assert "_" not in window_name("a_b_c")
