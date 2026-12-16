@@ -888,3 +888,8 @@ ol.conn-steps li { margin: 2px 0; }
 .txt .connect-card img { width: 22px; height: 22px; border-radius: 5px; flex: none; }
 .txt .connect-name { font-weight: 600; font-size: var(--text-sm); margin-right: var(--s2); }
 .txt .connect-card .connect-app { min-height: 30px; padding: 0 14px; border: 1px solid var(--ink); border-radius: var(--r-pill); background: var(--ink); color: var(--bg); font-size: var(--text-sm); }
+
+/* The top bar's AI menu with something wrong (app.js ModelPicker): a small red dot just before its name, a link to
+   Settings → Plan & AI (its title says what's wrong). */
+.ai-pick { display: inline-flex; align-items: center; }
+.ai-warn { order: -1; flex: none; width: 8px; height: 8px; margin-right: 2px; border-radius: 50%; background: var(--danger); }

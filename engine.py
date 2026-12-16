@@ -246,8 +246,10 @@ def auto_credits() -> bool:
 
 
 def settings_ai(via: str | None = None) -> str:
-    """Where they switch AI: Settings → AI, which from Telegram is on the site."""
-    return "Settings → AI on kencomputer.dev" if via == "telegram" else "Settings → AI"
+    """Where they switch AI: Settings → AI, which from Telegram is on the site. On Ken's site the AI and the plan are
+    one tab, "Plan & AI" (KEN_PLATFORM: Ken in the cloud, as web.hosted_web)."""
+    where = "Settings → Plan & AI" if os.environ.get("KEN_PLATFORM") else "Settings → AI"
+    return f"{where} on kencomputer.dev" if via == "telegram" else where
 
 
 def friendly_error(e: BaseException, brain: str) -> str:
@@ -570,6 +572,7 @@ class Engine:
         self.brains = brains or {brain.name: brain}
         self.model_choices = None  # async backend -> available model IDs
         self.plan_limits = None  # () -> {"claude": [window...], "codex": [...]}: Settings → AI's meters
+        self._warned: dict[str, str] = {}  # chat → the top bar's last AI warning (ai_warning), to say when it changes
         self.limit_resets = None  # backend -> "15:00" when a plan that hit its limit opens again, or ""
         self.connected_apps = None  # Ken in the cloud: () -> "apps connected right now: Gmail, Outlook" (bot.py, apps.py)
         self.apps_changed = None  # () -> None: they just connected an app, so the next message asks again
@@ -1847,6 +1850,24 @@ class Engine:
             return self.credits_choice() or credits
         return self.model_choice(pid) or getattr(self.brain_for(pid), "model_fn", lambda: "")()
 
+    def ai_warning(self, pid: str) -> str:
+        """The dot on the top bar's AI menu: their own Claude or ChatGPT, the one this chat runs on, near or at one of
+        its limits, in a line ("" when all is well). Read from replies, so it costs nothing. Ken AI credits running low
+        is the site's to say (its usage), so the screens add that themselves; Telegram gets the heads-up message."""
+        backend = self.backend(pid)
+        if not self.plan_limits or (self.credits_model and self.credits_model(backend)):
+            return ""
+        try:
+            windows = (self.plan_limits() or {}).get(backend, [])
+        except Exception:
+            return ""
+        name = {"claude": "Claude", "codex": "ChatGPT"}.get(backend, backend)
+        for w in windows:
+            if w.get("near"):
+                hit = (w.get("pct") or 0) >= 100
+                return f"Your {name} {'hit' if hit else 'is near'} its {str(w.get('label', '')).lower()} limit."
+        return ""
+
     async def runtime(self, pid: str) -> dict:
         """The chat's brain and model, and what the model menu may offer: only the AI Ken can run on now (never models
         from an account that isn't connected), and on Ken AI credits only their model ("credits": true)."""
@@ -1857,6 +1878,9 @@ class Engine:
         usable = self.usable_brains() if self.usable_brains else list(self.brains)
         out = {"backend": backend, "current": current, "choices": choices,
                "providers": [b for b in self.brains if b in usable] or [backend], "credits": bool(credits)}
+        if warn := self.ai_warning(pid):
+            out["warn"] = warn
+        self._warned[pid] = warn
         from onboarding import included_ai_key, own_claude
         if included_ai_key():
             # A plan with Ken AI credits: the top bar says which AI this chat is on and switches between them. "ai":
@@ -2319,6 +2343,10 @@ class Engine:
                     to_background.cancel()
                 self._handed_back(pid, outcome, said_last[0])
                 self._show_working(pid, bool(self._answering.get(pid)))  # a side answer may still be going
+                # The reply brought a new reading of their plan's limits: the top bar's dot follows (ai_warning).
+                if (warn := self.ai_warning(pid)) != self._warned.get(pid, ""):
+                    self._warned[pid] = warn
+                    self.broadcast("chat.runtime", pid, backend=backend)
             return outcome == 'ok'
         finally:
             if pid == HOME:

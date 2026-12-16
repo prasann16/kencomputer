@@ -1086,3 +1086,47 @@ async def test_an_upload_appears_in_the_chat_only_once_it_has_all_arrived(engine
     if os.name != "nt" and os.geteuid() != 0:
         with pytest.raises(PermissionError):
             open(files / "clip.mp4", "wb")  # nothing can write over what they sent
+
+
+
+async def test_the_top_bar_warns_when_their_own_plan_is_near_a_limit(engine):
+    # 2026-12-16: the owner wanted the chat's top bar to say when something's wrong with the AI it runs on, not to
+    # always show "connected". Ken's word: their own Claude near or at a limit, read from replies.
+    def drain(q):
+        out = []
+        while not q.empty():
+            out.append(q.get_nowait())
+        return out
+    engine.brain.name = "claude"
+    limits = {"claude": [{"label": "5 hour", "pct": 40, "near": False}, {"label": "Weekly", "pct": 93, "near": True}]}
+    engine.plan_limits = lambda: limits
+    events = engine.subscribe()
+
+    # On Ken AI credits their own plan's limits don't matter to this chat: no warning from Ken (the site's usage says
+    # when credits run low).
+    engine.credits_model = lambda backend: "claude-haiku"
+    assert "warn" not in await engine.runtime(HOME)
+    engine.credits_model = None
+
+    assert (await engine.runtime(HOME))["warn"] == "Your Claude is near its weekly limit."
+    limits["claude"][1].update(pct=100)
+    assert engine.ai_warning(HOME) == "Your Claude hit its weekly limit."
+
+    # A reply that brings a new reading tells the screens to look again (chat.runtime), once.
+    limits["claude"][1].update(pct=50, near=False)
+    drain(events)
+    await engine.send_message(HOME, "hi")
+    assert len([e for e in drain(events) if e["type"] == "chat.runtime"]) == 1
+    assert "warn" not in await engine.runtime(HOME)
+    await engine.send_message(HOME, "again")
+    assert not [e for e in drain(events) if e["type"] == "chat.runtime"]
+
+
+def test_on_kens_site_the_ai_lives_in_the_plan_tab(monkeypatch):
+    # Settings on Ken's site has one "Plan & AI" tab (2026-12-16); the Mac keeps its AI tab.
+    from engine import settings_ai
+    monkeypatch.delenv("KEN_PLATFORM", raising=False)
+    assert settings_ai() == "Settings → AI"
+    monkeypatch.setenv("KEN_PLATFORM", "agent37")
+    assert settings_ai() == "Settings → Plan & AI"
+    assert settings_ai("telegram") == "Settings → Plan & AI on kencomputer.dev"
