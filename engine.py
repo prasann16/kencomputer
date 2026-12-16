@@ -2091,13 +2091,14 @@ class Engine:
                 if not t.done():
                     t.cancel()
             await asyncio.gather(ask, stopped, return_exceptions=True)
-            self.record_usage(session, pid, "chat", via=via or "app")
-            with contextlib.suppress(Exception):
-                await session.close()
+            # The answer is on their screens: Ken stops showing as working now, not after the session has closed.
             self._answering[pid].remove(stop)
             if not self._answering[pid]:
                 del self._answering[pid]
             self.broadcast("chat.busy", pid, busy=self.chat_working(pid))
+            self.record_usage(session, pid, "chat", via=via or "app")
+            with contextlib.suppress(Exception):
+                await session.close()
         if stop.is_set():
             return True
         if said:
