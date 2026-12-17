@@ -543,6 +543,13 @@ def _temp_roots() -> list[Path]:
     return list(roots)
 
 
+# A picture, video, sound or document Ken made for them: it opens wherever in Ken's folder Ken saved it (a folder of its
+# own choosing, like ~/.ken/files). Keys and settings are never one of these.
+MADE_FOR_THEM = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".svg", ".mp4", ".mov", ".webm", ".m4v", ".mp3",
+                 ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt",
+                 ".pptx", ".key", ".pages", ".numbers"}
+
+
 def _owned(p: Path) -> bool:
     """Made by this user (Ken runs as them), not someone else's file in a shared temp folder."""
     getuid = getattr(os, "getuid", None)
@@ -1129,8 +1136,9 @@ class Engine:
 
     def shared_file(self, ref: str) -> Path:
         """A file or folder Ken named in the chat, if it's one they may open: anything in Ken's work, inbox,
-        outbox or agents, in their own home outside hidden folders, or a file Ken made in the temp folder (a quick
-        picture it shows, like a before/after; else the chat shows an empty box). Never Ken's keys or settings."""
+        outbox or agents, in their own home outside hidden folders, a picture, video or document anywhere in Ken's folder,
+        or a file Ken made in the temp folder (a quick picture it shows, like a before/after; else the chat shows an
+        empty box). Never Ken's keys or settings."""
         ref = ref.strip().strip("`").removeprefix("file://")
         p = Path(os.path.expanduser(ref))
         tries = [p] if p.is_absolute() else [self.home_cwd / p, self.home / p]
@@ -1145,6 +1153,9 @@ class Engine:
                 return r
             if r.is_relative_to(user) and not r.is_relative_to(ken) and not any(
                     part.startswith(".") for part in r.relative_to(user).parts):
+                return r
+            if r.is_file() and r.is_relative_to(ken) and r.suffix.lower() in MADE_FOR_THEM and not any(
+                    part.startswith(".") for part in r.relative_to(ken).parts):
                 return r
             if r.is_file() and not r.is_relative_to(ken) and _owned(r) and any(
                     r.is_relative_to(t) and not any(part.startswith(".") for part in r.relative_to(t).parts)
