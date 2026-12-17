@@ -678,7 +678,15 @@ def test_files_named_in_chat_open_but_never_keys_or_hidden_folders(engine, tmp_p
         assert engine.shared_file(quick.name) == Path(quick.name).resolve()
     finally:
         os.unlink(quick.name)
+    logo = engine.home / "files" / "logo.png"  # a folder Ken picked itself: the picture still shows in the chat
+    logo.parent.mkdir()
+    logo.write_bytes(b"png")
+    assert engine.shared_file(str(logo)) == logo.resolve()
+    (engine.home / "files" / "notes.json").write_text("{}")
+    (engine.home / ".hidden").mkdir()
+    (engine.home / ".hidden" / "pic.png").write_bytes(b"png")
     for bad in ("~/.ssh/id_rsa", str(engine.home / ".env"), str(engine.keys_dir(HOME) / "keys.json"),
+                str(engine.home / "files" / "notes.json"), str(engine.home / ".hidden" / "pic.png"),
                 "reports/../../.env", "/etc/hosts", "missing.md"):
         with pytest.raises(KeyError):
             engine.shared_file(bad)
