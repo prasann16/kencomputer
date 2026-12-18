@@ -572,6 +572,15 @@ def library_note(items: list[dict]) -> str:
     return f"They attached {len(items)} from their Library: {said}. Get them with the Library commands."
 
 
+def working_file(f: Path) -> bool:
+    """Ken's own notes on a video or recording, saved next to it while it works (voice.captions): every word's timing,
+    and the subtitles of a clip in the same folder. Not something it made for them: they showed as files in the chat
+    while a video was edited (owner, 2026-12-18). Still there for Ken, and a reply that names one still shows it."""
+    if f.name.endswith(".words.json"):
+        return True
+    return f.suffix.lower() == ".srt" and any(f.with_suffix(ext).exists() for ext in (".mov", ".MOV", ".mp4", ".MP4", ".m4v", ".webm", ".m4a", ".mp3", ".wav"))
+
+
 class Engine:
     def __init__(self, home: Path, brain: Brain, *, brains: dict[str, Brain] | None = None) -> None:
         self.home = Path(home)
@@ -1115,7 +1124,7 @@ class Engine:
             return []
         items = [
             {"name": f.name, "size": f.stat().st_size, "mtime": f.stat().st_mtime}
-            for f in d.iterdir() if f.is_file() and not f.name.startswith(".")
+            for f in d.iterdir() if f.is_file() and not f.name.startswith(".") and not working_file(f)
         ]
         return sorted(items, key=lambda f: -f["mtime"])
 

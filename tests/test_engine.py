@@ -1138,3 +1138,15 @@ def test_on_kens_site_the_ai_lives_in_the_plan_tab(monkeypatch):
     monkeypatch.setenv("KEN_PLATFORM", "agent37")
     assert settings_ai() == "Settings → Plan & AI"
     assert settings_ai("telegram") == "Settings → Plan & AI on kencomputer.dev"
+
+
+def test_ken_s_working_notes_on_a_video_never_show_as_files_in_the_chat(engine):
+    """Editing a video, Ken saves its words' timing and subtitles next to it: they showed in the chat as two loose
+    files (owner, 2026-12-18). A subtitle file on its own is something made for them, and still shows."""
+    agent = engine.create_agent("Brand")
+    d = engine.files_dir(agent["id"])
+    d.mkdir(parents=True, exist_ok=True)
+    for name in ("IMG_6803.MOV", "IMG_6803.srt", "IMG_6803.words.json", "talk.srt", "notes.json"):
+        (d / name).write_text("x")
+    assert sorted(f["name"] for f in engine.list_files(agent["id"])) == ["IMG_6803.MOV", "notes.json", "talk.srt"]
+    assert (d / "IMG_6803.words.json").exists() and (d / "IMG_6803.srt").exists()
