@@ -2802,6 +2802,13 @@ class Engine:
         if pid != HOME:
             pid = self.find_agent(pid) or pid
             self.get_agent(pid)
+        if kind == "canvas_show":  # a page Ken drew to show them something (canvas.py), live in the chat
+            cid = str(req.get("id", ""))
+            if not re.fullmatch(r"[0-9a-f]{16}", cid) or not (self.home / "canvas" / f"{cid}.html").is_file():
+                raise ValueError("there's no such canvas")
+            title = " ".join(str(req.get("title") or "").split())[:120] or "Canvas"
+            self.log_message(pid, "ken", title, canvas={"id": cid, "title": title}, via="canvas")
+            return
         if kind == "library_show":  # Ken showing the photos or clips it picked from their Library, in the chat
             items = clean_library(req.get("items"))
             if items:

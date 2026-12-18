@@ -1137,6 +1137,27 @@ class WebApp:
             path = self._stored(await self._preview(path), [request.query.get("path", "")])
         return self._serve(path, download="download" in request.query)
 
+    async def canvas_page(self, request):
+        """A page Ken drew (canvas.py), as data the chat shows walled in: never served as a page itself."""
+        import canvas
+        try:
+            page = canvas.read(self.engine.home, request.match_info["cid"])
+        except KeyError:
+            return _json({"error": "This canvas is gone."}, 404)
+        return _json({"html": page})
+
+    async def canvas_frame(self, request):
+        """The same page on an address of its own, for the web app's frame (a page written into a frame would take on
+        the app's own rules, which stop its scripts): walled in by the browser, framed only by Ken's app."""
+        import canvas
+        try:
+            page = canvas.read(self.engine.home, request.match_info["cid"])
+        except KeyError:
+            return web.Response(text="This canvas is gone.", status=404, content_type="text/plain")
+        return web.Response(text=page, content_type="text/html", headers={
+            "Content-Security-Policy": canvas.PAGE_POLICY, "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer", "Cache-Control": "private, max-age=3600"})
+
     async def reel_shared(self, request):
         """A reel preview link sent before previews were removed (2026-12-02): the site shows "this link has expired"."""
         return _json({"error": "This link has expired."}, 404)
@@ -1739,6 +1760,8 @@ class WebApp:
         r.add_get("/api/chats/{pid}/files/{name}", self.download)
         r.add_post("/api/open", self.open_file)
         r.add_get("/api/file", self.shared_file)
+        r.add_get("/api/canvas/{cid}", self.canvas_page)
+        r.add_get("/api/canvas/{cid}/page", self.canvas_frame)
         r.add_get("/api/poster", self.poster)
         r.add_get("/api/watching", self.watching)
         r.add_get("/api/reel-shared/{key}/{path:.*}", self.reel_shared)

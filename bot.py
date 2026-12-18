@@ -113,6 +113,13 @@ if sys.argv[1:2] == ["--library"]:  # hosted Ken: their Library of photos and vi
     import library
     raise SystemExit(library.main(sys.argv[2:], Path(os.environ.get("KEN_HOME", str(Path.home() / ".ken")))))
 
+if sys.argv[1:2] == ["--canvas"]:  # Ken drawing something for them, live in the chat (canvas.py)
+    import os
+    from pathlib import Path
+
+    import canvas
+    raise SystemExit(canvas.main(sys.argv[2:], Path(os.environ.get("KEN_HOME", str(Path.home() / ".ken")))))
+
 if sys.argv[1:2] == ["--roll"]:  # hosted Ken: their phone's camera roll, by day; the phone uploads what Ken picks (roll.py)
     import roll
     raise SystemExit(roll.main(sys.argv[2:]))
@@ -1130,7 +1137,7 @@ def agent_tools_prompt(only) -> str:
     """What an agent's built-in tools add to its instructions."""
     # Their Library is theirs, not Ken's: every agent can search it (a Personal brand agent asked for clips they'd put there).
     return "\n\n".join(x for x in (browser_prompt() if "browser" in only else "", agent_apps_prompt(), video_prompt(), library_prompt(),
-                                     CONNECTIONS.prompt(only)) if x)
+                                     canvas_prompt(), CONNECTIONS.prompt(only)) if x)
 
 
 def agent_apps_prompt() -> str:
@@ -1180,6 +1187,7 @@ def build_system() -> str:
         log.warning("agent listing failed: %s", e)
     if library_prompt():
         system += "\n\n" + library_prompt()
+    system += "\n\n" + canvas_prompt()
     pending = unresolved_setup()
     if pending:
         system += f"\n\n=== setup items still unresolved ({SETUP_FILE}) ===\n" + ", ".join(pending) + "\n=== end setup ==="
@@ -2585,6 +2593,19 @@ def library_since(since: float) -> str:
     return f"new in their Library since this chat last spoke: {what} (`{KEN_CMD} --library find --added-since {day}` lists them)"
 
 
+def canvas_prompt() -> str:
+    return (
+        "SHOWING THEM: when something is easier to see than to read (how to make or fix a thing, the steps of a process, "
+        "a layout, a diagram, a plan, a comparison, an idea that moves), show it on a canvas instead of a wall of text. "
+        "Write one self-contained HTML page (inline CSS, JavaScript, SVG, canvas; animation and buttons work; libraries "
+        "and fonts load from a CDN over https; it can't fetch data or load files from this computer, so put a picture "
+        f"in as a data: URL), then run `{KEN_CMD} --canvas show <page.html> <title>`. It appears live in their chat (the "
+        "web and the phone app, with a full-screen button; a picture of it on Telegram), in a card that already shows "
+        "your title above it, as wide as the chat (about 700px on a computer, the phone's width on a phone), and as tall "
+        "as the page. Your reply can then stay short."
+    )
+
+
 def library_prompt() -> str:
     if not LIBRARY_ON:
         return ""
@@ -2782,6 +2803,8 @@ async def notify_telegram(app) -> None:
                 mark = "✓" if ev.get("status") == "done" else "✕"
                 await send_outbound(app.bot, f"{mark} {name} · {ev.get('title', '')}\n{(ev.get('summary') or '')[:600]}",
                                     reply_to=ev.get("origin"), quiet=hush)
+            elif ev["type"] == "message" and ev.get("project") == HOME and ev.get("role") == "ken" and ev.get("canvas"):
+                await send_canvas(app.bot, ev["canvas"], quiet=hush)  # a page Ken drew: its picture
             elif ev["type"] == "message" and ev.get("project") == HOME and ev.get("role") == "ken" and ev.get("library"):
                 await send_library(app.bot, ev["library"], quiet=hush)  # Ken showing photos from their Library
             elif ev["type"] == "message" and ev.get("project") == HOME and ev.get("via") in ("app", "background"):
@@ -2798,6 +2821,25 @@ async def notify_telegram(app) -> None:
                     await flush_outbox(app.bot, ALLOWED_USER_ID, quiet)  # files Ken made for it come along
         except Exception as e:
             log.warning("telegram notify failed: %s", e)
+
+
+async def send_canvas(bot, shown: dict, quiet: bool = False) -> None:
+    """A page Ken drew, on Telegram: a picture of it (Telegram can't show a page), and where to see it live."""
+    import canvas
+    title = str(shown.get("title") or "Canvas")
+    out = KEN_HOME / "work" / "canvas-tg" / f"{shown.get('id')}.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if await asyncio.to_thread(canvas.picture, KEN_HOME, str(shown.get("id")), out):
+            with open(out, "rb") as fh:
+                await bot.send_photo(ALLOWED_USER_ID, fh, caption=f"{title}\nOpen the Ken app to see it live.",
+                                     disable_notification=quiet)
+        else:  # no browser on this computer to take its picture: the page itself, which opens in a browser
+            page = canvas.read(KEN_HOME, str(shown.get("id")))
+            await bot.send_document(ALLOWED_USER_ID, page.encode(), filename=f"{re.sub(r'[^A-Za-z0-9 _-]', '', title)[:60] or 'canvas'}.html",
+                                    caption=title, disable_notification=quiet)
+    finally:
+        out.unlink(missing_ok=True)
 
 
 async def send_library(bot, items: list[dict], quiet: bool = False) -> None:
