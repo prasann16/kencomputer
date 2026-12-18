@@ -142,6 +142,17 @@ a.clear-button { text-decoration: none; }
 .file-link code { text-decoration: inherit; }
 .msg blockquote { margin: var(--s2) 0; padding-left: var(--s3); border-left: 3px solid var(--line-strong); }
 .msg-media { margin-top: var(--s3); }
+.msg-body:has(.canvas-card) { flex: 1; }  /* a canvas takes the chat's width; a message hugs its words */
+.canvas-card { width: 100%; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card); }
+.canvas-head { display: flex; align-items: center; gap: var(--s2); min-height: 44px; padding: 0 var(--s2) 0 var(--s4); }
+.canvas-head b { flex: 1; min-width: 0; overflow: hidden; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+/* The drawing sits inside the card with room around it, short enough that the card's title stays in view. */
+.canvas-card > .canvas-frame { margin: 0 var(--s3) var(--s3); width: calc(100% - 2 * var(--s3)); border-radius: var(--r-sm, 10px); }
+.canvas-frame { display: block; width: 100%; height: 320px; max-height: max(240px, calc(100vh - 340px)); border: 0; background: #fff; }
+.canvas-note { margin: 0; padding: var(--s6) var(--s4); color: var(--muted); }
+.canvas-full { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; background: var(--card); }
+.canvas-full .canvas-head { padding-top: env(safe-area-inset-top); }
+.canvas-full .canvas-frame { flex: 1; height: auto; margin: 0 var(--s3) var(--s3); width: auto; border-radius: var(--r-sm, 10px); }
 .msg-media video, .msg-media img { display: block; max-width: min(100%, 360px); max-height: 480px; border-radius: var(--r-md); background: #000; }
 .msg-media audio { display: block; width: min(100%, 360px); }
 .msg-media .media-save { display: inline-flex; align-items: center; gap: 6px; margin-top: var(--s2); font-size: 0.875rem; color: var(--muted); text-decoration: none; }

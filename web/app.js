@@ -965,6 +965,46 @@ function CopyButton({ from }) {
   return html`<button class="copy-msg" title=${copied ? 'Copied' : 'Copy'} aria-label=${copied ? 'Copied' : 'Copy message'} onClick=${copy}>${copied ? Icon.check : Icon.copy}</button>`;
 }
 
+// Shown on the page itself, over everything (a full-screen view inside a message would be held to the message's box).
+function OnPage({ children }) {
+  const el = useMemo(() => document.createElement('div'), []);
+  useEffect(() => { document.body.append(el); return () => { render(null, el); el.remove(); }; }, []);
+  useEffect(() => { render(children, el); });
+  return null;
+}
+
+// A page Ken drew to show them something (canvas.py): live in the message and full screen on a tap. It runs walled in:
+// a sandboxed frame with no way to their account, the app or the web (its own rules come first in the page).
+function CanvasView({ c }) {
+  const [full, setFull] = useState(false), [tall, setTall] = useState(0), inline = useRef(null);
+  // The page says how tall it is: the frame fits the drawing, up to what leaves the chat's top bar, the card's title,
+  // Ken's reply and the message box in view. Taller than that, the drawing shrinks to fit (full screen shows it whole).
+  const room = () => Math.max(240, innerHeight - 340);
+  const fit = () => inline.current?.contentWindow?.postMessage({ kenCanvasFit: room() }, '*');
+  useEffect(() => {
+    const heard = (e) => {
+      const h = e.data?.kenCanvasHeight;
+      if (e.source === inline.current?.contentWindow && Number.isFinite(h)) setTall(Math.max(120, Math.min(h, room())));
+    };
+    addEventListener('message', heard);
+    addEventListener('resize', fit);
+    return () => { removeEventListener('message', heard); removeEventListener('resize', fit); };
+  }, []);
+  useEffect(() => {
+    if (!full) return;
+    const key = (e) => e.key === 'Escape' && setFull(false);
+    addEventListener('keydown', key);
+    return () => removeEventListener('keydown', key);
+  }, [full]);
+  const frame = (ref, style) => html`<iframe class="canvas-frame" ref=${ref} style=${style} onLoad=${ref ? fit : undefined} sandbox="allow-scripts" referrerpolicy="no-referrer" title=${c.title} src=${`/api/canvas/${c.id}/page`}></iframe>`;
+  return html`<div class="canvas-card">
+    <div class="canvas-head"><b>${c.title}</b><button class="text-action" onClick=${() => setFull(true)}>Full screen</button></div>
+    ${full ? html`<p class="canvas-note">Showing full screen.</p>` : frame(inline, tall ? `height:${tall}px` : '')}
+    ${full && html`<${OnPage}>${html`<div class="canvas-full" role="dialog" aria-label=${c.title}>
+      <div class="canvas-head"><b>${c.title}</b><button class="icon-btn" aria-label="Close" onClick=${() => setFull(false)}>${Icon.close}</button></div>${frame(null, '')}</div>`}<//>`}
+  </div>`;
+}
+
 function Message({ m, label }) {
   const body = useRef(null);
   const files = m.files || [];
@@ -998,7 +1038,7 @@ function Message({ m, label }) {
     ${label && html`<div class="job-label">${m.job.label}${m.job.time && html`<span> · ${m.job.time}</span>`}<a class="text-action" href="#/brain" title="Turn it off or change its time">Change</a></div>`}
     <div class="msg-body"><div class="txt">
     ${m.run_title && html`<div class="from-run">${m.run_status === 'done' ? '✓' : '✕'} ${m.run_title}</div>`}
-    ${m.text && html`<div ref=${body}>${content}</div>`}${m.library?.length > 0 && html`<${LibraryPhotos} items=${m.library}/>`}${m.agent_made && html`<a class="text-action agent-open" href=${'#/p/' + m.agent_made}>Open ›</a>`}${media.map((p) => html`<${Media} key=${p} path=${p}/>`)}</div>${m.text && html`<${CopyButton} from=${body}/>`}</div></div>`;
+    ${m.canvas ? html`<${CanvasView} c=${m.canvas}/>` : m.text && html`<div ref=${body}>${content}</div>`}${m.library?.length > 0 && html`<${LibraryPhotos} items=${m.library}/>`}${m.agent_made && html`<a class="text-action agent-open" href=${'#/p/' + m.agent_made}>Open ›</a>`}${media.map((p) => html`<${Media} key=${p} path=${p}/>`)}</div>${m.text && !m.canvas && html`<${CopyButton} from=${body}/>`}</div></div>`;
 }
 
 // Every file Ken names is in its message with a Download button; a video, picture or audio file also plays right there.
