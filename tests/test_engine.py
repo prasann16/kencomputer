@@ -991,6 +991,24 @@ def test_steps_say_what_the_tool_is_working_on():
     assert say("python3 ken.py --video-cut plan.json") == "Editing your video"
 
 
+def test_steps_show_the_ai_s_own_words_and_name_the_app():
+    from brains import describe_tool
+    # A page written with `cat >` isn't "Looking through files": the AI said what the step is for.
+    assert describe_tool("Bash", {"command": "cat > ornament.html <<'EOF'", "description": "Draw the ornament steps"}) == "Draw the ornament steps"
+    assert describe_tool("Shell", {"command": "ken --canvas show a.html Steps"}) == "Drawing it for you"
+    # Ken's own tools say what they do, not "one of your apps".
+    assert describe_tool("mcp__media__transcribe_media", {"path": "/x/IMG_1.mov"}) == "Transcribing"
+    assert describe_tool("mcp__exa__web_search_exa", {"query": "category:people Acme recruiter"}) == "Searching the web for Acme recruiter"
+    assert describe_tool("mcp__exa__web_fetch_exa", {"urls": ["https://a.b"]}) == "Reading a web page"
+    # Their apps by name, also through the apps' helper.
+    assert describe_tool("mcp__apps__GMAIL_SEND_EMAIL", {}) == "Using Gmail"
+    assert describe_tool("mcp__apps__COMPOSIO_MULTI_EXECUTE_TOOL", {"tools": [{"tool_slug": "NOTION_CREATE_PAGE"}]}) == "Using Notion"
+    assert describe_tool("mcp__apps__COMPOSIO_SEARCH_TOOLS", {"queries": []}) == "Using your apps"
+    # A page Ken writes to show them is a drawing.
+    assert describe_tool("Write", {"file_path": "/w/ornament/ornament2.html", "content": "<p>"}) == "Drawing it for you"
+    assert describe_tool("Write", {"file_path": "/w/notes.md"}) == "Writing notes.md"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in converter is a shell script")
 async def test_an_iphone_photo_reaches_ken_as_a_jpg(engine, tmp_path, monkeypatch):
     """The AI can't read HEIC: Ken gets a JPG of it, so it doesn't spend a step converting."""

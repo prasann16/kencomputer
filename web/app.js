@@ -978,17 +978,15 @@ function OnPage({ children }) {
 function CanvasView({ c }) {
   const [full, setFull] = useState(false), [tall, setTall] = useState(0), inline = useRef(null);
   // The page says how tall it is: the frame fits the drawing, up to what leaves the chat's top bar, the card's title,
-  // Ken's reply and the message box in view. Taller than that, the drawing shrinks to fit (full screen shows it whole).
+  // Ken's reply and the message box in view. Taller than that, it scrolls inside the frame, laid out as it is full screen.
   const room = () => Math.max(240, innerHeight - 340);
-  const fit = () => inline.current?.contentWindow?.postMessage({ kenCanvasFit: room() }, '*');
   useEffect(() => {
     const heard = (e) => {
       const h = e.data?.kenCanvasHeight;
       if (e.source === inline.current?.contentWindow && Number.isFinite(h)) setTall(Math.max(120, Math.min(h, room())));
     };
     addEventListener('message', heard);
-    addEventListener('resize', fit);
-    return () => { removeEventListener('message', heard); removeEventListener('resize', fit); };
+    return () => removeEventListener('message', heard);
   }, []);
   useEffect(() => {
     if (!full) return;
@@ -996,7 +994,7 @@ function CanvasView({ c }) {
     addEventListener('keydown', key);
     return () => removeEventListener('keydown', key);
   }, [full]);
-  const frame = (ref, style) => html`<iframe class="canvas-frame" ref=${ref} style=${style} onLoad=${ref ? fit : undefined} sandbox="allow-scripts" referrerpolicy="no-referrer" title=${c.title} src=${`/api/canvas/${c.id}/page`}></iframe>`;
+  const frame = (ref, style) => html`<iframe class="canvas-frame" ref=${ref} style=${style} sandbox="allow-scripts" referrerpolicy="no-referrer" title=${c.title} src=${`/api/canvas/${c.id}/page`}></iframe>`;
   return html`<div class="canvas-card">
     <div class="canvas-head"><b>${c.title}</b><button class="text-action" onClick=${() => setFull(true)}>Full screen</button></div>
     ${full ? html`<p class="canvas-note">Showing full screen.</p>` : frame(inline, tall ? `height:${tall}px` : '')}
