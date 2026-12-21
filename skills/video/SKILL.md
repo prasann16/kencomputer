@@ -18,6 +18,7 @@ and never change their original file. `<ken>` below is the exact command in your
 | Their words, timed | `transcribe_media` (free); ElevenLabs Scribe for Hindi, Hinglish, accents, noisy audio (`captions.md`) |
 | Cutting a talking video at the voice's real edges | `<ken> --video-cut <folder>` (`talking.md`) |
 | Anything drawn on screen: captions, the hook, titles, text, graphics, explainers | Remotion, through the kit: `props.json`, the toolbox, your own components (`graphics.md`) |
+| Pauses and ums cut, a cut at a said word, loudness, the platform check before sending, sync, stabilise, blur a face | the `video-tools` skill (`<ken> --video-tools ...`, measured and checked) |
 | Looking at frames | `<ken> --video-stills <folder> <seconds...>` |
 | The video file, the first version and every change | `<ken> --video-render <folder>` |
 | Captions on a long video (over about 2 minutes: a full talk, the whole video "with captions") | `<ken> --video-captions <folder>` (`captions.md`) |
