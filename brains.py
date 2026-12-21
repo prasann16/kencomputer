@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import json
 import re
 import shlex
 import sys
@@ -110,6 +111,7 @@ class Brain:
 # What a step looks like to the person: plain words, never a command line. Ken's people aren't developers, and the
 # same line shows in the app, in Telegram and on the Mac, so it's made here once.
 _SHELL_WORDS = [  # (any of these in the command, what it means), first match wins
+    (("--canvas",), "Drawing it for you"),
     (("--video-render",), "Rendering your video"),
     (("--video-stills",), "Checking how the video looks"),
     (("--video-cut",), "Editing your video"),
@@ -134,8 +136,10 @@ def describe_tool(name: str, args: dict) -> str:
     """One plain line for an agent action: 'Editing your video', 'Reading invoice.pdf', 'Searching the web for …'."""
     args = args if isinstance(args, dict) else {}
     text = lambda key: " ".join(str(args.get(key) or "").split())
-    if text("description") and name not in ("Bash", "Shell", "shell", "local_shell", "exec_command"):
-        return text("description")[:110]  # already written for people: "Run the test suite"
+    if text("description"):
+        # The AI's own words for this step ("Find past ornament notes", "Draw the ornament steps"): about their thing,
+        # where a word list can only guess from the command (a page written with `cat >` read as "Looking through files").
+        return text("description")[:110]
     if name in ("Bash", "Shell", "shell", "local_shell", "exec_command", "command_execution"):
         raw = args.get("command")
         command = " ".join(map(str, raw)) if isinstance(raw, list) else text("command") or text("cmd")
@@ -154,11 +158,25 @@ def describe_tool(name: str, args: dict) -> str:
         return "Working on it"
     if name.startswith("mcp__"):  # mcp__apps__GMAIL_SEND_EMAIL -> "Using Gmail"
         tool = name.split("__")[-1]
+        if tool in _TOOL_WORDS:  # Ken's own (mcp__media__transcribe_media)
+            return _TOOL_WORDS[tool]
+        low = tool.lower()
+        if "search" in low and not tool.isupper():  # a web search tool (mcp__exa__web_search_exa)
+            query = re.sub(r"\bcategory:\S+\s*", "", text("query"))
+            return f"Searching the web for {query[:80]}" if query else "Searching the web"
+        if "fetch" in low or "crawl" in low:
+            return "Reading a web page"
+        if tool.startswith("COMPOSIO_"):  # the apps' own helper: the app is in what it was asked to run
+            slugs = re.findall(r"\b([A-Z][A-Z0-9]+)_[A-Z0-9_]+\b", json.dumps(args))
+            apps = [x for x in slugs if x != "COMPOSIO"]
+            return f"Using {apps[0].capitalize()}" if apps else "Using your apps"
         app = tool.split("_")[0].capitalize() if tool.isupper() else ""
-        return f"Using {app}" if app else "Using one of your apps"
+        return f"Using {app}" if app else "Using your apps"
     words = _TOOL_WORDS.get(name)
     if words is None:
         return "Working on it"
+    if name == "Write" and re.search(r"\.(html?|svg)$", text("file_path").lower()):
+        return "Drawing it for you"  # a page to show them (canvas.py), not a file they'd open
     for key in ("file_path", "path"):
         if text(key):
             return f"{words} {text(key).rsplit('/', 1)[-1][:80]}"
@@ -350,6 +368,7 @@ class ClaudeSession(Session):
         last_text = ""
         final = None
         partial = ""
+        starting = {"name": "", "json": "", "said": set()}  # a step the AI is still writing (a 30-second page)
         try:
             await self.client.query(prompt)
             async for msg in self._messages():
@@ -391,6 +410,19 @@ class ClaudeSession(Session):
                         partial += ev["delta"].get("text", "")
                         if on_delta is not None and msg.parent_tool_use_id is None:
                             await on_delta(partial)
+                    elif on_tool is not None and msg.parent_tool_use_id is None:
+                        # The step shows as soon as the AI starts it: what it is, once its first words say so.
+                        block = ev.get("content_block") or {}
+                        if ev.get("type") == "content_block_start" and block.get("type") == "tool_use":
+                            starting.update(name=block.get("name") or "", json="")
+                        elif ev.get("type") == "content_block_delta" and (ev.get("delta") or {}).get("type") == "input_json_delta" and starting["name"]:
+                            starting["json"] += ev["delta"].get("partial_json", "")
+                            args = {k: v for k, v in re.findall(r'"(file_path|path|description|query|skill)"\s*:\s*"((?:[^"\\]|\\.)*)"', starting["json"][:2000])}
+                            if args:
+                                said = describe_tool(starting["name"], args)
+                                if said not in starting["said"]:
+                                    starting["said"].add(said)
+                                    await on_tool(said)
                     continue
                 if isinstance(msg, UserMessage):
                     said = msg.content if isinstance(msg.content, str) else "\n".join(
@@ -405,7 +437,10 @@ class ClaudeSession(Session):
                         continue  # Claude Code's own "API Error: …" line: the turn fails and Ken says it in plain words
                     for block in msg.content:
                         if isinstance(block, ToolUseBlock) and on_tool is not None:
-                            await on_tool(describe_tool(block.name, block.input))
+                            said = describe_tool(block.name, block.input)
+                            if said not in starting["said"]:  # not already shown when it started
+                                await on_tool(said)
+                    starting.update(name="", json="", said=set())
                     text = "\n".join(
                         b.text for b in msg.content if isinstance(b, TextBlock) and b.text
                     ).strip()

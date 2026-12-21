@@ -35,12 +35,12 @@ def folder(home: Path) -> Path:
     return home / "canvas"
 
 
-# The page tells the chat how tall it is (a number, nothing else), so the chat sizes its frame to the drawing; when the
-# chat has less room than that (a short window), it says how much, and the drawing shrinks to fit, all of it in view.
-FIT = ("<script>(()=>{let fit=0;const tell=()=>{const d=document.documentElement,b=document.body;if(!b)return;"
-       "d.style.zoom='';const h=Math.ceil(b.getBoundingClientRect().bottom+parseFloat(getComputedStyle(b).marginBottom||0));"
-       "if(fit&&h>fit)d.style.zoom=String(fit/h);parent.postMessage({kenCanvasHeight:h},'*')};"
-       "addEventListener('message',e=>{const f=e.data&&e.data.kenCanvasFit;if(e.source===parent&&f>0){fit=f;tell()}});"
+# The page tells the chat how tall it is (a number, nothing else), so the chat sizes its frame to the drawing. It is never
+# shrunk to fit: a smaller page lays itself out wider (side-by-side columns of tiny text on a phone), so in the chat it
+# keeps the layout it has full screen, and a tall one scrolls inside its frame.
+FIT = ("<script>(()=>{const tell=()=>{const b=document.body;if(!b)return;"
+       "const h=Math.ceil(b.getBoundingClientRect().bottom+parseFloat(getComputedStyle(b).marginBottom||0));"
+       "parent.postMessage({kenCanvasHeight:h},'*')};"
        "new ResizeObserver(tell).observe(document.documentElement);addEventListener('load',tell)})()</script>")
 
 

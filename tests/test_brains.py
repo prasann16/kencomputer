@@ -303,3 +303,37 @@ async def test_a_message_still_waiting_when_the_turn_ends_stops_being_queued():
 
     await session.ask('first', on_text)
     assert read == ['second'] and not session._waiting and not session._taken
+
+
+async def test_a_step_shows_when_the_ai_starts_it_not_after_it_wrote_all_of_it():
+    """Ken writing a drawing takes ~30 seconds before the step is whole: the person sees "Drawing it for you" from the
+    first words of it, and only once."""
+    from claude_agent_sdk import AssistantMessage, ResultMessage, ToolUseBlock
+    from claude_agent_sdk.types import StreamEvent
+    seen = []
+
+    class Client:
+        async def query(self, prompt):
+            pass
+
+        async def receive_messages(self):
+            ev = lambda e: StreamEvent(uuid='u', session_id='s', event=e, parent_tool_use_id=None)
+            yield ev({'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'tool_use', 'id': 't', 'name': 'Write', 'input': {}}})
+            yield ev({'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'input_json_delta', 'partial_json': '{"file_path": "/w/orn'}})
+            assert seen == []  # not yet: half a name says nothing
+            yield ev({'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'input_json_delta', 'partial_json': 'ament.html", "content": "<p>'}})
+            assert seen == ['Drawing it for you']  # before the page is written
+            yield AssistantMessage(content=[ToolUseBlock(id='t', name='Write', input={'file_path': '/w/ornament.html', 'content': '<p>hi</p>'})], model='m')
+            yield ResultMessage(subtype='success', duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id='s', result='Done')
+
+    session = ClaudeSession(ClaudeBrain(), '.', '', None)
+    session.client, session.model = Client(), ''
+
+    async def on_text(text):
+        pass
+
+    async def on_tool(line):
+        seen.append(line)
+
+    await session.ask('show me', on_text, on_tool=on_tool)
+    assert seen == ['Drawing it for you']
