@@ -152,7 +152,7 @@ a.clear-button { text-decoration: none; }
 .canvas-note { margin: 0; padding: var(--s6) var(--s4); color: var(--muted); }
 .canvas-full { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; background: var(--card); }
 .canvas-full .canvas-head { padding-top: env(safe-area-inset-top); }
-.canvas-full .canvas-frame { flex: 1; height: auto; margin: 0 var(--s3) var(--s3); width: auto; border-radius: var(--r-sm, 10px); }
+.canvas-full .canvas-frame { flex: 1; height: auto; max-height: none; min-height: 0; margin: 0 var(--s3) var(--s3); width: auto; border-radius: var(--r-sm, 10px); }
 .msg-media video, .msg-media img { display: block; max-width: min(100%, 360px); max-height: 480px; border-radius: var(--r-md); background: #000; }
 .msg-media audio { display: block; width: min(100%, 360px); }
 .msg-media .media-save { display: inline-flex; align-items: center; gap: 6px; margin-top: var(--s2); font-size: 0.875rem; color: var(--muted); text-decoration: none; }
