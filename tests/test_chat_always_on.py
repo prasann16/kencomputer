@@ -116,7 +116,7 @@ class Ken:
             chatgpt = type("ChatGPT", (), {"active": False, "status": lambda self: {"connected": True}, "stop": lambda self: None})()
             setup = onboarding.BrainOnboarding({"claude": onboarding.Onboarding(home, lambda: True, reopen, lambda: True), "codex": chatgpt}, lambda: e.backend(HOME))
             onboarding.use_included_ai()
-        self.app = WebApp(e, home, rev="check", setup=setup, transcribe=(lambda path: "Are you there?") if case == "voice_keys" else None)
+        self.app = WebApp(e, home, rev="check", setup=setup, transcribe=(lambda path: "Are you there?") if case in ("voice_keys", "any_file") else None)
         built = self.app.build()
         built.middlewares.insert(0, self.misbehave)
         self.built = built
@@ -354,7 +354,7 @@ async def test_any_file_ken_hands_over_downloads_and_no_microphone_is_said_plain
             shot = await chrome.call("Page.captureScreenshot", format="png")
             Path(os.environ["KEN_CHECK_SHOT"]).write_bytes(base64.b64decode(shot["data"]))
         await chrome.eval("navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Invalid constraint', 'OverconstrainedError'))")
-        await chrome.eval("document.querySelector('.chat-bottom button[aria-label=\"Voice\"]').click()")
+        assert await chrome.until(START, 5), "no mic button"
         assert await chrome.until("document.body.textContent.includes('No microphone was found')", 5), "no plain words"
         assert not await chrome.eval("document.body.textContent.includes('Invalid constraint')")
         assert not chrome.errors, chrome.errors
