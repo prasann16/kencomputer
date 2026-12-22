@@ -14,6 +14,8 @@ website deploy (ken-hosted's build runs it on the screens it ships). Each case i
   old_files    a chat with files sent long ago, and the files list answers before the chat: no file card shows while
                the chat is coming in, then vanishes (cards flashed on every open, 2026-12-07)
   reels        Ken sends four reels in one reply: each shows its own picture at once, not a black box (2026-12-09)
+  any_file     a file of a kind the page doesn't know (a Wi-Fi profile) has a Download button that gets it, and a computer
+               with no microphone says so plainly, not "Invalid constraint" (2026-12-22)
   quiet_page   an open, connected page stops re-asking every 15 seconds (98% of the site's requests, 2026-11-12), and
                a new message from Ken still shows at once over the live line
 
@@ -90,6 +92,14 @@ class Ken:
                 subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size=360x640:rate=30:duration=1",
                                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-metadata", f"title=clip {n}", str(pics / f"clip{n}.mp4")], check=True)
             e.log_message(HOME, "ken", "Four clips:\n" + "\n".join(f"`{pics}/clip{n}.mp4`" for n in range(4)))
+        if case == "any_file":
+            made = home / "work" / "files"
+            made.mkdir(parents=True)
+            for name in ("Home-WiFi.mobileconfig", "Budget.numbers", "notes.md"):
+                (made / name).write_bytes(b"made by Ken")
+            e.log_message(HOME, "ken", f"1. Download this file:\n\n`{made}/Home-WiFi.mobileconfig`\n\n2. Double-click it.\n\n"
+                          f"{made}/Budget.numbers\n\n`{made}/notes.md`\n\nSaved in `{made}/Other.sketchfile` too.\n\n"
+                          "https://kencomputer.dev/m/dS8xMTIy.1798034400.G8zj2qRj12n-")
         self.engine = e
         setup = None
         if case == "credits":  # a plan with Ken AI credits, their own Claude connected too (the test sets the sign-ins)
@@ -322,6 +332,32 @@ async def test_a_chat_list_that_isnt_a_list_never_breaks_the_page(tmp_path):
         assert not chrome.errors, chrome.errors
         assert not await chrome.eval(ERROR_BAR)
         assert ken.reports == 0, f"{ken.reports} error reports"
+    finally:
+        await close()
+
+
+async def test_any_file_ken_hands_over_downloads_and_no_microphone_is_said_plainly(tmp_path):
+    ken, chrome, close = await open_chat("any_file", tmp_path)
+    try:
+        assert await chrome.until("document.querySelectorAll('.file-card').length > 0", 10), "no file card"
+        cards = await chrome.eval("[...document.querySelectorAll('.file-card')].map((a) => a.download)")
+        assert sorted(cards) == ["Budget.numbers", "Home-WiFi.mobileconfig"], cards
+        got = await chrome.eval("(async () => { const a = [...document.querySelectorAll('.file-card')].find((x) => x.download.startsWith('Home'));"
+                                " const r = await fetch(a.href); return [r.status, r.headers.get('content-disposition'), await r.text()]; })()")
+        assert got[0] == 200 and got[1].startswith("attachment") and got[2] == "made by Ken", got
+        last = "[...document.querySelectorAll('.conversation-body .msg')].at(-1)"
+        assert "/work/files/" not in await chrome.eval(f"{last}.textContent"), "a path on Ken's computer shows"
+        links = await chrome.eval(f"[...{last}.querySelectorAll('.file-link')].map((a) => a.textContent)")
+        assert links == ["notes.md", "Other.sketchfile"], links  # opened from the text, not a card each
+        if os.environ.get("KEN_CHECK_SHOT"):
+            import base64
+            shot = await chrome.call("Page.captureScreenshot", format="png")
+            Path(os.environ["KEN_CHECK_SHOT"]).write_bytes(base64.b64decode(shot["data"]))
+        await chrome.eval("navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Invalid constraint', 'OverconstrainedError'))")
+        await chrome.eval("document.querySelector('.chat-bottom button[aria-label=\"Voice\"]').click()")
+        assert await chrome.until("document.body.textContent.includes('No microphone was found')", 5), "no plain words"
+        assert not await chrome.eval("document.body.textContent.includes('Invalid constraint')")
+        assert not chrome.errors, chrome.errors
     finally:
         await close()
 

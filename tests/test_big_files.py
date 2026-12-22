@@ -649,6 +649,33 @@ def test_a_reply_never_shows_a_path_a_cloud_ken_links_the_file(monkeypatch, tmp_
     assert (tmp_path / "inbox" / "launch-x.mp4").read_bytes() == b"reel" and reel.exists()  # linked, not moved
     assert bot.no_paths(f"Again: {reel}") == "Again: launch-x.mp4 (https://ken.example/download/launch-x.mp4)"
     assert bot.no_paths("Go to https://kencomputer.dev/a/b.html now") == "Go to https://kencomputer.dev/a/b.html now"
+    link = "https://kencomputer.dev/m/dS8xMTIy.1798034400.G8zj2qRj12n-"
+    assert bot.no_paths(link) == link
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Ken in the cloud and on a Mac write POSIX paths")
+def test_any_kind_of_file_on_its_own_line_is_handed_over_but_never_keys(monkeypatch, tmp_path):
+    # A Wi-Fi profile Ken made came as a path nobody could open (2026-12-22).
+    import bot
+    from engine import Engine
+    from test_engine import FakeBrain
+    home = tmp_path / "ken"
+    home.mkdir()
+    engine = Engine(home, FakeBrain())
+    engine.configure_home(home / "work", lambda: "", lambda: "")
+    monkeypatch.setattr(bot, "ENGINE", engine)
+    monkeypatch.setenv("KEN_KEEPALIVE_URL", "https://ken.example/box/abc/keepalive")
+    monkeypatch.setattr(bot, "INBOX_DIR", tmp_path / "inbox")
+    wifi = home / "work" / "files" / "Home-WiFi.mobileconfig"
+    wifi.parent.mkdir(parents=True)
+    wifi.write_bytes(b"profile")
+    assert bot.no_paths(f"Download this:\n\n`{wifi}`\n\nThen open it.") == \
+        "Download this:\n\nHome-WiFi.mobileconfig (https://ken.example/download/Home-WiFi.mobileconfig)\n\nThen open it."
+    assert bot.no_paths(f"I updated `{wifi}` too.") == "I updated Home-WiFi.mobileconfig too."  # only mentioned
+    for secret in (home / ".env", home / "keys.json"):
+        secret.write_text("KEY=1")
+        assert bot.no_paths(f"`{secret}`") == secret.name
+    assert sorted(p.name for p in (tmp_path / "inbox").iterdir()) == ["Home-WiFi.mobileconfig"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Ken in the cloud and on a Mac write POSIX paths")
