@@ -489,10 +489,25 @@ def download_url(site: str, name: str) -> str:
 
 
 # A path to a file on this computer, as Ken might write it in a reply (bare, in `code`, or as a markdown link target).
-_PATH_IN_TEXT = re.compile(r"(?<![\w/:.])((?:~|/)[^\s<>()`'\"*\[\]]*/[^\s<>()`'\"*\[\]]+\.[A-Za-z0-9]{1,5})(?![\w/])")
-# Things worth handing over (a reel, a picture, a document); a path to anything else is just named.
+_PATH_IN_TEXT = re.compile(r"(?<![\w/:.])((?:~|/)[^\s<>()`'\"*\[\]]*/[^\s<>()`'\"*\[\]]+\.[A-Za-z0-9]{1,20})(?![\w/])")
+# Things worth handing over (a reel, a picture, a document) wherever a reply names them; a path to anything else is just
+# named, unless it's on a line of its own (_handed_over).
 DELIVERABLE = {".mp4", ".mov", ".m4v", ".webm", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".zip", ".mp3", ".wav",
                ".m4a", ".docx", ".xlsx", ".pptx", ".csv", ".txt", ".srt"}
+
+
+def _handed_over(m: re.Match, path: Path) -> bool:
+    """Any other kind of file on a line of its own is one Ken is giving them (a Wi-Fi profile, 2026-12-22), if it's one
+    the apps would open too: never Ken's keys or settings, as the link opens without a sign-in. Notes stay just named."""
+    start, end = m.string.rfind("\n", 0, m.start()) + 1, m.string.find("\n", m.end())
+    line = m.string[start:end if end >= 0 else None]
+    if re.sub(r"^\s*[-*•]\s+", "", line).strip() != m.group(1) or path.suffix.lower() in {".md", ".markdown"}:
+        return False
+    try:
+        ENGINE.shared_file(str(path))
+    except KeyError:
+        return False
+    return True
 
 
 def _link_for(path: Path, site: str) -> str:
@@ -522,7 +537,7 @@ def no_paths(text: str) -> str:
         path = Path(os.path.expanduser(raw))
         name = path.name
         try:
-            if not path.is_file() or path.suffix.lower() not in DELIVERABLE:
+            if not path.is_file() or (path.suffix.lower() not in DELIVERABLE and not _handed_over(m, path)):
                 return name
             if site:
                 return f"{name} ({_link_for(path, site)})"

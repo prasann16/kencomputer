@@ -565,7 +565,7 @@ const URL_RE = /(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"`*])/g;
 // Files Ken names open on click: [name](/path), `work/report.md`, or a full path in the text.
 const LINK_RE = /\[([^\]\n]+)\]\(<?([^()\s<>]+|[^()<>\n]+(?=>))>?\)/g;
 const PATH_RE = /((?:~|\/)[^\s<>()`'"*]*\/[^\s<>()`'"*]*\.[A-Za-z0-9]{1,5})(?![\w/])/g;
-const isPath = (s) => (/^(~\/|\/|[\w.-]+\/)\S*(\.[A-Za-z0-9]{1,5}|\/)$/.test(s) || /^~?\/[^\n`]*\/[^\n`/]*\S\.[A-Za-z0-9]{1,5}$/.test(s)) && !/^\/\//.test(s);
+const isPath = (s) => (/^(~\/|\/|[\w.-]+\/)\S*(\.[A-Za-z0-9]{1,5}|\/)$/.test(s) || /^~?\/[^\n`]*\/[^\n`/]*\S\.[A-Za-z0-9]{1,20}$/.test(s)) && !/^\/\//.test(s);
 let notify = () => {}, showDoc = () => {};
 // Ken on a computer in the cloud, used in the browser (from /api/meta): no Mac features, and its own browser if the plan has one.
 let HOSTED = false, HOSTED_BROWSER = false;
@@ -826,7 +826,8 @@ function useRecorder(onAudio, toast) {
       if(window.kenDesktop?.microphonePermission && !await window.kenDesktop.microphonePermission())throw new Error('Microphone access is off. Allow Ken in macOS microphone settings.');
       if(!alive.current || request!==requestId.current)return;
       // Use the browser's normal speech capture, including microphone leveling.
-      input=await navigator.mediaDevices.getUserMedia({audio:true});
+      // Safari with no microphone says "Invalid constraint": say it plainly.
+      input=await navigator.mediaDevices.getUserMedia({audio:true}).catch((e)=>{throw e.name==='NotAllowedError'?e:new Error('No microphone was found. Check that one is connected, then try again.');});
       if(!input.getAudioTracks().some(track=>track.readyState==='live'))throw new Error('No working microphone is available. Check your sound input.');
       if(!alive.current || request!==requestId.current){input.getTracks().forEach(t=>t.stop());return;}
       const recorder=new MediaRecorder(input), chunks=[];
@@ -838,7 +839,7 @@ function useRecorder(onAudio, toast) {
       };
       recorder.onerror=()=>{intent.current=false;input.getTracks().forEach(t=>t.stop());setStream(null);setStatus('idle');toast('Recording stopped. Please try again.');};
       rec.current=recorder;intent.current=false;peaks.current=[];started.current=Date.now();setSeconds(0);setStream(input);recorder.start(250);setStatus('recording');setError('');
-    }catch(e){input?.getTracks().forEach(t=>t.stop());if(alive.current && request===requestId.current){setStatus('idle');setError(e.name==='NotAllowedError'?'Microphone access is off. Allow Ken in macOS microphone settings.':e.message||'Could not start your microphone.');}}
+    }catch(e){input?.getTracks().forEach(t=>t.stop());if(alive.current && request===requestId.current){setStatus('idle');setError(e.name==='NotAllowedError'?(window.kenDesktop?'Microphone access is off. Allow Ken in macOS microphone settings.':'Microphone access is off. Allow it in your browser’s settings for this site, then try again.'):e.message||'Could not start your microphone.');}}
     finally{clearTimeout(waiting);if(request===requestId.current)starting.current=false;}
   };
   const finish = (send) => {if(status==='requesting'){requestId.current++;starting.current=false;setStatus('idle');setError('');return;}if(rec.current?.state==='recording'){intent.current=send;setStatus('finishing');rec.current.stop();}};
@@ -1042,12 +1043,16 @@ function Message({ m, label }) {
 // Every file Ken names is in its message with a Download button; a video, picture or audio file also plays right there.
 // (Opened on its own, a file is served sandboxed, where the browser's own player or viewer can't run.)
 const MEDIA_RE = /\.(mp4|mov|webm|m4v|png|jpe?g|gif|webp|mp3|wav|m4a|aac|flac|ogg|opus|pdf|zip|docx?|xlsx?|pptx?|csv|txt|srt|key|pages|numbers)$/i;
+// A file on a line of its own is one Ken is handing over: any kind gets the button (a Wi-Fi profile showed as a dead path,
+// 2026-12-22). A write-up (.md) stays a link, which opens it to read right here.
+const HANDED_RE = /^[ \t]*(?:[-*•][ \t]+)?(?:`((?:~|\/)[^`\n]+)`|((?:~|\/)[^\s`]+))[ \t]*$/gm;
 function mediaIn(text) {
   const found = [], names = new Set();
-  const add = (p) => { const name = p.split('/').pop(); if (MEDIA_RE.test(p) && isPath(p) && !names.has(name)) { names.add(name); found.push(p); } };
+  const add = (p, any) => { const name = p.split('/').pop(); if ((any === true ? !/\.(md|markdown)$/i.test(p) && !p.endsWith('/') : MEDIA_RE.test(p)) && isPath(p) && !names.has(name)) { names.add(name); found.push(p); } };
   for (const [, code] of String(text || '').matchAll(/`([^`\n]+)`/g)) add(code);
   for (const [, , target] of String(text || '').matchAll(LINK_RE)) add(target.trim());
   for (const [p] of String(text || '').replace(/`[^`\n]+`/g, '').matchAll(PATH_RE)) add(p);
+  for (const [, code, bare] of String(text || '').matchAll(HANDED_RE)) add((code || bare).trim(), true);
   return found.slice(0, 6);
 }
 // A line that only names a file shown below as a card (`/home/…/report.pdf`) says nothing to them: it goes.
