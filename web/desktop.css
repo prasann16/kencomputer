@@ -1,8 +1,19 @@
 /* The Mac app: the same look as the browser (theme.css, style.css), a touch denser, with room for the window's buttons. */
 html[data-desktop] { --control: 38px; --control-sm: 30px; --text-body: 15px; --text-md: 14px; --text-ui: 13px; }
-@media (min-width: 601px) { html[data-desktop] .chat-header { height: 60px; } }
-html[data-desktop='darwin'] .chat-header { padding-left: 88px; }  /* the window's buttons */
-html[data-desktop='darwin'] .sp-wrap { padding-top: 28px; }
-html[data-desktop='darwin'] .doc-viewer header { padding-left: 88px; }
+/* Electron hit-tests drag regions even behind opaque pages. Only the visible
+   header can drag the window, and never its controls. */
+html[data-desktop] .sp-wrap { padding-top: calc(28px + var(--control)); }
+html[data-desktop] .sp-top { position: fixed; inset: 0 0 auto; margin: auto; max-width: calc(var(--page) + 2 * var(--s5)); -webkit-app-region: drag; }
+html[data-desktop] .sp-top button, html[data-desktop] .pop-menu { -webkit-app-region: no-drag; }
+html[data-desktop] body:has(.settings-page, .doc-viewer, .scrim, .talk, .canvas-full, .lib-viewer)
+  :is(.chat-list-head, .chat-top, .update-ready),
+html[data-desktop] body:has(.scrim) .sp-top { -webkit-app-region: none; }
+
+/* Leave room for the traffic lights even after scrolling or collapsing the sidebar. */
+html[data-desktop='darwin'] :is(.chat-list-head, .doc-viewer header) { padding-left: 92px; }
+html[data-desktop='darwin'] .sp-top { padding-left: clamp(var(--s5), calc(92px + var(--s5) + var(--page) / 2 - 50vw), 92px); }
+@media (max-width: 760px) {
+  html[data-desktop='darwin'] .chat-top { padding-left: 98px; }
+}
 html[data-desktop] .settings-link, html[data-desktop] .clear-button, html[data-desktop] .model-select { height: 34px; }
 html[data-desktop] .conversation-thread { gap: var(--s6); }

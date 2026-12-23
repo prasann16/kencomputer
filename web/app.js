@@ -190,10 +190,18 @@ const isImage = (name) => /\.(png|jpe?g|gif|webp|heic)$/i.test(name);
 const parseHash = () => { const m = location.hash.match(/^#\/p\/([a-z0-9-]+)(\/brain)?$/); return { pid: m ? m[1] : null, brain: location.hash === '#/brain' || !!m?.[2], list: location.hash === '#/chats', library: /^#\/library(\/|$)/.test(location.hash), libShow: location.hash.match(/^#\/library\/([a-z]+)$/)?.[1] || 'all' }; };
 const chatHref = (pid, brain = false) => (pid === 'home' ? '#/' : '#/p/' + pid) + (brain ? (pid === 'home' ? 'brain' : '/brain') : '');
 
+// Keep the return path on this history entry so Forward and tab changes
+// preserve it. Direct Settings links have no in-app entry to go back to.
+function openSettings(section = '') {
+  const from = location.hash || '#/';
+  location.hash = '#/settings' + (section ? '/' + section : '');
+  history.replaceState({ kenSettingsFrom: from }, '');
+}
+
 // A small menu that opens under its button and closes on a click anywhere else or Escape.
 function usePopover() {
   const [open, setOpen] = useState(false), box = useRef(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const away = (e) => { if (!box.current?.contains(e.target)) setOpen(false); };
     const key = (e) => e.key === 'Escape' && setOpen(false);
@@ -357,7 +365,7 @@ function LibraryPicker({ onPick, onClose }) {
   const toggle = (it) => setPicked((p) => p.some((x) => x.id === it.id) ? p.filter((x) => x.id !== it.id) : [...p, it]);
   return html`<div class="scrim center" onClick=${onClose}><div class="lib-picker" role="dialog" aria-label="From your Library" onClick=${(e) => e.stopPropagation()}>
     <header><b>From your Library</b><button class="icon-btn" aria-label="Close" onClick=${onClose}>${Icon.close}</button></header>
-    ${!list ? html`<p class="lib-note">Loading…</p>` : !all.length ? html`<p class="lib-note">Nothing in your Library yet. <a href="#/library" onClick=${onClose}>Add photos</a></p>`
+    ${!list ? html`<p class="lib-note">Loading…</p>` : !all.length ? html`<p class="lib-note">No photos or videos yet. <a href="#/library" onClick=${onClose}>Add photos</a></p>`
       : html`<div class="lib-grid">${all.map((it) => { const on = picked.some((x) => x.id === it.id); return html`<button class=${'lib-tile' + (on ? ' picked' : '')} aria-pressed=${on} aria-label=${(it.kind === 'video' ? 'Video' : 'Photo') + ', ' + it.when} onClick=${() => toggle(it)}>
           ${(it.thumb || libraryPicture.get(it.id)) && html`<img src=${it.thumb || libraryPicture.get(it.id)} alt="" loading="lazy"/>`}
           ${it.kind === 'video' && it.duration && html`<span class="lib-dur">${runtime(it.duration)}</span>`}
@@ -416,10 +424,10 @@ function LibraryPage({ toast, show = 'all', onChanged }) {
   const [open, setOpen] = useState(null); // index into what's shown
   const [selecting, setSelecting] = useState(false);
   const [confirming, setConfirming] = useState(false);
-    const [over, setOver] = useState(false);
+  const [over, setOver] = useState(false);
   const chooser = useRef(null);
   const pending = useLibraryQueue();
-  const [adding, setAdding] = useState(false); // the Add menu (only when Google Photos is on for them)
+  const [adding, setAdding, addBox] = usePopover(); // the Add menu (only when Google Photos is on for them)
   const [google, setGoogle] = useState(null); // while they pick in Google Photos: { done, total } once copying
   const googleRun = useRef(null);
   const load = () => lib('list').then((r) => { setLib(r); keep('library', r); indexLibrary(r); onChanged?.(r); }).catch((e) => e.status === 404 ? setLib({ off: true }) : toast(e.message));
@@ -434,6 +442,7 @@ function LibraryPage({ toast, show = 'all', onChanged }) {
   const groups = (lib_?.groups || []).map((g, i) => ({ ...g, i, items: g.items.filter(libFits[showing]) })).filter((g) => g.items.length);
   const shown = groups.flatMap((g) => g.items);
   const choosing = selecting || picked.size > 0;
+  useEffect(() => { setConfirming(false); }, [picked]);
   const toggle = (id) => setPicked((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const chosen = all.filter((it) => picked.has(it.id));
   const download = (items) => items.forEach((it, i) => setTimeout(() => { const a = document.createElement('a'); a.href = it.url + '?download'; a.download = it.name; document.body.appendChild(a); a.click(); a.remove(); }, i * 400));
@@ -469,7 +478,7 @@ function LibraryPage({ toast, show = 'all', onChanged }) {
       <a class="lib-back narrow-only" href="#/chats" aria-label="Back">${BACK}</a>
       <h1>Library</h1>
       ${all.length > 0 && html`<button class="lib-text-btn" onClick=${() => { setSelecting(!choosing); setPicked(new Set()); }}>${choosing ? 'Done' : 'Select'}</button>`}
-      ${!empty && html`<span class="pop"><button class="lib-add" aria-label="Add photos and videos" title="Add photos and videos" disabled=${!!google} onClick=${addClick}>${Glyph('plus')}<span>Add</span></button>${addMenu}</span>`}
+      ${!empty && html`<span class="pop" ref=${addBox}><button class="lib-add" aria-expanded=${lib_?.google ? adding : undefined} aria-label="Add photos and videos" title="Add photos and videos" disabled=${!!google} onClick=${addClick}>${Glyph('plus')}<span>Add</span></button>${addMenu}</span>`}
     </header>
     ${google && html`<div class="lib-google" role="status">${google.total ? `Adding ${google.done + 1} of ${google.total} from Google Photos…` : 'Pick photos and videos in the Google Photos window.'} <button class="lib-text-btn" onClick=${() => { googleRun.current = null; setGoogle(null); }}>Cancel</button></div>`}
     ${empty ? html`<div class="lib-empty">
@@ -700,12 +709,30 @@ function page(text) {
     }));
 }
 
+// Keep the chat mounted (including its scroll position and draft), but out of
+// the tab order and accessibility tree while a full page covers it.
+function usePageOverlay() {
+  const page = useRef(null);
+  useLayoutEffect(() => {
+    const previous = document.activeElement;
+    const covered = document.querySelectorAll('.shell > :is(.chat-list, .main):not([inert])');
+    covered.forEach((el) => { el.inert = true; });
+    page.current.focus({ preventScroll: true });
+    return () => {
+      covered.forEach((el) => { el.inert = false; });
+      previous?.focus({ preventScroll: true });
+    };
+  }, []);
+  return page;
+}
+
 // A write-up fills the window like a page to read: back to the chat, its name once, Copy and Finder.
 function DocViewer({ file, onClose }) {
+  const overlay = usePageOverlay();
   useEffect(() => { const esc = (e) => e.key === 'Escape' && onClose(); addEventListener('keydown', esc); return () => removeEventListener('keydown', esc); }, []);
   const copy = () => navigator.clipboard.writeText(file.text).then(() => notify('Copied.'), () => notify('Couldn’t copy.'));
   const finder = () => window.kenDesktop?.showFile ? window.kenDesktop.showFile(file.path) : window.open(sharedUrl(file.path), '_blank', 'noopener');
-  return html`<div class="doc-viewer" role="dialog" aria-label=${file.name}>
+  return html`<div ref=${overlay} tabindex="-1" class="doc-viewer" role="dialog" aria-modal="true" aria-label=${file.name}>
     <header>
       <button class="btn ghost sm doc-back" onClick=${onClose}><span class="flip">${Glyph('arrow')}</span>Chat</button>
       <b class="ellipsis" title=${file.path}>${file.name}</b>
@@ -863,7 +890,8 @@ function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop,
   }, [selection]);
   const [sending, setSending] = useState(false);
   const [libItems, setLibItems] = useState([]); // photos from their Library going with this message
-  const [adding, setAdding] = useState(''); // '' | 'menu' | 'library'
+  const [adding, setAdding, attachBox] = usePopover();
+  const [picking, setPicking] = useState(false);
   useEffect(() => {
     const take = () => { if (libraryToAttach.items.length) { const got = libraryToAttach.items; libraryToAttach.items = []; setLibItems((have) => [...have, ...got.filter((g) => !have.some((h) => h.id === g.id))]); requestAnimationFrame(() => ta.current?.focus()); } };
     take(); libraryToAttach.watchers.add(take); return () => libraryToAttach.watchers.delete(take);
@@ -885,9 +913,14 @@ function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop,
     onVoice(blob,peaks,seconds,{ files: sentFiles, library: sentLib.length ? sentLib : undefined });
   },toast);
   const recording = recorder.status === 'recording', voiceBusy = recorder.status !== 'idle';
-  const commands = text.startsWith('/') && !text.includes(' ') ? COMMANDS.filter(([name])=>name.startsWith(text) && !(HOSTED && MAC_ONLY.includes(name))) : [];
+  const [suggest, setSuggest, commandBox] = usePopover();
+  const commands = suggest && text.startsWith('/') && !text.includes(' ')
+    ? COMMANDS.filter(([name]) => name.startsWith(text) && !(HOSTED && MAC_ONLY.includes(name))) : [];
   const [commandIndex,setCommandIndex]=useState(0);
-  useEffect(()=>setCommandIndex(0),[text]);
+  useLayoutEffect(() => { setCommandIndex(0); }, [text]);
+  useLayoutEffect(() => {
+    commandBox.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
+  }, [commandIndex, commands.length]);
 
   useEffect(() => {
     const el = ta.current;
@@ -921,7 +954,7 @@ function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop,
   // While recording there's no text box to type in, so the keys go to the recording itself: Enter sends it (as it
   // sends a typed message), Escape cancels. Inputs and buttons in a card keep their own keys.
   const keys = useRef(); keys.current = (e) => {
-    if (e.isComposing || e.defaultPrevented || e.target?.closest?.('.kc')) return;
+    if (e.isComposing || e.defaultPrevented || e.target?.closest?.('.kc, [role=dialog], .settings-page')) return;
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
     else if (e.key === 'Escape') { e.preventDefault(); recorder.finish(false); }
   };
@@ -936,21 +969,22 @@ function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop,
     ${recorder.error && html`<div class="mic-error" role="alert">${recorder.error}${window.kenDesktop?.microphoneSettings && html` <button class="text-action" onClick=${()=>window.kenDesktop.microphoneSettings('privacy')}>Microphone settings</button>`}</div>`}
     ${recording && !recorder.heard && recorder.seconds>2 && html`<div class="mic-error" role="status">No sound from your microphone.${window.kenDesktop?.microphoneSettings && html` <button class="text-action" onClick=${()=>window.kenDesktop.microphoneSettings('input')}>Check input</button>`}</div>`}
     ${voiceBusy && html`<div class="rec-keys" aria-hidden="true">Enter to send · Esc to cancel</div>`}
-    ${commands.length>0 && html`<div class="command-list" role="listbox" aria-label="Chat commands">${commands.map(([name,description],i)=>html`<button role="option" aria-selected=${i===commandIndex} onClick=${()=>{setText(name+' ');ta.current.focus();}}><b>${name}</b><span>${description}</span></button>`)}</div>`}
+    ${commands.length>0 && html`<div ref=${commandBox} class="command-list" role="listbox" aria-label="Chat commands">${commands.map(([name,description],i)=>html`<button role="option" aria-selected=${i===commandIndex} onClick=${()=>{setText(name+' ');ta.current.focus();}}><b>${name}</b><span>${description}</span></button>`)}</div>`}
     ${uploading > 0 && html`<div class="upload-status" role="status">${uploaded === null ? 'Attaching files…' : waiting ? `Waiting for connection… ${Math.round(uploaded * 100)}% so far. It carries on by itself.` : uploaded >= 1 ? 'Saving on Ken…' : `Uploading… ${Math.round(uploaded * 100)}%`}${uploaded !== null && html`<div class="upload-bar"><span style=${`width:${Math.round(uploaded * 100)}%`}></span></div>`}</div>`}
     ${files.length > 0 && html`<div class="attached">${files.map((f) => html`<span class="filechip">${isImage(f)?html`<img src=${`/api/chats/${storageKey}/files/${encodeURIComponent(f)}`} alt=${f}/>`:Icon.file}${f}
       <button class="x" aria-label=${'Remove ' + f} onClick=${() => setFiles(files.filter((x) => x !== f))}>${Icon.close}</button></span>`)}</div>`}
-    ${libItems.length > 0 && html`<div class="attached lib-attached">${libItems.map((it) => { const full = libIndex.get(it.id), pic = full && (full.thumb || libraryPicture.get(full.id)); return html`<span class="lib-chip">${pic ? html`<img src=${pic} alt=""/>` : Glyph(it.kind === 'file' ? 'file' : 'photos')}
-      <button class="x" aria-label="Remove" onClick=${() => setLibItems(libItems.filter((x) => x.id !== it.id))}>${Icon.close}</button></span>`; })}</div>`}
-    ${adding === 'library' && html`<${LibraryPicker} onClose=${() => setAdding('')} onPick=${(items) => { setAdding(''); setLibItems((have) => [...have, ...items.map(libItem).filter((g) => !have.some((h) => h.id === g.id))]); ta.current?.focus(); }}/>`}
+    ${libItems.length > 0 && html`<div class="attached lib-attached">${libItems.map((it) => { const full = libIndex.get(it.id), pic = full && (full.thumb || libraryPicture.get(full.id)); return html`<span class="lib-chip" title=${it.name}>${pic ? html`<img src=${pic} alt=""/>` : Glyph(it.kind === 'file' ? 'file' : 'photos')}
+      <button class="x" aria-label=${it.name ? 'Remove ' + it.name : 'Remove'} onClick=${() => setLibItems(libItems.filter((x) => x.id !== it.id))}>${Icon.close}</button></span>`; })}</div>`}
+    ${picking && html`<${LibraryPicker} onClose=${() => setPicking(false)} onPick=${(items) => { setPicking(false); setLibItems((have) => [...have, ...items.map(libItem).filter((g) => !have.some((h) => h.id === g.id))]); ta.current?.focus(); }}/>`}
     <div class="composer" onClick=${(e) => { if (e.target === e.currentTarget) ta.current?.focus(); }}>
       ${voiceBusy ? html`<div class="recording-input"><button class="icon-btn" aria-label="Cancel recording" onClick=${()=>recorder.finish(false)}>${Icon.close}</button>${recorder.status==='requesting' ? html`<span class="recording-wait" role="status">Allow microphone…</span>` : html`<${Waveform} stream=${recorder.stream} onPeak=${recorder.peak}/>`}${recorder.status!=='requesting' && html`<span class="voice-time">${recording && html`<i class="rec-dot" aria-label="Recording"></i>`}${durationLabel(recorder.seconds)}</span>`}</div>` : html`<label class="sr" for=${id}>${placeholder}</label>
       <textarea id=${id} ref=${ta} rows="1" placeholder=${placeholder} value=${text}
-        onInput=${(e) => setText(e.target.value)} onKeyDown=${onKey}></textarea>`}
-      ${onAttach && !voiceBusy && html`<span class="pop attach-pop"><button class="icon-btn attach-button" aria-label="Attach" title="Attach" aria-haspopup=${libraryOn ? 'menu' : undefined} onClick=${() => libraryOn ? setAdding(adding === 'menu' ? '' : 'menu') : window.kenDesktop?.pickFiles ? window.kenDesktop.pickFiles().then(attach).catch((e) => toast(e.message)) : picker.current.click()}>${Icon.plus}</button>
-        ${adding === 'menu' && html`<div class="pop-menu attach-menu" role="menu">
-          <button role="menuitem" class="pop-row" onClick=${() => setAdding('library')}>${Glyph('photos')} From your Library</button>
-          <button role="menuitem" class="pop-row" onClick=${() => { setAdding(''); window.kenDesktop?.pickFiles ? window.kenDesktop.pickFiles().then(attach).catch((e) => toast(e.message)) : picker.current.click(); }}>${Glyph('file')} Files from this computer</button>
+        onInput=${(e) => { setText(e.target.value); setSuggest(e.target.value.startsWith('/')); }}
+        onFocus=${() => setSuggest(text.startsWith('/'))} onKeyDown=${onKey}></textarea>`}
+      ${onAttach && !voiceBusy && html`<span class="pop attach-pop" ref=${attachBox}><button class="icon-btn attach-button" aria-label="Attach" title="Attach" aria-haspopup=${libraryOn ? 'menu' : undefined} aria-expanded=${libraryOn ? adding : undefined} onClick=${() => libraryOn ? setAdding(!adding) : window.kenDesktop?.pickFiles ? window.kenDesktop.pickFiles().then(attach).catch((e) => toast(e.message)) : picker.current.click()}>${Icon.plus}</button>
+        ${adding && html`<div class="pop-menu attach-menu" role="menu">
+          <button role="menuitem" class="pop-row" onClick=${() => { setAdding(false); setPicking(true); }}>${Glyph('photos')} From your Library</button>
+          <button role="menuitem" class="pop-row" onClick=${() => { setAdding(false); window.kenDesktop?.pickFiles ? window.kenDesktop.pickFiles().then(attach).catch((e) => toast(e.message)) : picker.current.click(); }}>${Glyph('file')} Files from this computer</button>
         </div>`}</span>
         <input ref=${picker} type="file" multiple hidden onChange=${(e) => { attach(e.target.files); e.target.value = ''; }} />`}
       ${voice && !voiceBusy && html`<button class="icon-btn" aria-label="Voice" title="Record a voice note" onClick=${recorder.start}>${Icon.mic}</button>`}
@@ -1286,13 +1320,14 @@ function Modal({ title, children, onClose, wide, className, closeX }) {
     const previous = document.activeElement;
     const focusable = () => [...box.current.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), textarea, select:not(:disabled)')];
     // Start in the first text field, if any; otherwise on the dialog itself, so no button wears a focus ring.
-    const field = box.current.querySelector('input:not([type=checkbox]):not([type=time]):not(:disabled), textarea');
+    const field = box.current.querySelector('[autofocus]:not(:disabled)') || box.current.querySelector('input:not([type=checkbox]):not([type=time]):not(:disabled), textarea');
     (field || box.current).focus();
     const onKey = (e) => {
       if (e.key === 'Escape') onClose();
       if (e.key === 'Tab') {
         const items = focusable(), first = items[0], last = items[items.length - 1];
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        if (!first) { e.preventDefault(); return; }
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === box.current)) { e.preventDefault(); last.focus(); }
         else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
       }
     };
@@ -1370,7 +1405,7 @@ function CreditChoices({ onConnect, usage }) {
   </div>`;
 }
 
-function ChatPage({ pid, seenTs, chat, data, files, stream, activity, voice, toast, onPreview, draft, onDraftUsed, openRun, projects, onSend, onVoice, choices, onChoice, voiceSetup, loadError, onReload, onAIAccounts, onConnect, onTalk, usage, libraryOn }) {
+function ChatPage({ pid, emoji, seenTs, chat, data, files, stream, activity, voice, toast, onPreview, draft, onDraftUsed, openRun, projects, onSend, onVoice, choices, onChoice, voiceSetup, loadError, onReload, onAIAccounts, onConnect, onTalk, usage, libraryOn }) {
   const thread = useRef(null);
   const [examples] = useState(someExamples);
   const [selection, setSelection] = useState(null);
@@ -1378,12 +1413,18 @@ function ChatPage({ pid, seenTs, chat, data, files, stream, activity, voice, toa
   // Drop files anywhere in the window, or paste them, to attach to the message.
   useEffect(() => {
     let depth = 0;
-    const files = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+    const covered = () => thread.current?.closest('[inert]') || document.querySelector('.scrim, .talk, .canvas-full, .lib-viewer');
+    const files = (e) => {
+      if (![...(e.dataTransfer?.types || [])].includes('Files')) return false;
+      if (!covered()) return true;
+      e.preventDefault(); // don't navigate to a dropped file over a dialog
+      return false;
+    };
     const enter = (e) => { if (files(e)) { e.preventDefault(); depth++; setDragging(true); } };
     const over = (e) => { if (files(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } };
     const leave = (e) => { if (files(e) && --depth <= 0) { depth = 0; setDragging(false); } };
     const drop = (e) => { if (!files(e)) return; e.preventDefault(); depth = 0; setDragging(false); if (e.dataTransfer.files.length) setDropped([...e.dataTransfer.files]); };
-    const paste = (e) => { const list = [...(e.clipboardData?.files || [])]; if (list.length) { e.preventDefault(); setDropped(list); } };
+    const paste = (e) => { if (covered()) return; const list = [...(e.clipboardData?.files || [])]; if (list.length) { e.preventDefault(); setDropped(list); } };
     const events = { dragenter: enter, dragover: over, dragleave: leave, drop, paste };
     for (const [name, fn] of Object.entries(events)) addEventListener(name, fn);
     return () => { for (const [name, fn] of Object.entries(events)) removeEventListener(name, fn); };
@@ -1470,8 +1511,13 @@ function ChatPage({ pid, seenTs, chat, data, files, stream, activity, voice, toa
       <div class="thread conversation-thread">
         ${!chat && (loadError ? html`<p class="quiet-copy" role="alert">Couldn’t load your conversation. ${loadError} <button class="text-action" onClick=${onReload}>Try again</button></p>`
           : html`<div class="chat-skeleton" role="status" aria-label="Loading your conversation"><i class="you"></i><i class="ken"></i><i class="ken short"></i><i class="you short"></i><i class="ken"></i></div>`)}
-        ${chat && !messages.length && !busy && chat.cleared_at && html`<div class="chat-empty"><p>What can Ken take off your plate?</p>
-          <div class="chat-examples">${examples.map((t) => html`<button class="btn sm" onClick=${() => { sent(); onSend(t, []).catch((e) => toast(e.message)); }}>${t}</button>`)}</div></div>`}
+        ${chat && !timeline.length && !busy && html`<div class="chat-empty">
+          ${pid === 'home' ? html`<img src="/ken.svg" width="46" height="46" alt=""/>
+            <p>What can Ken take off your plate?</p>
+            <div class="chat-examples">${examples.map((t) => html`<button class="btn sm" onClick=${() => { sent(); onSend(t, []).catch((e) => toast(e.message)); }}>${t}</button>`)}</div>`
+          : html`<span class="empty-avatar" aria-hidden="true">${emoji || chat.name?.charAt(0).toUpperCase()}</span>
+            <p>${chat.name}</p><span class="quiet-copy">Send a message to get started.</span>`}
+        </div>`}
         ${timeline.map((item) => html`<div key=${item.key} data-key=${item.key}><${Safe} where="message">${item.el}<//></div>`)}
         ${!busy && failed && (last.action === 'credits' ? html`<${CreditChoices} onConnect=${onConnect} usage=${usage}/>` : html`<div class="msg-actions">${last.action === 'retry'
           ? html`<button class="btn sm" disabled=${retrying} onClick=${retry}>${retrying ? 'Trying again…' : 'Try again'}</button>`
@@ -1692,7 +1738,12 @@ function ModelPicker({ model, catalog, disabled, onChange }) {
     ${ais.includes('credits') && html`<optgroup label="Ken AI credits"><option value=${CREDITS}>Ken AI credits${model.credits && model.until ? ` · until ${model.until}` : ''}</option></optgroup>`}
   </select>`;
   if (!model.warn) return select;
-  return html`<span class="ai-pick">${select}<a class="ai-warn" href="#/settings/plan" title=${model.warn} aria-label=${model.warn + ' Open Settings'}></a></span>`;
+  const openPlan = (e) => {
+    if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    openSettings('plan');
+  };
+  return html`<span class="ai-pick">${select}<a class="ai-warn" href="#/settings/plan" onClick=${openPlan} title=${model.warn} aria-label=${model.warn + ' Open Settings'}></a></span>`;
 }
 
 // What's wrong with the AI a chat runs on, for the dot on the top bar's AI menu: Ken's own word (their Claude or
@@ -1720,7 +1771,7 @@ function ChatHeader({ onClear, clearing, model, catalog, onRuntime, changingBrai
     ${status && html`<span class="ken-status" role="status"><i></i>${status}${onRetry && html` · <button class="text-action" onClick=${onRetry}>Try again</button>`}</span>`}
     <div class="chat-tools">${!brain && !title && phone !== null && phone !== undefined && html`<${PhoneButton} linked=${phone} onOpen=${onPhone}/>`}
       ${!brain && html`<span class="chat-tools wide-only"><a class="clear-button chat-brain" href=${chatHref(pid, true)} title="Its goal, memory and files">Brain</a>${model && html`<${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/>`}${connected && html`<button class="clear-button" disabled=${clearing} title="Start a fresh conversation; keep memory and files" onClick=${onClear}>Clear</button>`}</span>`}
-      ${!brain && model?.ais?.length && html`<span class="narrow-only top-ai"><${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/></span>`}
+      ${!brain && model?.ais?.length > 0 && html`<span class="narrow-only top-ai"><${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/></span>`}
       <${ChatMenu} pid=${pid} brain=${brain} model=${model} catalog=${catalog} onRuntime=${onRuntime} changingBrain=${changingBrain} connected=${connected} onClear=${onClear} clearing=${clearing} onSettings=${onSettings} onPick=${title ? onProjectMenu : null}/><button class="clear-button wide-only" onClick=${onSettings}>Settings</button></div>
   </header>`;
 }
@@ -1903,6 +1954,7 @@ function ToolList({ tools, onUse, onAddTool, switches = true }) {
     finally { setBusy(false); }
   };
   if (!state) return html`<p class="np-note">${error || 'Loading…'}</p>`;
+  if (!Array.isArray(state.emails) || !Array.isArray(state.calendars)) return html`<p class="np-note">Connections are unavailable on this computer.</p>`;
   const row = (icon, title, text, right, body) => html`<div class="conn"><div class="conn-row"><span class="conn-icon">${icon}</span><div class="conn-text"><b>${title}</b><span>${text}</span></div><div class="conn-right">${right}</div></div>${body}</div>`;
   const on = (label) => html`<span class="conn-on"><i></i>${label}</span>`;
   const icon = (d) => html`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d=${d}/></svg>`;
@@ -1937,7 +1989,7 @@ function ToolList({ tools, onUse, onAddTool, switches = true }) {
         <input class="np-input" autofocus placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" value=${url} onInput=${(e) => setUrl(e.target.value)}/>
         <p class="conn-steps">In Google Calendar: <b>Settings</b> → your calendar → <b>Integrate calendar</b> → copy <b>Secret address in iCal format</b>. Outlook has a similar private link.</p>
         <div class="row np-actions"><button class="btn ghost" onClick=${() => setOpen('')}>Cancel</button><button class="btn primary" disabled=${busy || !url.trim()} onClick=${() => act('/api/connections/calendar', { json: { url } }, () => setUrl(''))}>${busy ? 'Checking…' : 'Add calendar'}</button></div>
-      </div>`}`)}    ${Object.keys(tools.mcp).map((t) => row(icon('M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z'), t, 'Added by Ken.', on('On')))}
+      </div>`}`)}    ${Object.keys(tools.mcp || {}).map((t) => row(icon('M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z'), t, 'Added by Ken.', on('On')))}
     ${open === 'add' ? html`<div class="conn-form tool-add"><input class="np-input" autofocus placeholder="Stripe, GitHub, Notion…" value=${want} onInput=${(e) => setWant(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && want.trim() && onAddTool(want.trim())}/>
         <p class="conn-steps">Ken sets it up in the chat: an MCP server, a command-line tool or an API, whichever works best, and asks for anything it needs.</p>
         <div class="row np-actions"><button class="btn ghost" onClick=${() => setOpen('')}>Cancel</button><button class="btn primary" disabled=${!want.trim()} onClick=${() => onAddTool(want.trim())}>Ask Ken</button></div></div>`
@@ -2021,7 +2073,7 @@ function PhoneSteps({ toast, onPaired }) {
         <div class="phone-qr"><img src="/media/botfather-qr.svg" alt="QR code that opens @BotFather"/><span>Scan with your phone's camera to open @BotFather</span></div>
       </div>
     </div>`}
-    <div class="token-row"><input class="np-input" placeholder=${phone.handoff?.qr ? "Or paste the code here" : "Paste the code, or BotFather's whole message"} value=${botToken}
+    <div class="token-row"><input class="np-input" aria-label="BotFather code" placeholder=${phone.handoff?.qr ? "Or paste the code here" : "Paste the BotFather code"} value=${botToken}
           onInput=${(e) => { const v = e.target.value, code = (v.match(BOT_TOKEN) || [])[0]; setBotToken(code || v); setFound(!!code && code !== v.trim()); }}/>
           <button class="btn" onClick=${() => fromClipboard(true)}>Paste</button>
           <button class="btn primary" disabled=${busy || !botToken.trim()} onClick=${() => act({ json: { token: botToken } })}>${busy ? 'Checking…' : 'Connect'}</button></div>
@@ -2133,7 +2185,7 @@ function HostedApps() {
     ${data?.reconnect?.length > 0 && html`<div class="apps-reconnect"><p class="np-help"><b>Reconnect</b><br/>I've upgraded how I connect to your apps. Reconnect these once and everything works as before.</p>
       <div class="apps-grid">${data.reconnect.map((a) => html`<div class="apps-row" data-name=${a.name}><img src=${a.logo} alt="" width="22" height="22" loading="lazy"/><span class="app-name">${a.name}${a.accounts?.length > 0 && html` <small>${a.accounts.join(', ')}</small>`}</span>
         <button class="btn sm primary" disabled=${!!busy} onClick=${() => connect(a.slug)}>${busy === a.slug ? 'Opening…' : 'Reconnect'}</button></div>`)}</div></div>`}
-    <div class="segmented apps-tabs" role="radiogroup" aria-label="Apps">${[['find', 'Find apps'], ['connected', `Connected${connected.length ? ' · ' + connected.length : ''}`]].map(([id, label]) => html`<button role="radio" aria-checked=${tab === id} onClick=${() => setTab(id)}>${label}</button>`)}</div>
+    <div class="segmented apps-tabs" role="radiogroup" aria-label="Apps" onKeyDown=${moveChoice}>${[['find', 'Find apps'], ['connected', `Connected${connected.length ? ' · ' + connected.length : ''}`]].map(([id, label]) => html`<button role="radio" tabindex=${tab === id ? 0 : -1} aria-checked=${tab === id} onClick=${() => setTab(id)}>${label}</button>`)}</div>
     ${tab === 'connected' && !connected.length && html`<p class="np-note">Nothing connected yet. <button class="text-action" onClick=${() => setTab('find')}>Find apps</button></p>`}
     ${tab === 'connected' && connected.length > 0 && html`<div class="app-accounts">${connected.map((a) => html`<div class="app-group">
       <div class="app-head">${logo(a, 22)}<span>${a.name}</span>${a.accounts.length > 1 && html`<small>${a.accounts.length} accounts</small>`}</div>
@@ -2164,7 +2216,7 @@ const IPHONE_QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 31 31" s
 function HostedPhone() {
   // On an Android phone, its own app comes first.
   const [tab, setTab] = useState(() => /Android/i.test(navigator.userAgent) ? 'android' : 'iphone');
-  return html`<div class="segmented phone-tabs" role="radiogroup" aria-label="Phone">${[['iphone', 'iPhone'], ['android', 'Android'], ['telegram', 'Telegram']].map(([id, label]) => html`<button role="radio" aria-checked=${tab === id} onClick=${() => setTab(id)}>${label}</button>`)}</div>
+  return html`<div class="segmented phone-tabs" role="radiogroup" aria-label="Phone" onKeyDown=${moveChoice}>${[['iphone', 'iPhone'], ['android', 'Android'], ['telegram', 'Telegram']].map(([id, label]) => html`<button role="radio" tabindex=${tab === id ? 0 : -1} aria-checked=${tab === id} onClick=${() => setTab(id)}>${label}</button>`)}</div>
     ${tab === 'iphone' ? html`<p class="np-help">Ken on your iPhone: chat, get Ken's messages as notifications, and send it photos and files. Sign in with the same account.</p>
       <div class="tg-connect"><p class="np-help tg-scan">Scan this with your iPhone's camera.</p><div class="tg-qr" dangerouslySetInnerHTML=${{ __html: IPHONE_QR }}></div>
         <a class="btn primary" href=${IPHONE_APP} target="_blank" rel="noopener">Get it on the App Store</a></div>`
@@ -2361,7 +2413,21 @@ function PlanLimits({ windows, label }) {
 // An app name too long for its tile (past two lines) ends in "…"; hovering or tapping it shows the whole name.
 const fullName = (e) => { const el = e.currentTarget; el.parentElement.classList.toggle('cut', el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth); };
 
-function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta = {}, tab, brain }) {
+// Each tab list or radio group takes one Tab stop.
+function moveChoice(e) {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const items = [...e.currentTarget.querySelectorAll('button')], index = items.indexOf(e.target);
+  if (index < 0) return;
+  const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: items.length - 1 }[e.key];
+  if (next === undefined) return;
+  e.preventDefault();
+  const choice = items[(next + items.length) % items.length];
+  choice.focus();
+  choice.click();
+}
+
+function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta = {}, tab }) {
+  const overlay = usePageOverlay();
   const [offAsk, setOffAsk] = useState(false), [me, setMe] = useState(null);
   // Who's signed in (Sign out, Delete account). Asked once Ken says it's in the cloud: Settings can open before that
   // answer (a reload on #/settings, Ken waking), and asked only at opening, the two buttons never came.
@@ -2408,16 +2474,21 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
   const wanted = tab && (tab.startsWith('connect-') || tab === 'claude' || tab === 'plan') ? aiTab : ['privacy', 'appearance', 'general'].includes(tab) ? 'account' : tab;
   const current = wanted === 'feedback' ? 'account' : tabsList.some(([id]) => id === wanted) ? wanted : tabsList[0][0];
   const section = (id, title, body) => id !== (current === aiTab ? 'claude' : current) ? '' : html`<section class="sp-section" id=${'set-' + id}><h2>${title}</h2>${body}</section>`;
-  // Until Ken has said what it is (in the cloud or on a Mac), its sections aren't known: a calm line, not the wrong ones.
-  if (!Object.keys(meta).length) return html`<div class="settings-page" role="region" aria-label="Settings"><div class="sp-wrap"><header class="sp-top"><button class="sp-brand" title="Back to Ken" onClick=${onClose}><img src="/ken.svg" alt="" width="26" height="26"/>Ken</button><button class="btn primary sm" onClick=${onClose}>Back to Ken</button></header><h1 class="sp-title">Settings</h1><${WaitingForKen}/></div></div>`;
-  return html`<div class="settings-page" role="region" aria-label="Settings"><div class="sp-wrap">
-  <header class="sp-top"><button class="sp-brand" title="Back to Ken" onClick=${onClose}><img src="/ken.svg" alt="" width="26" height="26"/>Ken</button><button class="btn primary sm" onClick=${onClose}>Back to Ken</button></header><h1 class="sp-title">Settings</h1>
+  const header = html`<header class="sp-top">
+    <button class="sp-brand" title="Back to Ken" onClick=${onClose}><img src="/ken.svg" alt="" width="26" height="26"/>Ken</button>
+    <button class="btn primary sm" onClick=${onClose}><span class="flip">${Glyph('arrow')}</span>Back to Ken</button>
+  </header><h1 class="sp-title">Settings</h1>`;
+  // Wait for Ken to tell us which tabs apply. Keep the same way back while loading.
+  if (!Object.keys(meta).length) return html`<div ref=${overlay} tabindex="-1" class="settings-page" role="region" aria-label="Settings"><div class="sp-wrap">${header}<${WaitingForKen}/></div></div>`;
+  return html`<div ref=${overlay} tabindex="-1" class="settings-page" role="region" aria-label="Settings"><div class="sp-wrap">
+  ${header}
   ${HOSTED && current !== 'apps' && html`<${AppsNote} onGo=${() => { setTab('apps'); setError(''); }}/>`}
-  <nav class="sp-tabs" role="tablist" aria-label="Settings">${tabsList.map(([id, label]) => html`<button role="tab" aria-selected=${current === id} class=${current === id ? 'on' : ''} onClick=${() => { setTab(id); setError(''); }}>${label}</button>`)}</nav>
+  <nav class="sp-tabs" role="tablist" aria-label="Settings" onKeyDown=${moveChoice}>${tabsList.map(([id, label]) => html`<button role="tab" tabindex=${current === id ? 0 : -1} aria-selected=${current === id} class=${current === id ? 'on' : ''} onClick=${() => { setTab(id); setError(''); }}>${label}</button>`)}</nav>
   ${section('claude', 'AI that Ken uses', html`<p class="np-help">${HOSTED ? 'Ken runs on your own Claude or ChatGPT when one is connected, and on Ken AI credits when not or when you pick them.' : 'Ken runs on your Claude or ChatGPT subscription.'}</p>
     <div class="conn-list ai-uses">${(() => {
       // Claude and ChatGPT only ever mean their own subscription; Ken AI credits are their own row (hosted only).
-      // Exactly one row is "in use": their own subscription (the chat's chosen brain if both), else Ken AI credits.
+      // The Settings switch controls Home, even when opened from an agent.
+      const brain = setup?.backend;
       const own = Object.fromEntries(['claude', 'codex'].map((id) => { const a = setup?.providers?.[id] || {}; return [id, !!a.connected && a.how !== 'included']; }));
       // Ken AI credits are in use when the chat runs on Claude without their own Claude, or they picked credits here.
       // credits_off: their own Claude stopped working; Ken AI credits wait until they pick them.
@@ -2448,18 +2519,18 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
   ${HOSTED && section('apps', 'Apps', html`<${HostedApps}/>`)}
   ${section('phone', 'Phone', HOSTED ? html`<${HostedPhone}/>`
     : html`<div class="phone-body"><p class="np-help">Text or talk to Ken from anywhere with Telegram. Same Ken, same chat.</p><${PhoneSteps} toast=${toast}/></div>`)}
-  ${section('tools', 'Tools', html`<p class="np-help">What Ken can use on this computer and online.</p>${tools instanceof Error ? html`<p class="np-note">${tools.message}</p>` : tools ? html`<${ToolList} switches=${false} tools=${tools} onAddTool=${(name) => { onClose(); onAddTool(name); }}/>` : html`<p class="np-note">Loading…</p>`}`)}
+  ${section('tools', 'Tools', html`<p class="np-help">What Ken can use on this computer and online.</p>${tools instanceof Error ? html`<p class="np-note">${tools.message}</p>` : tools ? html`<${ToolList} switches=${false} tools=${tools} onAddTool=${onAddTool}/>` : html`<p class="np-note">Loading…</p>`}`)}
   ${section('account', 'Account', html`<div class="tool-list">
     ${me?.signedIn && row(icon('M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0'), me.name || 'Signed in', me.email,
       meta.logout_url && html`<a class="btn sm light" href=${meta.logout_url}>Sign out</a>`)}
     ${row(icon('M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z'), 'Appearance', 'Light, dark, or the same as your computer.',
-      html`<div class="segmented" role="radiogroup" aria-label="Appearance">${[['system', 'Auto'], ['light', 'Light'], ['dark', 'Dark']].map(([id, label]) => html`<button role="radio" aria-checked=${appearance === id} onClick=${() => window.kenTheme.setPreference(id)}>${label}</button>`)}</div>`)}
+      html`<div class="segmented" role="radiogroup" aria-label="Appearance" onKeyDown=${moveChoice}>${[['system', 'Auto'], ['light', 'Light'], ['dark', 'Dark']].map(([id, label]) => html`<button role="radio" tabindex=${appearance === id ? 0 : -1} aria-checked=${appearance === id} onClick=${() => window.kenTheme.setPreference(id)}>${label}</button>`)}</div>`)}
     ${jobEmails && row(icon('M3 6h18v12H3zM3 6l9 7 9-7'), 'Email me scheduled results',
       jobEmails.app ? "Like the morning brief. You already get them on the Ken app." : 'Like the morning brief, to your sign-in email.',
       html`<input class="job-switch" type="checkbox" role="switch" aria-label="Email me scheduled results" checked=${jobEmails.on} onChange=${(e) => emailJobs(e.target.checked)}/>`)}
     ${privacy && row(icon('M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'), 'Share anonymous crash reports and usage',
       html`Helps fix bugs and shows which features get used: counts like “a job ran” and how much AI each one used. Never what you say, your files or your logins. <a class="text-action" href="https://kencomputer.dev/privacy" target="_blank" rel="noopener">Exactly what's sent</a>`,
-      html`<input class="job-switch" type="checkbox" role="switch" aria-label=${privacy.share ? 'On' : 'Off'} checked=${privacy.share} onChange=${(e) => share(e.target.checked)}/>`)}
+      html`<input class="job-switch" type="checkbox" role="switch" aria-label="Share anonymous crash reports and usage" checked=${privacy.share} onChange=${(e) => share(e.target.checked)}/>`)}
     ${row(icon('M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-2 2V11.5a9.5 9.5 0 0 1 19 0Z'), 'Send feedback', 'A bug, an idea, something you’d love Ken to do. It goes straight to the people who make Ken.',
       html`<button class="btn sm light" onClick=${() => openReport?.()}>Write</button>`)}
   </div>
@@ -2521,6 +2592,7 @@ const JOB_HELP = { 'morning-brief': 'What matters today, sent to you each mornin
 // <site>/send/<token>, which opens #/send/<token>). A whole page, so nothing else gets in the way: pick them all,
 // watch them go up, and Ken carries on in Telegram.
 function SendBigFile({ token, onClose }) {
+  const overlay = usePageOverlay();
   const [info, setInfo] = useState(null), [error, setError] = useState(''), [progress, setProgress] = useState(null), [done, setDone] = useState(false);
   useEffect(() => { api(`/api/telegram-files/${token}`).then(setInfo).catch((e) => setError(e.message)); }, []);
   const files = info?.files?.length ? info.files : info ? [info] : [];
@@ -2536,7 +2608,7 @@ function SendBigFile({ token, onClose }) {
     } catch (e) { setError(e.message); setProgress(null); }
   };
   const pct = Math.round((progress || 0) * 100);
-  return html`<div class="settings-page send-page" role="region" aria-label="Send files to Ken"><div class="sp-wrap">
+  return html`<div ref=${overlay} tabindex="-1" class="settings-page send-page" role="region" aria-label="Send files to Ken"><div class="sp-wrap">
     <header class="sp-top"><button class="sp-brand" title="Back to Ken" onClick=${onClose}><img src="/ken.svg" alt="" width="26" height="26"/>Ken</button><button class="btn sm ghost" onClick=${onClose}>Close</button></header>
     ${done ? html`<h1 class="sp-title">Ken has them</h1><p class="np-help">Ken is on it, and will answer you in Telegram.</p><div class="row np-actions"><button class="btn primary" onClick=${onClose}>Done</button></div>`
       : error && !info ? html`<h1 class="sp-title">This link doesn't work</h1><p class="connect-error" role="alert">${error}</p>`
@@ -2618,7 +2690,7 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
     ${error && html`<p class="connect-error" role="alert">${error}</p>`}</div>`);
   if (edit) return frame(edit.kind === 'context' ? (pid === 'home' ? 'Who Ken is' : 'Goal and rules') : edit.isNew ? 'New note' : edit.name.replace(/\.md$/, ''), html`
     ${edit.isNew && html`<input class="np-input" placeholder="Note name, like people" value=${edit.name} onInput=${(e) => setEdit({ ...edit, name: e.target.value })}/>`}
-    <textarea class="np-input about-editor" value=${edit.text} onInput=${(e) => setEdit({ ...edit, text: e.target.value })}></textarea>
+    <textarea class="np-input about-editor" aria-label=${edit.kind === 'context' ? (pid === 'home' ? 'Who Ken is' : 'Goal and rules') : 'Note text'} value=${edit.text} onInput=${(e) => setEdit({ ...edit, text: e.target.value })}></textarea>
     ${error && html`<p class="connect-error" role="alert">${error}</p>`}
     <div class="row np-actions">
       ${edit.kind === 'note' && !edit.isNew && html`<button class="btn ghost" style="margin-right:auto" disabled=${busy} onClick=${() => save(() => api(`/api/about/${pid}/memory/${encodeURIComponent(edit.name)}`, { method: 'DELETE' }))}>Delete note</button>`}
@@ -2636,11 +2708,8 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
   const kenSkills = a.skills.filter((s) => !s.app);
   const shownSkills = pid === 'home' ? kenSkills : (a.own_skills || []);
   const parts = [
-    { key: 'soul', title: pid === 'home' ? 'Who Ken is' : 'Goal and rules', summary: firstLine, body: html`
-        <div class="brain-actions"><button class="text-action" onClick=${() => setEdit({ kind: 'context', text: a.context })}>Edit</button></div>
-        <div class="about-context">${a.context.trim() ? doc(a.context) : 'Nothing yet.'}</div>` },
-    { key: 'memory', title: pid === 'home' ? 'What Ken remembers' : 'Memory', summary: a.memory.length ? count(a.memory.length, 'note') : 'Nothing yet', body: html`
-        <div class="brain-actions"><button class="text-action" onClick=${() => setEdit({ kind: 'note', isNew: true, name: '', text: '' })}>New note</button></div>
+    { key: 'soul', title: pid === 'home' ? 'Who Ken is' : 'Goal and rules', summary: firstLine, action: html`<button class="text-action" onClick=${() => setEdit({ kind: 'context', text: a.context })}>Edit</button>`, body: html`<div class="about-context">${a.context.trim() ? doc(a.context) : 'Nothing yet.'}</div>` },
+    { key: 'memory', title: pid === 'home' ? 'What Ken remembers' : 'Memory', summary: a.memory.length ? count(a.memory.length, 'note') : 'Nothing yet', action: html`<button class="text-action" onClick=${() => setEdit({ kind: 'note', isNew: true, name: '', text: '' })}>New note</button>`, body: html`
         ${a.memory.length ? a.memory.map((n) => html`<button class="about-item" onClick=${() => openNote(n.name)}><b>${n.name.replace(/\.md$/, '')}</b><span>${n.about}</span></button>`) : html`<p class="np-note">No notes yet. Ken writes them as it learns about you.</p>`}` },
     { key: 'keys', title: 'Accounts & passwords', summary: a.keys.length ? count(a.keys.length, 'key') : 'None yet', body: html`<${Keys} pid=${pid} initial=${a.keys}/>` },
     // Skills are Ken's, the same in every chat: a bot's page lists them too (it looked as if bots had none, owner
@@ -2653,7 +2722,7 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
   ].filter(Boolean);
   const open = parts.find((p) => p.key === section);
   return frame(null, html`
-    ${open ? html`<div class="brain-section">${back(() => { setSection(null); load(); }, 'Brain')}<h2>${open.title}</h2>${open.body}</div>`
+    ${open ? html`<div class="brain-section">${back(() => { setSection(null); load(); }, 'Brain')}<div class="brain-heading"><h2>${open.title}</h2>${open.action}</div>${open.body}</div>`
       : html`${page && html`<h1>${pid === 'home' ? 'Brain' : a.name}</h1>${pid === 'home' && html`<p class="brain-intro">Everything Ken knows and does on its own. Ken keeps this up to date as you talk; you can change anything here.</p>`}`}
         <div class="brain-cards">${parts.map((p) => html`<button class="brain-card" onClick=${() => setSection(p.key)}><b>${p.title}</b><span>${p.summary}</span><i aria-hidden="true">Open ›</i></button>`)}</div>`}
     ${error && html`<p class="connect-error" role="alert">${error}</p>`}
@@ -2805,8 +2874,6 @@ function App() {
   const [newProject,setNewProject]=useState(false);
   const [projectDialog,setProjectDialog]=useState(null); // {kind:'rename'|'remove', project}
   const [connections,setConnections]=useState(false), [bigFile, setBigFile] = useState('');
-  // Settings is a page with its own address: back (or Back to chat) returns to the chat.
-  const openedHere = useRef(false);
   // Telegram linked (Ken in the cloud: the site knows; the Mac: its phone step), for the phone in the chat header.
   const [hostedPhone, setHostedPhone] = useState(null);
   const checkPhone = () => HOSTED && fetch('/account/telegram/status.json', { credentials: 'same-origin' }).then((r) => r.ok ? r.json() : Promise.reject())
@@ -2817,8 +2884,7 @@ function App() {
     window.addEventListener('hashchange', back); return () => window.removeEventListener('hashchange', back);
   }, [meta.hosted]);
   const phoneLinked = HOSTED ? hostedPhone : setup ? setup.phone === 'done' : null;
-  const openSettings = (section = '') => { openedHere.current = true; location.hash = '#/settings' + (section ? '/' + section : ''); };
-  const closeSettings = () => { if (openedHere.current) { openedHere.current = false; history.back(); } else location.hash = '#/'; };
+  const closeSettings = () => { if (history.state?.kenSettingsFrom) history.back(); else location.hash = '#/'; };
   // Voice mode: only where the site Ken is hosted on offers it, with minutes left this month (/voice/status).
   const [talk, setTalk] = useState(null), [talking, setTalking] = useState(false);
   const checkTalk = () => voiceStatus().then(setTalk);
@@ -2948,8 +3014,14 @@ function App() {
       // #/send/<token>: a file too big for Telegram, sent here instead (SendBigFile).
       const big = location.hash.match(/^#\/send\/([0-9a-f]{24})$/);
       if (big) { history.replaceState(null, '', '#/'); setBigFile(big[1]); }
+      return !!open;
     };
-    const onHash = () => { settingsLink(); setRoute(parseHash()); }; addEventListener('hashchange', onHash); settingsLink();
+    // Settings covers the current agent, Brain or chat list without replacing it with Home.
+    const onHash = () => {
+      if (settingsLink()) api('/api/setup').then(setSetup).catch(() => {}); // Refresh Home's AI choice.
+      else setRoute(parseHash());
+    };
+    addEventListener('hashchange', onHash); settingsLink();
     if (window.kenDesktop) document.documentElement.dataset.desktop = window.kenDesktop.platform;
     loadMeta(); loadModel(); loadModelCatalog(); loadAwake();
     // In the cloud, Ken's computer stays awake while anything talks to it, and awake time counts against the plan:
@@ -3164,14 +3236,14 @@ function App() {
       const more = addMoreUrl(meta.usage, low[0].label), plans = HOSTED ? '/account/plans' : meta.usage.manage_url || meta.account_url;
       return html`<div class="update-ready plan-low" role="status"><span>${meta.usage.note || `Running low: ${low.map((l) => `${l.label.startsWith('Ken ') ? l.label : l.label.toLowerCase()}, ${l.left} left`).join('; ')}.`}</span>
         ${more && html`<a class="btn primary sm" href=${more}>Add $10</a>`}${plans && html`<a class="text-action" href=${plans}>${more ? 'See plans' : 'See options'}</a>`}</div>`; })()}
-    <${Safe} where="main">${meta.off ? html`<${KenOff} toast=${toast}/>` : setup && setup.ask_ai ? html`<${FirstThink} usage=${meta.usage} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onConnected=${(r) => { accountConnected(r); load(); }} onCredits=${(r) => { setSetup(r); loadModel(); load(); }}/>` : setup && !setup.connected ? html`<${FirstConnect} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onDone=${accountConnected}/>` : setup && model && !brainConnected ? html`<div class="brain-connect"><p class="np-help">Choose Claude or ChatGPT at the top. You can connect both in Settings.</p><${Connect} key=${model.backend} backend=${model.backend} onDone=${accountConnected}/></div>` : route.brain ? html`<${About} key=${pid} page pid=${pid} onPreview=${setPreview}/>` : html`<${ChatPage} seenTs=${opened.current.ts} voiceSetup=${setup?.voice} key=${pid + ':' + (chat && chat.pid === pid ? chat.cleared_at || 0 : 0)} pid=${pid} chat=${visibleChat} data=${today} files=${library.filter((f) => f.project === pid)} stream=${stream[pid]} activity=${activity[pid]} voice=${meta.voice && (!setup || setup.voice.state === 'ready')} toast=${toast} onPreview=${setPreview} draft=${pid === 'home' ? draft : null} onDraftUsed=${() => setDraft(null)} openRun=${setRunId} projects=${projects} onSend=${send} onVoice=${sendVoice} choices=${choices} onChoice=${(text)=>{setChoices(null);command(text).catch((e)=>toast(e.message));}} loadError=${loadError} onReload=${load} onAIAccounts=${()=>openSettings('claude')} onConnect=${(backend)=>openSettings('connect-' + backend)} usage=${meta.usage} libraryOn=${libraryOn} onTalk=${pid === 'home' && talk?.available ? () => setTalking(true) : null}/>`}<//>`}
+    <${Safe} where="main">${meta.off ? html`<${KenOff} toast=${toast}/>` : setup && setup.ask_ai ? html`<${FirstThink} usage=${meta.usage} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onConnected=${(r) => { accountConnected(r); load(); }} onCredits=${(r) => { setSetup(r); loadModel(); load(); }}/>` : setup && !setup.connected ? html`<${FirstConnect} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onDone=${accountConnected}/>` : setup && model && !brainConnected ? html`<div class="brain-connect"><p class="np-help">Choose Claude or ChatGPT at the top. You can connect both in Settings.</p><${Connect} key=${model.backend} backend=${model.backend} onDone=${accountConnected}/></div>` : route.brain ? html`<${About} key=${pid} page pid=${pid} onPreview=${setPreview}/>` : html`<${ChatPage} emoji=${current?.emoji} seenTs=${opened.current.ts} voiceSetup=${setup?.voice} key=${pid + ':' + (chat && chat.pid === pid ? chat.cleared_at || 0 : 0)} pid=${pid} chat=${visibleChat} data=${today} files=${library.filter((f) => f.project === pid)} stream=${stream[pid]} activity=${activity[pid]} voice=${meta.voice && (!setup || setup.voice.state === 'ready')} toast=${toast} onPreview=${setPreview} draft=${pid === 'home' ? draft : null} onDraftUsed=${() => setDraft(null)} openRun=${setRunId} projects=${projects} onSend=${send} onVoice=${sendVoice} choices=${choices} onChoice=${(text)=>{setChoices(null);command(text).catch((e)=>toast(e.message));}} loadError=${loadError} onReload=${load} onAIAccounts=${()=>openSettings('claude')} onConnect=${(backend)=>openSettings('connect-' + backend)} usage=${meta.usage} libraryOn=${libraryOn} onTalk=${pid === 'home' && talk?.available ? () => setTalking(true) : null}/>`}<//>`}
   </main>
     ${docFile && html`<${Safe} where="DocViewer"><${DocViewer} file=${docFile} onClose=${() => setDocFile(null)}/><//>`}
     ${runId && html`<${Safe} where="RunDrawer"><${RunDrawer} rid=${runId} projects=${projects} tick=${tick} onClose=${() => setRunId(null)} toast=${toast}/><//>`}
     ${preview && html`<${Safe} where="PreviewModal"><${PreviewModal} file=${preview} onClose=${() => setPreview(null)} toast=${toast}/><//>`}
     ${bigFile && html`<${Safe} where="SendBigFile"><${SendBigFile} key=${bigFile} token=${bigFile} onClose=${() => setBigFile('')}/><//>`}
     ${talking && html`<${Safe} where="VoiceMode"><${VoiceMode} onClose=${() => { setTalking(false); checkTalk(); }}/><//>`}
-    ${connections && html`<${Safe} where="Settings"><${Settings} brain=${model?.backend} tab=${connections} onTab=${(t) => history.replaceState(null, '', '#/settings/' + t) || setConnections(t)} meta=${meta} setup=${setup} onConnected=${accountConnected} toast=${toast} onClose=${closeSettings} onAddTool=${(name)=>{location.hash='#/';send(`Add ${name} as a tool for you. Set it up whichever way works best (an MCP server, a command-line tool or its API), and ask me for anything you need, one thing at a time. Keys go in Keys, not in this chat.`,[],undefined,'home').catch((e)=>toast(e.message));}}/><//>`}
+    ${connections && html`<${Safe} where="Settings"><${Settings} tab=${connections} onTab=${(t) => history.replaceState(history.state, '', '#/settings/' + t) || setConnections(t)} meta=${meta} setup=${setup} onConnected=${accountConnected} toast=${toast} onClose=${closeSettings} onAddTool=${(name)=>{location.hash='#/';send(`Add ${name} as a tool for you. Set it up whichever way works best (an MCP server, a command-line tool or its API), and ask me for anything you need, one thing at a time. Keys go in Keys, not in this chat.`,[],undefined,'home').catch((e)=>toast(e.message));}}/><//>`}
     ${projectDialog?.kind==='keys' && html`<${Safe} where="About"><${About} pid=${projectDialog.project.id} onPreview=${setPreview} onClose=${()=>setProjectDialog(null)}/><//>`}
     ${projectDialog?.kind==='rename' && html`<${Safe} where="RenameProject"><${RenameProject} project=${projectDialog.project} onClose=${()=>setProjectDialog(null)} onDone=${()=>{setProjectDialog(null);refreshChats();}}/><//>`}
     ${projectDialog?.kind==='clear' && html`<${Safe} where="ClearChat"><${ClearChat} project=${projectDialog.project} clearing=${clearing} onClose=${()=>setProjectDialog(null)} onClear=${async()=>{const id=projectDialog.project.id;setProjectDialog(null);await clearThread(id);}}/><//>`}
