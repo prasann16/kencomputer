@@ -18,6 +18,9 @@ START = re.compile(r"(?m)^[ \t]*```ken-ui[ \t]*\r?$")
 END = re.compile(r"(?m)^[ \t]*```[ \t]*\r?$")
 ROOT = re.compile(r'root\s*=\s*Card\(\s*("(?:[^"\\]|\\.)*")\s*,\s*\[([a-zA-Z0-9_, ]+)\]\s*\)')
 ITEM = re.compile(r"([a-z][a-zA-Z0-9_]{0,30})\s*=\s*([A-Z][a-zA-Z]+)\((.*)\)", re.DOTALL)
+PATH = re.compile(r"(?<![\w/:.])(?:~|/)[^\s]*/[^\s]+\.[a-zA-Z0-9]+")  # a file on this computer, not a web address
+WORDS = re.compile(r'"(?:[^"\\]|\\.)*"|(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])|[\])]')  # a card's strings, numbers and row ends
+UNCLOSED = re.compile(r"\n[ \t]*\n(?![ \t]*[a-z]\w*\s*=)")  # no closing fence: the card stops where prose starts again
 LIMIT = 12_000
 log = logging.getLogger("ken")
 
@@ -35,7 +38,8 @@ root = Card("Thursday", [a,b])
 a = Agenda([["9 am","Planning","Room 1"],["11 am","Lunch"]])
 b = Choices([["Move lunch"],["Keep both"]])
 ```
-One statement per line, up to 6 sections in root order, each with a JSON array of 1-40 rows.
+One statement per line, up to 6 sections in root order, each with a JSON array of 1-40 rows. A single row keeps
+both brackets: Callout([["Good to know","Shops close on Sunday"]]).
 Keep the card under 12000 bytes, title up to 120 characters, cells up to 1200 (Draft/Notes body 6000).
 Tables need 2-8 columns and a header. Use "" or null only for missing optional fields or table cells.
 Only double-quoted strings or numbers. Columns below in order, ? optional. No code, actions, secrets,
@@ -68,7 +72,7 @@ def _cell(value, mask) -> str:
     value.encode("utf-8")  # reject unpaired surrogate escapes
     # Telegram's normal text handler can attach files named in a reply. Card
     # data must not accidentally hand over a local path.
-    if re.search(r"(?<![\w/:.])(?:~|/)[^\s]*/[^\s]+\.[a-zA-Z0-9]+", value):
+    if PATH.search(value):
         raise ValueError
     return mask(value.strip())
 
@@ -80,11 +84,19 @@ def _blank(value) -> bool:
 def _rows(data: str) -> list:
     try:
         raw = json.loads(data)
+        if isinstance(raw, str):  # Notes("One line")
+            raw = [raw]
     except json.JSONDecodeError:
         # A trailing comma is common. Skip quoted strings, including escaped quotes.
         fixed = re.sub(r'"(?:[^"\\]|\\.)*"|,(?=\s*\])',
                        lambda m: "" if m[0] == "," else m[0], data)
-        raw = json.loads(fixed)
+        try:
+            raw = json.loads(fixed)
+        except json.JSONDecodeError:
+            # One row written as plain arguments, or rows without their outer brackets: Callout("Good to know","...").
+            raw = json.loads(f"[{fixed}]")
+            if not any(isinstance(v, list) for v in raw):
+                raw = [raw]
     if not isinstance(raw, list) or not raw:
         raise ValueError
     return raw
@@ -162,24 +174,51 @@ def _program(source: str, mask) -> tuple[str, str]:
     return "\n".join(plain), "\n".join(program) if show else ""
 
 
+def _plain(source: str, mask) -> str:
+    """The words of a card that can't be shown: one line per row. A mistake in one section never costs them the answer."""
+    lines, row = [], []
+    for token in WORDS.findall(source):
+        if token in "])":
+            if row:
+                lines.append(" · ".join(row))
+            row = []
+            continue
+        try:
+            value = str(json.loads(token)).strip()
+            value.encode("utf-8")
+        except (ValueError, UnicodeError):
+            continue
+        # The file's name, never its path (see _cell). Masked last, on exactly what is shown.
+        value = mask(PATH.sub(lambda m: m[0].rsplit("/", 1)[1], value))
+        if value:
+            row.append(value)
+    if row:
+        lines.append(" · ".join(row))
+    return "\n".join(lines)
+
+
 def extract(text: str, mask) -> tuple[str, dict]:
-    """Return one message. On failure keep the prose, never a partial card or raw program."""
-    if FENCE not in text or not (start := START.search(text)):
+    """Return one message. The first good card is drawn. Any other, and one that can't be read, stays as text in its
+    place: nothing Ken wrote goes missing, and the raw program is never shown."""
+    if FENCE not in text or not START.search(text):
         return text, {}
-    lead = text[:start.start()].rstrip()
-    end = END.search(text, start.end())
-    if not end:
-        log.info("Card omitted: missing closing fence")
-        return lead or "I couldn't display that card.", {}
-    tail = visible(text[end.end():].strip())
-    lead = "\n\n".join(filter(None, (lead, tail)))
-    try:
-        fallback, source = _program(text[start.end():end.start()], mask)
-    except (ValueError, RecursionError, OverflowError, OSError) as exc:
-        log.info("Card omitted: invalid or unsafe data (%s)", type(exc).__name__)
-        return lead or "I couldn't display that card.", {}
-    body = (lead + "\n\n" if lead else "") + fallback
-    if not source:
-        log.info("Card shown as text: layout or size limit")
-        return body, {}
-    return body, {"ui": {"v": 1, "source": source, "lines": fallback.count("\n") + 1}}
+    parts, shown = [], None
+    while start := START.search(text):
+        parts.append(text[:start.start()].strip())
+        rest = text[start.end():]
+        end = END.search(rest) or UNCLOSED.search(rest)
+        program, text = (rest[:end.start()], rest[end.end():]) if end else (rest, "")
+        try:
+            fallback, source = _program(program, mask)
+        except (ValueError, RecursionError, OverflowError, OSError) as exc:
+            log.info("Card shown as text: can't read it (%s)", type(exc).__name__)
+            fallback, source = _plain(program, mask), ""
+        if source and not shown:
+            shown = fallback, source
+        else:
+            parts.append(fallback)
+    parts.append(text.strip())
+    if shown:
+        parts.append(shown[0])  # last: the chat swaps these lines for the card
+    body = "\n\n".join(filter(None, parts)) or "I couldn't display that card."
+    return body, {"ui": {"v": 1, "source": shown[1], "lines": shown[0].count("\n") + 1}} if shown else {}

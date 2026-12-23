@@ -40,14 +40,48 @@ def test_card_catalog_and_example():
     SOURCE.replace('Planning', 'a' * 48001),
     SOURCE.replace('"Planning"', '1e1000'), SOURCE + '\nx = Mutation("write")',
 ])
-def test_bad_card_is_atomic(source):
-    assert cards.extract(message(source), str) == ("Two open slots.", {})
+def test_a_bad_card_is_never_drawn_but_its_words_stay(source):
+    text, extra = cards.extract(message(source), str)
+    assert extra == {} and text.startswith("Two open slots.")
+    assert "Lunch" in text and "Keep both" in text
+    assert "root =" not in text and "[" not in text and "/tmp" not in text and "~/" not in text
+
+
+def test_a_single_row_without_brackets_is_still_a_card():
+    # What Haiku really wrote (2026-12-23): the last section cost them their whole 3-day trip plan.
+    source = ('root = Card("Lisbon", [a,b])\na = Itinerary([["Day 1","Alfama"],["Day 2","Belém"]])\n'
+              'b = Callout("Good to know","Lisbon is hilly, so (wear) good shoes.")')
+    text, extra = cards.extract(message(source), str)
+    assert "Belém" in text and extra["ui"]["source"].endswith('b = Callout([["Good to know","Lisbon is hilly, so (wear) good shoes."]])')
+
+
+def test_every_card_in_a_reply_is_kept():
+    second = SOURCE.replace("Thursday", "Friday").replace("Planning", "Review")
+    text, extra = cards.extract(f"{REPLY}\n\nAnd Friday:\n\n```ken-ui\n{second}\n```\n\nTell me which.", str)
+    assert extra["ui"]["source"] == SOURCE
+    assert all(w in text for w in ("Two open slots.", "And Friday:", "Review", "Tell me which.")) and "```" not in text
+    assert text.splitlines()[-extra["ui"]["lines"]:][0] == "Thursday"  # the lines the chat swaps for the card
+    # a broken first card doesn't stop the second
+    text, extra = cards.extract(REPLY.replace("Agenda", "Nope") + f"\n\n```ken-ui\n{second}\n```", str)
+    assert "Planning" in text and extra["ui"]["source"] == second
+
+
+def test_prose_after_an_unclosed_card_stays():
+    text, _ = cards.extract(REPLY[:-4] + "\n\nTell me which suits you.", str)
+    assert "Planning" in text and "Tell me which suits you." in text
+
+
+def test_a_bad_card_masks_keys(engine):
+    engine.set_key(HOME, "API_KEY", 'secret"value')
+    text, extra = engine._reply(HOME, REPLY.replace("Planning", 'secret\\"value').replace("Agenda", "Nope"))
+    assert extra == {} and "secret" not in text and "••••••" in text
 
 
 def test_no_syntax_in_deltas_or_truncated_replies():
     for i in range(len(REPLY) + 1):
         assert cards.visible(REPLY[:i]).strip() in ("", "Two open slots.") or i < len("Two open slots.")
-    assert cards.extract(REPLY[:-1], str) == ("Two open slots.", {})
+    cut = cards.extract(REPLY[:-1], str)[0]
+    assert "Planning" in cut and "root =" not in cut and "`" not in cut
     text, extra = cards.extract(REPLY + "\nMore prose.", str)
     assert "More prose." in text and "Planning" in text and extra["ui"]["source"] == SOURCE
     code = "Example\n```python\nprint(7)\n```"

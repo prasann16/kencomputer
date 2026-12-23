@@ -2615,11 +2615,14 @@ def library_since(since: float) -> str:
 
 def canvas_prompt() -> str:
     return (
-        "Prefer plain text. When comparing, choosing, planning, tracking or exploring data is easier visually, "
-        f"run `{KEN_CMD} --cards` for the optional inline card catalog and format. Skip cards for simple answers, "
-        "voice calls, secrets and approvals. For bespoke diagrams, simulations or animation use a canvas instead. "
-        "Write one self-contained HTML page (inline CSS, JavaScript, SVG, canvas; animation and buttons work; libraries "
-        "and fonts load from a CDN over https; it can't fetch data or load files from this computer, so put a picture "
+        "SHOWING THEM: a simple answer is plain text. When a ready-made card fits (a comparison, a budget, a schedule or "
+        "trip, a checklist, a recipe, numbers over time, a quiz, options to pick from), put one in your reply: run "
+        f"`{KEN_CMD} --cards` for the kinds and the format. No cards on voice calls, or for secrets or approvals. The "
+        "phone app and Telegram show a card as plain text. When no card fits (or they're in the phone app) and something "
+        "is easier to see than to read (how to make or fix a thing, the steps of a process, a layout, a diagram, an idea "
+        "that moves), show it on a canvas instead of a wall of text. "
+        "For a canvas, write one self-contained HTML page (inline CSS, JavaScript, SVG, canvas; animation and buttons "
+        "work; libraries and fonts load from a CDN over https; it can't fetch data or load files from this computer, so put a picture "
         f"in as a data: URL), then run `{KEN_CMD} --canvas show <page.html> <title>`. It appears live in their chat (the "
         "web and the phone app, with a full-screen button; a picture of it on Telegram), in a card that already shows "
         "your title above it, as wide as the chat (about 700px on a computer, the phone's width on a phone), and as tall "
