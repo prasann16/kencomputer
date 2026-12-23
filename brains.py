@@ -111,6 +111,7 @@ class Brain:
 # What a step looks like to the person: plain words, never a command line. Ken's people aren't developers, and the
 # same line shows in the app, in Telegram and on the Mac, so it's made here once.
 _SHELL_WORDS = [  # (any of these in the command, what it means), first match wins
+    (("--cards",), "Choosing a layout"),
     (("--canvas",), "Drawing it for you"),
     (("--video-render",), "Rendering your video"),
     (("--video-stills",), "Checking how the video looks"),

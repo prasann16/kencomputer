@@ -87,6 +87,13 @@ class Ken:
                 (pics / f"p{i}.png").write_bytes(png(300, 400, 20 * (i % 10)))
                 text += f" Here it is: `{pics}/p{i}.png`"
             e.log_message(HOME, "ken" if i % 2 else "you", text)
+        if case == "card_reply":
+            text, display = e._reply(HOME, 'Choose a time.\n```ken-ui\nroot = Card("/coffee", [a])\n'
+                                     'a = Choices([["Morning","9 am"],["Morning","11 am"]])\n```')
+            e.log_message(HOME, "ken", text, **display)
+        if case == "voice_keys":
+            text, display = e._reply(HOME, 'Choose a city.\n```ken-ui\nroot = Card("Travel", [a])\na = Form([["City","text"]])\n```')
+            e.log_message(HOME, "ken", text, **display)
         if case == "reels":
             for n in range(4):
                 subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size=360x640:rate=30:duration=1",
@@ -375,6 +382,24 @@ async def press(chrome: Chrome, key: str):
     await chrome.call("Input.dispatchKeyEvent", type="keyUp", key=key, code=key, windowsVirtualKeyCode=code)
 
 
+async def test_card_draft_is_a_message_even_with_a_slash_title(tmp_path):
+    ken, chrome, close = await open_chat("card_reply", tmp_path)
+    try:
+        assert await chrome.until("document.querySelectorAll('.kc-options button').length === 2", 10)
+        await chrome.eval("document.querySelectorAll('.kc-options button')[1].click()")
+        assert await chrome.until("!!document.querySelector('.kc-btn:enabled')", 5)
+        await chrome.eval("document.querySelector('.kc-btn').click()")
+        draft = "Re: /coffee — Morning (11 am)"
+        assert await chrome.until(f"document.querySelector('.chat-bottom textarea').value === {json.dumps(draft)}", 5)
+        assert not any(m["text"] == draft for m in ken.engine.messages("home"))
+        assert await chrome.until(CLICK_SEND, 5)
+        assert await chrome.until("document.body.innerText.includes('did it')", 10)
+        assert ken.engine.messages("home")[-2]["text"] == draft
+        assert not chrome.errors, chrome.errors
+    finally:
+        await close()
+
+
 async def test_voice_note_keys(tmp_path):
     ken, chrome, close = await open_chat("voice_keys", tmp_path)
     try:
@@ -393,10 +418,17 @@ async def test_voice_note_keys(tmp_path):
         assert await chrome.until(f"!{RECORDING}", 5), "Escape didn't cancel the recording"
         await asyncio.sleep(1)
         assert await chrome.eval(VOICE_NOTES) == 0, "a cancelled recording was sent"
-        # Enter sends: once the microphone has been heard, Enter sends the note, wherever focus is.
+        # Enter sends once the microphone has been heard, unless the key belongs to a card.
         assert await chrome.until(START, 5), "no mic button after cancelling"
         assert await chrome.until(RECORDING, 5), "didn't start recording again"
         assert await chrome.until(HEARD, 10), "the microphone was never heard"
+        assert await chrome.until("!!document.querySelector('.kc input')", 5), "the card didn't load"
+        await chrome.eval("document.querySelector('.kc input').focus()")
+        assert await chrome.eval("document.activeElement.matches('.kc input')")
+        await press(chrome, "Enter")
+        await asyncio.sleep(0.3)
+        assert await chrome.eval(RECORDING), "Enter in a card sent the voice note"
+        assert await chrome.eval(VOICE_NOTES) == 0
         await chrome.eval("document.activeElement?.blur()")
         await press(chrome, "Enter")
         assert await chrome.until(f"!{RECORDING}", 5), "Enter didn't send the recording"

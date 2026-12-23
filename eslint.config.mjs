@@ -8,7 +8,7 @@ const browser = ["AbortSignal", "addEventListener", "Blob", "cancelAnimationFram
   "structuredClone", "atob", "btoa", "alert", "confirm", "prompt", "open", "close", "scrollTo", "devicePixelRatio",
   "ResizeObserver", "IntersectionObserver", "MutationObserver", "AbortController", "Notification", "visualViewport"];
 export default [{
-  files: ["web/*.js"],
+  files: ["web/*.js", "web/cards/*.js"],
   languageOptions: { sourceType: "module", ecmaVersion: "latest", globals: Object.fromEntries(browser.map((n) => [n, "readonly"])) },
   rules: { "no-undef": "error" },
 }];

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from brains import AIUnavailable, Brain
+import cards
 import crash
 import usage
 
@@ -1746,10 +1747,21 @@ class Engine:
         """Hide any of the agent's key values it wrote, before the text is shown or stored."""
         if not text:
             return text
-        for v in self._key_values(pid).values():
+        return self._redact(text, self._key_values(pid).values())
+
+    @staticmethod
+    def _redact(text, values):
+        for v in values:
             if len(v) >= 6:
                 text = text.replace(v, "••••••")
         return text
+
+    def _reply(self, pid: str, text: str) -> tuple[str, dict]:
+        if cards.FENCE not in text:
+            return self.mask(pid, text), {}
+        # Redact decoded cells too (a key may include escaped quotes). Read keys once per reply.
+        values = self._key_values(pid).values()
+        return cards.extract(self._redact(text, values), lambda value: self._redact(value, values))
 
     async def _git(self, workdir: Path) -> str:
         if not (workdir / ".git").exists():
@@ -2120,11 +2132,11 @@ class Engine:
         self.broadcast("chat.busy", pid, busy=True)
 
         async def on_text(t: str) -> None:
-            t = self.mask(pid, t)
+            t, display = self._reply(pid, t)
             if stop.is_set() or t.strip() in ("STEER", "NOTHING_TO_SAY"):
                 return
             said.append(t)
-            self.log_message(pid, "ken", t, **({"via": via} if via else {}))
+            self.log_message(pid, "ken", t, **display, **({"via": via} if via else {}))
             if listener is not None:
                 await listener(t)
 
@@ -2264,20 +2276,24 @@ class Engine:
             done: list[str] = []  # what this attempt said or did, for carrying on after a switch to Ken AI credits
             said_last = [""]  # the last thing it said: a reply that became a background job ends with it on its pill
 
+            visible_delta = ""
+
             async def on_text(t: str) -> None:
+                nonlocal visible_delta
+                visible_delta = ""  # the next utterance may start with the same words
+                t, display = self._reply(pid, t)
                 done.append(t)
                 if t.strip() and t.strip() != "NOTHING_TO_SAY":
-                    said_last[0] = self.mask(pid, t)
+                    said_last[0] = t
                 if (rid := self.handed.get(pid)) and t.strip() != "NOTHING_TO_SAY":
-                    self._set_run(rid, activity=self.mask(pid, t).strip().splitlines()[0][:140] if t.strip() else "working")
+                    self._set_run(rid, activity=t.strip().splitlines()[0][:140] if t.strip() else "working")
                 if t.strip() == "NOTHING_TO_SAY":
                     if job:  # an agent's scheduled job chose silence: a trace that it ran (see run_job)
                         log.info("job %s in %s ran: nothing to say", job.get("name", "job"), pid)
                         crash.track("job_quiet", builtin=False)
                     return
-                t = self.mask(pid, t)
                 if not quiet:
-                    self.log_message(pid, "ken", t, **({"job": job} if job else {}), **({"via": via} if via else {}))
+                    self.log_message(pid, "ken", t, **display, **({"job": job} if job else {}), **({"via": via} if via else {}))
                 if listener is not None:
                     await listener(t)
 
@@ -2290,8 +2306,12 @@ class Engine:
                 self.broadcast("chat.tool", pid, text=self.mask(pid, line))
 
             async def on_delta(t: str) -> None:
+                nonlocal visible_delta
                 if not quiet and pid not in self.handed:
-                    self.broadcast("chat.delta", pid, text=self.mask(pid, t))
+                    prose = cards.visible(t)
+                    if prose != visible_delta:  # a chunk can finish the lead and start the card
+                        visible_delta = prose
+                        self.broadcast("chat.delta", pid, text=self.mask(pid, prose))
 
             started, outcome = time.monotonic(), "ok"
             try:
@@ -2522,14 +2542,14 @@ class Engine:
             # (One that ran but said nothing may still have done things, so it isn't offered to run again as if not.)
             text, preface = self.job_missed(job, failed) if failed else (
                 f"⏰ Your {self._job_name(job)} ran but came back with nothing this time. Ask me if you want it again."), ""
-        text = self.mask(pid, text)
+        text, display = self._reply(pid, text)
         if not text:
             return ""
         if preface:
             text = f"{preface}\n\n{text}"
         if switched:
             text = f"{switched}\n\n{text}"
-        self.log_message(pid, "ken", text, **({"job": job} if job else {}))
+        self.log_message(pid, "ken", text, **display, **({"job": job} if job else {}))
         # The chat's own session didn't see this; it hears it with their next message.
         said = json.loads(self.kv_get(f"jobs:said:{pid}") or "[]")[-4:]
         self.kv_set(f"jobs:said:{pid}", json.dumps(said + [f'{(job or {}).get("label", "Scheduled job")}: {text[:1500]}']))
@@ -2953,7 +2973,7 @@ class Engine:
 
             async def on_text(text: str) -> None:
                 nonlocal last
-                text = self.mask(pid, text)
+                text, _ = self._reply(pid, text)
                 last = text
                 self._set_run(rid, activity=text.strip().splitlines()[0][:140])
                 self.emit("run.text", project=pid, run=rid, text=text)
@@ -2977,7 +2997,8 @@ class Engine:
                     self.run_sessions[rid] = session
                     final = await asyncio.wait_for(until_idle(session, session.ask(
                         self._ask_on_credits(run["prompt"], backend, pid, done), on_text, on_tool)), RUN_LIMIT)
-                status, summary = "done", self.mask(pid, (final or last or "Finished.").strip())
+                status = "done"
+                summary, display = self._reply(pid, (final or last or "Finished.").strip())
             except asyncio.CancelledError:
                 status, summary = "stopped", (last or "Stopped.").strip()
             except Exception as e:
@@ -3019,7 +3040,8 @@ class Engine:
                 # Like a helper reporting back: Ken reads the result and tells them, wherever they are.
                 self._bg.append(asyncio.create_task(self._report_run(run, status, summary, reason)))
             elif status != "stopped":
-                self.log_message(pid, "ken", summary[:4000], run=rid, run_title=run["title"], run_status=status)
+                self.log_message(pid, "ken", summary[:4000], run=rid, run_title=run["title"], run_status=status,
+                                 **(display if status == "done" and len(summary) <= 4000 else {}))
 
     # A job cut off by the one-hour limit is usually just a big job (a month of posts), not a broken one: it carries on
     # in a fresh run from what it already made, up to this many times, before Ken tells them it didn't finish.
