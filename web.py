@@ -414,7 +414,7 @@ class WebApp:
         return _json({"error": "Nothing to do."}, 400)
 
     async def connections_status(self, request):
-        return _json(self.connections.status() if self.connections else {})
+        return _json(await asyncio.to_thread(self.connections.status) if self.connections else {})
 
     async def connections_change(self, request):
         """Connect or disconnect: email {address, password, imap_host?} or ?address=, calendar {url} or ?index=,
@@ -423,6 +423,8 @@ class WebApp:
             return _json({"error": "Connections aren't available here."}, 400)
         kind, b = request.match_info["kind"], (await self._body(request) if request.method == "POST" else {})
         try:
+            if kind == "browser" and request.method == "POST":
+                return _json(await self.connections.choose_browser(str(b.get("id", "")), str(b.get("action", "select"))))
             if kind == "email-provider":  # who runs their email, and how to make the password Ken signs in with
                 from connections import email_provider
                 return _json(await asyncio.to_thread(email_provider, str(b.get("address", ""))))
@@ -1725,6 +1727,7 @@ class WebApp:
         # An open app window must not hold engine shutdown until aiohttp's
         # request timeout expires. The frontend reconnects to the new engine.
         await asyncio.gather(*(ws.close(code=1001, message=b'Ken is restarting') for ws in list(self.websockets)), return_exceptions=True)
+        await asyncio.gather(*(server.close() for server in self.shared.values()), return_exceptions=True)
         if warmer := getattr(self, "_warmer", None):
             warmer.cancel()
 

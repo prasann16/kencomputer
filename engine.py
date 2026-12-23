@@ -174,6 +174,10 @@ class NoAnswer(TimeoutError):
     """The AI said nothing at all for NO_ANSWER_LIMIT seconds after it was asked."""
 
 
+class _BrowserChanged(Exception):
+    """The browser selected when this task began is no longer available."""
+
+
 class _Switched(Exception):
     """Their own plan hit its limit and Ken switched to Ken AI credits (they turned that on): the line that says so."""
 
@@ -610,6 +614,7 @@ class Engine:
         self.handed: dict[str, str] = {}  # chat → the background job its long reply became (TURN_BACKGROUND_AFTER)
         self._naming: set[asyncio.Task] = set()  # those jobs' names being written (_name_handed)
         self.chat_tasks: set[asyncio.Task] = set()
+        self.browser_generation = 0
         self.chat_tools: dict[str, float] = {}  # when each open agent chat last read its tools.json
         self.home_cwd = self.home / "work"
         self.other_skills: dict[str, list[Path]] = {}  # app name -> its skills folders (OTHER_SKILLS in Ken)
@@ -1401,6 +1406,30 @@ class Engine:
         cfg = self.tools_config(pid)
         return {**self.tools(set(cfg["use"]), self.backend(pid)), **cfg["mcp"]}
 
+    def browser_changed(self) -> None:
+        self.browser_generation += 1
+        self.chat_tools.clear()  # the next turn gets a fresh session and tool list
+        # A restart must not replay interrupted work with the new account.
+        turns = self._turns()
+        if turns:
+            self._write_turns({pid: turn for pid, turn in turns.items()
+                               if "browser" not in self.tools_config(pid)["use"]})
+
+    def _check_browser(self, pid: str, generation: int) -> None:
+        if generation != self.browser_generation and "browser" in self.tools_config(pid)["use"]:
+            raise _BrowserChanged()
+
+    def _session_tools(self, pid: str):
+        # A runtime can reconnect long after creating the session. Never give
+        # an old task the new browser URL, even if it switches away and back.
+        generation = self.browser_generation
+
+        def tools():
+            self._check_browser(pid, generation)
+            return self.agent_tools(pid)
+
+        return tools
+
     def sync_skills(self) -> None:
         try:
             gather_skills(self.home, self.other_skills)
@@ -1989,13 +2018,13 @@ class Engine:
             if pid == HOME:
                 s = brain.session(cwd=str(self.home_cwd), system=lambda: self.system(pid), resume=self.kv_get(self.session_key(pid)),
                                   model_fn=lambda: self.model_for(pid),
-                                  mcp_fn=lambda: self.agent_tools(pid), env_fn=lambda: self._session_env(pid))
+                                  mcp_fn=self._session_tools(pid), env_fn=lambda: self._session_env(pid))
             else:
                 s = brain.session(
                     cwd=str(self.workdir(self.get_agent(pid))), system=lambda: self.system(pid),
                     resume=self.kv_get(self.session_key(pid)),
                     model_fn=lambda: self.model_for(pid),
-                    mcp_fn=lambda: self.agent_tools(pid),
+                    mcp_fn=self._session_tools(pid),
                     env_fn=lambda: self._session_env(pid),
                 )
             if s.session_id and getattr(s, "spent", {}) is None and (saved := self.kv_get(f"spent:{s.session_id}")):
@@ -2125,7 +2154,7 @@ class Engine:
             self._share_skills(cwd)
         session = self.brain_for(pid).session(
             cwd=str(cwd), system=lambda: self.system(pid) + note, model_fn=lambda: self.model_for(pid),
-            mcp_fn=lambda: self.agent_tools(pid), env_fn=lambda: self._session_env(pid))
+            mcp_fn=self._session_tools(pid), env_fn=lambda: self._session_env(pid))
         said: list[str] = []
         stop = asyncio.Event()
         self._answering.setdefault(pid, []).append(stop)
@@ -2216,6 +2245,19 @@ class Engine:
             self.get_agent(pid)
         if self.is_off():
             return False
+        # Pin the request before attachments, side replies and queueing. Any
+        # of those can yield while the user changes browser accounts.
+        generation = self.browser_generation
+
+        async def browser_switched():
+            try:
+                self._check_browser(pid, generation)
+            except _BrowserChanged as e:
+                # This message hasn't acquired a session. Leave any busy chat alone.
+                await self._chat_failed(e, pid, None, text, job, log_user, via, listener)
+                return True
+            return False
+
         files = [f for f in (files or []) if f]
         if log_user:
             message_id = self.log_message(pid, "you", text, files=files, **({"via": via} if via else {}))["id"]
@@ -2234,6 +2276,8 @@ class Engine:
         lock = self.chat_locks.setdefault(pid, asyncio.Lock())
         session = self.chats.get(pid)
         if steer and lock.locked() and session is not None and session.busy:
+            if await browser_switched():
+                return False
             # Ken is busy with something: a new message is answered at once on the side, so the chat never makes them
             # wait: the chat shows Ken working on it (owner, 2026-12-16: it said Queued for 21 seconds with no sign of
             # work while the side answer was being written). One about the work in progress joins that work instead,
@@ -2241,6 +2285,8 @@ class Engine:
             # Ken has read it.
             if text.strip() and await self._reply_aside(pid, text, body, via, listener):
                 return True
+            if await browser_switched():
+                return False
             self._queue(pid, message_id, True)
             read = lambda: self._queue(pid, message_id, False)  # noqa: E731
             if await session.steer(f"(Sent while you were working, {WHERE.get(via, 'from them')}.)\n{body}", read):
@@ -2252,6 +2298,8 @@ class Engine:
             if pid == HOME:
                 self.chat_origin = origin
             body = f"{await self.state(pid, via)}\n{self._primer(pid, skip_last=log_user)}{body}"
+            if await browser_switched():
+                return False
             if self._aside.get(pid):
                 body = ("(While you were busy, you also answered these on the side; they've seen the answers:)\n"
                         + "\n\n".join(self._aside.pop(pid)) + "\n\n" + body)
@@ -2321,6 +2369,7 @@ class Engine:
                 try:
                     await until_idle(session, session.ask(body, on_text, on_tool, on_delta))
                 except NoAnswer as e:
+                    self._check_browser(pid, generation)
                     if switched := self.switch_to_credits(pid):
                         raise _Switched(switched) from e
                     # The AI never answered (after a restart, a very long session can hang): once more, fresh.
@@ -2330,6 +2379,7 @@ class Engine:
                     body = self._primer(pid, skip_last=log_user) + body
                     await until_idle(session, session.ask(body, on_text, on_tool, on_delta))
                 except Exception as e:
+                    self._check_browser(pid, generation)
                     if isinstance(e, asyncio.TimeoutError) or not (switched := self.switch_to_credits(pid)):
                         raise
                     raise _Switched(switched) from e
@@ -2345,6 +2395,11 @@ class Engine:
                     await session.close()
                 self.chats.pop(pid, None)
                 await on_text(str(sw))
+                try:
+                    self._check_browser(pid, generation)
+                except _BrowserChanged as e:
+                    outcome = await self._chat_failed(e, pid, session, text, job, log_user, via, listener)
+                    return False
                 session = self._chat_session(pid)
                 name = "ChatGPT" if backend == "codex" else "Claude"
                 if self.backend(pid) != backend:  # a ChatGPT chat now on Claude: it hears the recent conversation
@@ -2397,11 +2452,12 @@ class Engine:
     async def _chat_failed(self, e, pid, session, text, job, log_user, via, listener) -> str:
         """A reply that failed: one plain line, with the one thing to do about it. Returns the outcome."""
         outcome = "timeout" if isinstance(e, asyncio.TimeoutError) else "error"
-        if outcome == "error":
+        if outcome == "error" and not isinstance(e, _BrowserChanged):
             crash.report(e, f"chat failed: {e}", where="engine.send_message")
         log.warning("chat %s failed: %s", pid, e)
-        await session.close()
-        self.chats.pop(pid, None)
+        if session is not None:
+            await session.close()
+            self.chats.pop(pid, None)
         quiet = isinstance(e, asyncio.TimeoutError) and not isinstance(e, NoAnswer)
         msg, action = (("Ken went quiet for 45 minutes, so I stopped. Tell me to carry on and I'll pick it up.", "retry")
                        if quiet else self.explain(e, pid, via))
@@ -2491,9 +2547,10 @@ class Engine:
         if self.is_off():
             return ""
         cwd = self.home_cwd if pid == HOME else self.workdir(self.get_agent(pid))
+        generation = self.browser_generation
         new = lambda resume=None: self.brain_for(pid).session(
             cwd=str(cwd), system=lambda: self.system(pid), resume=resume, model_fn=lambda: self.model_for(pid),
-            mcp_fn=lambda: self.agent_tools(pid), env_fn=lambda: self._session_env(pid))
+            mcp_fn=self._session_tools(pid), env_fn=lambda: self._session_env(pid))
         if not silent and (back := self.back_from_credits()):
             self.log_message(pid, "ken", back)
         session = new()
@@ -2514,9 +2571,11 @@ class Engine:
             try:
                 final = await until_idle(session, session.ask(ask, on_text, on_tool))
             except Exception as e:
+                self._check_browser(pid, generation)
                 if (isinstance(e, asyncio.TimeoutError) and not isinstance(e, NoAnswer)) or not (switched := self.switch_to_credits(pid)):
                     raise
                 session = await self._on_credits(session, pid, "job", backend, new, done)
+                self._check_browser(pid, generation)
                 final = await until_idle(session, session.ask(self._ask_on_credits(ask, backend, pid, done), on_text, on_tool))
             text = (final or last or "").strip()
         except Exception as e:
@@ -2745,7 +2804,7 @@ class Engine:
         cwd = self.home_cwd if pid == HOME else self.workdir(self.get_agent(pid))
         session = self.brain_for(pid).session(
             cwd=str(cwd), system=lambda: self.system(pid), model_fn=lambda: self.model_for(pid),
-            mcp_fn=lambda: self.agent_tools(pid), env_fn=lambda: self._session_env(pid))
+            mcp_fn=self._session_tools(pid), env_fn=lambda: self._session_env(pid))
         async def ignore(_: str) -> None:
             pass
 
@@ -2894,7 +2953,7 @@ class Engine:
             (rid, pid, title.strip()[:120] or "Task", prompt, source, "queued", time.time(), "waiting to start"),
         )
         self.emit("run.created", project=pid, run=rid, title=title)
-        self.run_tasks[rid] = asyncio.create_task(self._execute(rid))
+        self.run_tasks[rid] = asyncio.create_task(self._execute(rid, self.browser_generation))
         return self._run_row(rid)
 
     def _set_run(self, rid: str, **fields) -> None:
@@ -2915,14 +2974,15 @@ class Engine:
         self._last_start = time.monotonic()
         yield
 
-    async def _execute(self, rid: str) -> None:
+    async def _execute(self, rid: str, generation: int) -> None:
         """Run a background job. Whatever goes wrong, it never stays "running" with nobody told: a failure before the
         job even got going (setting up its skills or its AI session) still ends it, with one plain line."""
         try:
-            await self._execute_run(rid)
+            await self._execute_run(rid, generation)
         except Exception as e:
             log.warning("run %s broke before it could finish: %s", rid, e)
-            crash.report(e, f"run failed to start: {e}", where="engine._execute")
+            if not isinstance(e, _BrowserChanged):
+                crash.report(e, f"run failed to start: {e}", where="engine._execute")
             run = self._run_row(rid)
             if run["status"] not in ("queued", "running"):
                 return  # it had already finished; only what came after went wrong
@@ -2935,12 +2995,13 @@ class Engine:
             self.log_message(pid, "ken", text, **({"via": "background"} if pid == HOME else
                                                   {"run": rid, "run_title": run["title"], "run_status": "failed"}))
 
-    async def _execute_run(self, rid: str) -> None:
+    async def _execute_run(self, rid: str, generation: int) -> None:
         run = self._run_row(rid)
         pid = run["project"]
         async with self._room(rid):
             if self._run_row(rid)["status"] == "stopped":
                 return
+            self._check_browser(pid, generation)
             self._set_run(rid, status="running", started=time.time(), activity="starting")
             self.emit("run.started", project=pid, run=rid)
             cwd = self.home_cwd if pid == HOME else self.workdir(self.get_agent(pid))
@@ -2964,7 +3025,7 @@ class Engine:
                 resume=resume,
                 system=lambda: self.system(pid) + note,
                 model_fn=lambda: self.model_for(pid),
-                mcp_fn=lambda: self.agent_tools(pid),
+                mcp_fn=self._session_tools(pid),
                 env_fn=lambda: self._session_env(pid, job=True),
             )
             session = new()
@@ -2990,10 +3051,12 @@ class Engine:
                     final = await asyncio.wait_for(until_idle(session, session.ask(
                         run["prompt"], lambda t: _note(done, t, on_text), lambda t: _note(done, t, on_tool))), RUN_LIMIT)
                 except Exception as e:
+                    self._check_browser(pid, generation)
                     if (isinstance(e, asyncio.TimeoutError) and not isinstance(e, NoAnswer)) or not (switched := self.switch_to_credits(pid)):
                         raise
                     self.log_message(pid, "ken", switched)
                     session = await self._on_credits(session, pid, "background", backend, new, done)
+                    self._check_browser(pid, generation)
                     self.run_sessions[rid] = session
                     final = await asyncio.wait_for(until_idle(session, session.ask(
                         self._ask_on_credits(run["prompt"], backend, pid, done), on_text, on_tool)), RUN_LIMIT)
@@ -3028,7 +3091,7 @@ class Engine:
                 self.log_message(pid, "ken", f'■ Ken restarted, which stopped the background job "{title}". Ask me to carry on and I\'ll pick up from there.',
                                  **({"via": "background"} if pid == HOME else {"run": rid, "run_title": run["title"], "run_status": "stopped"}))
             origin = self.origins.pop(rid, None)
-            carried = status != "stopped" and out_of_time and self._carry_on(run, last, origin)
+            carried = status != "stopped" and out_of_time and generation == self.browser_generation and self._carry_on(run, last, origin)
             # A run that carries on isn't a failure to them: screens and the phone don't show it as one.
             self.emit("run.finished", project=pid, run=rid, status=status, title=run["title"], summary=summary[:600],
                       origin=origin, **({"continued": True} if carried else {}))
@@ -3221,6 +3284,8 @@ class Engine:
 
         from onboarding import included_ai_in_use
 
+        if isinstance(e, _BrowserChanged):
+            return "Your browser changed, so I stopped. Try again to use the new browser.", "retry"
         msg, action = explain_failure(e, self.backend(pid))
         on_credits = self.backend(pid) == "claude" and included_ai_in_use()
         if action == "credits" and (own := self._own_brain()):

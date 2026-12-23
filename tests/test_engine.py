@@ -1168,3 +1168,78 @@ def test_ken_s_working_notes_on_a_video_never_show_as_files_in_the_chat(engine):
         (d / name).write_text("x")
     assert sorted(f["name"] for f in engine.list_files(agent["id"])) == ["IMG_6803.MOV", "notes.json", "talk.srt"]
     assert (d / "IMG_6803.words.json").exists() and (d / "IMG_6803.srt").exists()
+
+
+@pytest.mark.parametrize("kind", ["no_answer", "credits", "job", "background"])
+async def test_browser_change_blocks_automatic_retry(engine, monkeypatch, kind):
+    from engine import NoAnswer, _BrowserChanged
+
+    attempts = []
+
+    async def interrupted(self, *args, **kwargs):
+        attempts.append(self)
+        engine.browser_changed()
+        with pytest.raises(_BrowserChanged):
+            self.mcp_fn()
+        if kind == "no_answer":
+            raise NoAnswer()
+        raise RuntimeError("plan limit")
+
+    monkeypatch.setattr(FakeSession, "ask", interrupted)
+    monkeypatch.setattr(engine, "switch_to_credits", lambda pid: "" if kind == "no_answer" else "Switched.")
+    if kind == "background":
+        pid = engine.create_agent("Reader")["id"]
+        rid = engine.start_run(pid, "Read", "check the browser")["id"]
+        await engine.run_tasks[rid]
+        assert "browser changed" in engine._run_row(rid)["summary"]
+    elif kind == "job":
+        assert "browser changed" in await engine.run_job(HOME, "check the browser")
+    else:
+        assert not await engine.send_message(HOME, "check the browser")
+        assert "browser changed" in engine.messages(HOME)[-1]["text"]
+    assert len(attempts) == 1
+    assert engine._chat_session(HOME).mcp_fn() == {}
+
+
+@pytest.mark.parametrize("switch_during", ["aside", "steer"])
+async def test_busy_message_cannot_fall_back_to_another_browser(engine, monkeypatch, switch_during):
+    busy = engine._chat_session(HOME)
+    busy.busy = True
+    lock = engine.chat_locks.setdefault(HOME, asyncio.Lock())
+    await lock.acquire()
+    attempts = []
+
+    async def aside(self, *args, **kwargs):
+        attempts.append("ask")
+        if switch_during == "aside":
+            engine.browser_changed()
+            self.mcp_fn()  # a failed reconnect is caught by _reply_aside
+        return ""
+
+    async def steer(*args):
+        attempts.append("steer")
+        if switch_during == "steer":
+            engine.browser_changed()
+        busy.busy = False
+        lock.release()
+        return False
+
+    monkeypatch.setattr(FakeSession, "ask", aside)
+    monkeypatch.setattr(busy, "steer", steer)
+    try:
+        assert not await engine.send_message(HOME, "read the page", steer=True)
+        assert attempts == (["ask"] if switch_during == "aside" else ["ask", "steer"])
+        assert "browser changed" in engine.messages(HOME)[-1]["text"]
+        assert engine.chats[HOME] is busy
+    finally:
+        if lock.locked():
+            lock.release()
+
+
+def test_browser_change_prevents_replaying_interrupted_turn_after_restart(engine):
+    pid = engine.create_agent("Offline")["id"]
+    engine._tools_file(pid).write_text('{"use":[]}')
+    for chat in (HOME, pid):
+        engine._turn_started(chat, "work in progress", None, None)
+    engine.browser_changed()
+    assert set(engine._turns()) == {pid}

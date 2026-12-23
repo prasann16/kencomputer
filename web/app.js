@@ -1825,7 +1825,7 @@ function FirstThink({ usage, onPick, onConnected, onCredits }) {
 }
 
 
-// What Ken can use, connected right here: Chrome, email, calendar, plus any tool Ken adds itself.
+// What Ken can use, connected right here: browser, email, calendar, plus any tool Ken adds itself.
 // A connected tool has a switch (does Ken use it); one that isn't connected has Connect.
 // Connect any inbox over IMAP with its password. Ken finds who runs the email they typed (from the address, or a
 // business domain's mail records) and shows the steps to make the password it signs in with. onDone gets the new
@@ -1886,17 +1886,69 @@ function EmailForm({ onDone, onCancel }) {
   </div>`;
 }
 
+function BrowserTool({ browser, refresh }) {
+  const { id, choices, connected } = browser;
+  const { name, page } = choices.find((b) => b.id === id) || {};
+  const [open, setOpen] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const change = async (id, action) => {
+    setBusy(true); setError('');
+    try {
+      refresh(await api('/api/connections/browser', { json: { id, action }, timeout: 60000 }));
+      setOpen('');
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+  const safari = id === 'safari';
+  const desktop = window.kenDesktop?.connectBrowser;
+  const waiting = !safari && (open === 'connect' && !connected || open === 'disconnect' && connected);
+  useEffect(() => {
+    if (!waiting || busy) return;
+    let live = true;
+    const t = setInterval(() => api('/api/connections').then((r) => { if (live) refresh(r); }).catch(() => {}), 1500);
+    return () => { live = false; clearInterval(t); };
+  }, [waiting, busy]);
+  if (!choices.length) return html`<p class="conn-steps">No supported browser found on this computer. Install a supported browser, then reopen Tools.</p>`;
+  const start = () => {
+    if (safari && connected) return change(id, 'disconnect');
+    setOpen(connected ? 'disconnect' : 'connect');
+    desktop?.(id);
+  };
+  return html`<div class="browser-tool">
+    ${browser.missing && html`<p class="conn-steps">Ken couldn’t find ${browser.missing} on this computer. Choose another browser or reinstall it.</p>`}
+    <div class="conn-list"><div>
+      <select class="np-input" aria-label="Browser Ken uses" value=${id} disabled=${busy} onChange=${(e) => {
+        const next = e.target.value;
+        e.target.value = id;
+        change(next, 'select');
+      }}>${!id && html`<option value="" disabled>Choose a browser</option>`}${choices.map((b) => html`<option value=${b.id}>${b.name}</option>`)}</select>
+      ${connected && html`<span class="conn-on"><i></i>${safari ? 'Enabled' : 'Debugging detected'}</span>`}
+      ${id && !waiting && !(safari && open && !connected) && html`<button class="text-action" disabled=${busy} onClick=${start}>${connected ? 'Disconnect' : 'Connect'}</button>`}
+    </div></div>
+    ${error && html`<p class="connect-error" role="alert">${error}</p>`}
+    ${safari && html`<p class="conn-steps">Ken can open new Safari windows, read pages, click and fill forms. Screenshots aren’t available.</p>`}
+    ${safari && open === 'connect' && !connected && html`<div class="conn-form">
+      <ol class="conn-steps">
+        <li>In Safari → Settings → Advanced, turn on <b>Show features for web developers</b>.</li>
+        <li>In Settings → Developer, turn on <b>Allow JavaScript from Apple Events</b>. This lets apps with Safari automation access run scripts on web pages.</li>
+        <li>Check access below and allow control of Safari if asked. Ken tests a blank window.</li>
+      </ol>
+      <div class="row np-actions"><button class="btn ghost" disabled=${busy} onClick=${() => { setOpen(''); setError(''); }}>Cancel</button>
+        <button class="btn primary" disabled=${busy} onClick=${() => change(id, 'connect')}>${busy ? 'Checking…' : 'Check access'}</button></div>
+    </div>`}
+    ${waiting && html`<div class="conn-form">
+      <p class="conn-steps">In ${name}, open <b>${page}</b> and switch ${connected ? 'off' : 'on'} <b>Allow remote debugging</b>.</p>
+      ${!connected && html`<p class="conn-steps">${id === 'chrome' ? 'Needs Chrome 144 or newer.' : 'If this switch is missing, update your browser or choose another one.'} Waiting for ${name}…</p>`}
+      <div class="row np-actions"><button class="btn ghost" onClick=${() => setOpen('')}>Cancel</button>
+        ${desktop && html`<button class="btn ghost" onClick=${() => desktop(id)}>Open ${name} again</button>`}</div>
+    </div>`}
+    ${!safari && connected && open === 'connect' && html`<p class="conn-steps">When ${name} asks, click <b>Allow</b> to let Ken use your browser.</p>`}
+  </div>`;
+}
+
 function ToolList({ tools, onUse, onAddTool, switches = true }) {
   const [state, setState] = useState(null), [open, setOpen] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [url, setUrl] = useState(''), [want, setWant] = useState('');
   useEffect(() => { api('/api/connections').then(setState).catch((e) => setError(e.message)); }, []);
-  // Connecting or disconnecting Chrome happens in Chrome, so watch until it actually changes.
-  const waitingChrome = state && ((open === 'chrome' && !state.chrome) || (open === 'chrome-off' && state.chrome));
-  useEffect(() => {
-    if (!waitingChrome) return;
-    const t = setInterval(() => api('/api/connections').then(setState).catch(() => {}), 1500);
-    return () => clearInterval(t);
-  }, [waitingChrome]);
   const act = async (path, opts, after) => {
     setBusy(true); setError('');
     try { setState(await api(path, opts)); setOpen(''); after?.(); } catch (e) { setError(e.message); }
@@ -1917,16 +1969,9 @@ function ToolList({ tools, onUse, onAddTool, switches = true }) {
   return html`<div class="tool-list">
     ${HOSTED ? row(globe, 'Browser', HOSTED_BROWSER ? 'Ken’s own browser on its computer: opens websites, reads them and fills in forms.' : 'Ken’s own browser isn’t part of your plan.',
       HOSTED_BROWSER ? use('browser', true, null) || on('On') : null)
-    : row(globe, 'Chrome', 'Browse websites, fill forms and post, using your signed-in Chrome.',
-      use('browser', state.chrome, open !== 'chrome' && html`<button class="text-action" onClick=${() => { window.kenDesktop?.connectChrome?.(); setOpen('chrome'); }}>Connect</button>`),
-      state.chrome ? html`<div class="conn-list"><div>${on('Connected')}<button class="text-action" onClick=${() => { window.kenDesktop?.connectChrome?.(); setOpen('chrome-off'); }}>Disconnect</button></div></div>
-        ${open === 'chrome' && html`<p class="conn-steps">The first time Ken uses Chrome, Chrome asks: click <b>Allow</b>.</p>`}
-        ${open === 'chrome-off' && html`<p class="conn-steps">${window.kenDesktop ? 'In the Chrome tab that opened' : html`In Chrome, at <b>chrome://inspect/#remote-debugging</b>`}, switch off <b>Allow remote debugging</b>. <button class="text-action" onClick=${() => setOpen('')}>Cancel</button></p>`}`
-      : open === 'chrome' && html`<div class="conn-form"><ol class="conn-steps">
-            <li>${window.kenDesktop ? 'Ken opens' : 'In Chrome, open'} <b>chrome://inspect/#remote-debugging</b>${window.kenDesktop ? ' in Chrome. There' : '. There'}, switch on <b>Allow remote debugging</b>.${window.kenDesktop ? ' No tab? Paste that address into Chrome, it’s copied.' : ''}</li>
-            <li>Ken connects by itself. Waiting for Chrome…</li></ol>
-            <p class="conn-steps">Needs Chrome 144 or newer.</p>
-            <div class="row np-actions"><button class="btn ghost" onClick=${() => setOpen('')}>Cancel</button>${window.kenDesktop && html`<button class="btn ghost" onClick=${() => window.kenDesktop.connectChrome()}>Open Chrome page again</button>`}</div></div>`)}
+    : row(globe, 'Browser', 'Choose the signed-in browser Ken uses for websites and forms.',
+      use('browser', state.browser?.connected, null),
+      state.browser && html`<${BrowserTool} key=${state.browser.id} browser=${state.browser} refresh=${setState}/>`)}
     ${emailRow}
     ${row(icon('M4 6h16v14H4zM4 10h16M9 3v4M15 3v4'), 'Calendar', 'Ken reads your schedule for briefs and planning. Read-only.',
       use('calendar', state.calendars.length > 0, open !== 'calendar' && html`<button class="text-action" onClick=${() => { setOpen('calendar'); setError(''); }}>Connect</button>`),
@@ -2586,7 +2631,7 @@ function Keys({ pid, initial }) {
 // What an empty chat suggests: three of these at random each time it's opened.
 const EXAMPLES = ['Turn my video into reels', 'Find a laptop under $1,000', 'Send me news every morning', 'Plan a weekend trip for me', 'Write a birthday message for my mom', 'Sort out my inbox', 'Draft a reply to a tricky email', 'Make a meal plan for this week', 'Find cheap flights to New York', 'Summarize a PDF for me', 'Remind me to call the bank on Friday', 'Compare phone plans for me', 'Write a post for LinkedIn', 'Make me a beginner workout plan', 'Tell me when a price drops', 'Plan my week', 'Write a cover letter for a job', 'Find gift ideas under $50', 'Turn my notes into a to-do list', 'Make a slide deck from my notes'];
 const someExamples = () => [...EXAMPLES].sort(() => Math.random() - 0.5).slice(0, 3);
-const TOOL_NAMES = { browser: 'Chrome', email: 'Email', calendar: 'Calendar' };
+const TOOL_NAMES = { browser: 'your browser', email: 'Email', calendar: 'Calendar' };
 
 // Ken's Brain: who it is (SOUL.md), its memory notes, keys, jobs and files. (Apps are in Settings.) A calm overview
 // of one line each; open a line to see and edit that part.

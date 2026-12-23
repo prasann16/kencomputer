@@ -397,9 +397,9 @@ async function start() {
   ipcMain.handle('coffee:check', (event) => {
     if (trustedFrame(event, win, origin)) return checkCoffee();
   });
-  ipcMain.handle('chrome:connect', (event) => {
+  ipcMain.handle('browser:connect', (event, id) => {
     if (!trustedFrame(event, win, origin)) throw new Error('Untrusted request.');
-    connectChrome();
+    connectBrowser(id);
   });
   ipcMain.handle('folder:open', async (event, folder) => {
     if (!trustedFrame(event, win, origin)) throw new Error('Untrusted request.');
@@ -453,21 +453,24 @@ function updateItem() {
     ? { label: `Restart to update to ${updateVersion}`, click: () => installNow() }
     : { label: 'Check for Updates…', click: () => { show(); checkNow(true); } };
 }
-// Ken uses the user's own Chrome; Chrome needs remote debugging switched on (again after it
-// restarts). Chrome ignores chrome:// links handed to it by `open`, so ask Chrome to open the tab;
-// if that's refused, bring Chrome forward with the address on the clipboard to paste.
-const CHROME_PAGE = 'chrome://inspect/#remote-debugging';
-function connectChrome() {
-  const script = `tell application "Google Chrome"
+// Use only packaged app names and addresses, never renderer-provided script or URLs.
+const browsers = require('../data/browsers.json');
+function connectBrowser(id) {
+  if (typeof id !== 'string' || !Object.hasOwn(browsers, id)) throw new Error('Unknown browser.');
+  const { name, app = name, scheme } = browsers[id];
+  if (!scheme) return execFile('open', ['-a', app]); // Safari has its own Developer settings.
+  const page = `${scheme}://inspect/#remote-debugging`;
+  const script = `tell application "${app}"
     activate
     if (count of windows) is 0 then make new window
-    tell front window to make new tab with properties {URL:"${CHROME_PAGE}"}
+    tell front window to make new tab with properties {URL:"${page}"}
   end tell`;
   execFile('/usr/bin/osascript', ['-e', script], (error) => {
     if (!error) return;
-    clipboard.writeText(CHROME_PAGE);
-    execFile('open', ['-a', 'Google Chrome'], (missing) => {
-      if (missing) dialog.showMessageBox({ message: 'Ken uses Google Chrome to work on websites.', detail: 'Install Chrome, then choose Connect Chrome… again.' });
+    execFile('open', ['-a', app], (missing) => {
+      if (missing) return dialog.showMessageBox({ message: `Couldn’t open ${name}.`, detail: 'Install it or choose another browser in Settings → Tools.' });
+      clipboard.writeText(page);
+      dialog.showMessageBox({ message: `Paste the copied address into ${name}.`, detail: page });
     });
   });
 }
@@ -486,7 +489,10 @@ async function checkCoffee(text = '/awake') {
 }
 function buildMenus() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: app.name, submenu: [{ role: 'about' }, updateItem(), { type: 'separator' }, { label: 'Connect Chrome…', click: connectChrome }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
+    { label: app.name, submenu: [{ role: 'about' }, updateItem(), { type: 'separator' }, { label: 'Connect Browser…', click: () => {
+      show();
+      if (win) win.loadURL(service().origin + '/#/settings/tools');
+    } }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { role: 'editMenu' },
     { label: 'View', submenu: [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }, ...(!app.isPackaged ? [{ role: 'toggleDevTools' }] : [])] },
     { role: 'windowMenu' },
