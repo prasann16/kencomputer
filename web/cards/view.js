@@ -47,12 +47,22 @@ function Metrics({ rows }) {
     html`<div>${note(label)}<b>${value}</b>${note(detail)}</div>`)}</div>`;
 }
 
+function budgetBalance(balance, unit) {
+  if (!balance) return 'At limit';
+  // Round to the displayed precision before testing for a sub-cent balance.
+  const cents = Math.round(Math.abs(balance) * 100);
+  return (cents ? format(cents / 100) : '<0.01') + ' ' + unit + (balance < 0 ? ' over budget' : ' left');
+}
+
 function Progress({ rows, kind }) {
   return rows.map(([label, done, goal, unit = '']) => {
     if (number(goal) <= 0 || number(done) < 0) throw new Error('Invalid goal');
     const pct = 100 * done / goal;
+    const budget = kind === 'Budget';
+    const balance = goal - done;
     return html`<div class="kc-space"><div class="kc-between"><strong>${label}</strong>
-      <span>${done} / ${goal} ${unit}</span></div>${meter(pct, kind === 'Budget')}</div>`;
+      <span>${done} / ${goal} ${unit}</span></div>${meter(pct, budget)}
+      ${budget && html`<small class=${balance < 0 ? 'bad' : ''}>${budgetBalance(balance, unit)}</small>`}</div>`;
   });
 }
 
@@ -65,13 +75,7 @@ function Series({ rows, kind }) {
   const label = i => rows[i][1] + (unit ? ' ' + unit : '');
   if (kind === 'Trend' && values.length > 1) {
     const points = values.map((n, i) => [8 + 484 * i / (values.length - 1), max === min ? 54 : 98 - (n - min) * 88 / (max - min)]);
-    return html`<div class="kc-trend">
-      <div class="kc-between">${pair(label(0), rows[0][0])}${pair(label(values.length - 1), rows.at(-1)[0])}</div>
-      <svg viewBox="0 0 500 108" aria-hidden="true">
-        <polyline fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" points=${points.join(' ')}/>
-        ${points.map(([x, y], i) => html`<circle cx=${x} cy=${y} r="4" fill="currentColor"><title>${rows[i][0]} · ${label(i)}</title></circle>`)}
-      </svg>
-      <details><summary>All values</summary><${Facts} rows=${rows.map(([key], i) => [key, label(i)])}/></details></div>`;
+    return html`<${Trend} points=${points} rows=${rows.map(([key], i) => [key, label(i)])}/>`;
   }
   const span = Math.max(0, max) - Math.min(0, min) || 1;
   return rows.map(([name], i) => {
@@ -81,6 +85,31 @@ function Series({ rows, kind }) {
       <div class="kc-meter" aria-hidden="true"><i class=${n < 0 ? 'negative' : 'bar'}
         style=${{ width: pct + '%', marginLeft: 100 * (Math.min(n, 0) - Math.min(min, 0)) / span + '%' }}></i></div></div>`;
   });
+}
+
+// A native slider over the plot gives touch, keyboard and screen reader users
+// the same point-by-point readout. The SVG draws its thumb at the data value.
+function Trend({ points, rows }) {
+  const last = rows.length - 1;
+  const [index, select] = useState(last);
+  const [key, value] = rows[index];
+  const [x, y] = points[index];
+  return html`<div class="kc-trend">
+    <div class="kc-between"><b>${value}</b><strong>${key}</strong></div>
+    <div class="kc-plot">
+      <svg viewBox="0 0 500 108" aria-hidden="true">
+        <path d="M8 10H492 M8 54H492 M8 98H492" stroke="var(--line-strong)" stroke-dasharray="4 5"/>
+        <polygon points=${'8,98 ' + points.join(' ') + ' 492,98'} fill="currentColor" opacity=".09"/>
+        <polyline fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" points=${points.join(' ')}/>
+        <line x1=${x} x2=${x} y1="8" y2="100" stroke="currentColor" stroke-width="2" opacity=".55"/>
+        ${points.length <= 16 && points.map(([cx, cy]) => html`<circle cx=${cx} cy=${cy} r="3" fill="currentColor"/>`)}
+        <circle cx=${x} cy=${y} r="6" fill="var(--card)" stroke="currentColor" stroke-width="4"/>
+      </svg>
+      <input type="range" min="0" max=${last} value=${index} aria-label="Explore trend"
+        aria-valuetext=${key + ', ' + value} onInput=${e => select(e.target.valueAsNumber)}/>
+    </div>
+    <div class="kc-between">${note(rows[0][0])}${note(rows[last][0])}</div>
+    <details><summary>All values</summary><${Facts} rows=${rows}/></details></div>`;
 }
 
 function SplitRow({ row: [total, people, unit] }) {
@@ -156,16 +185,44 @@ function Schedule({ rows, kind }) {
   })}</ol>`;
 }
 
-function Trips({ rows }) {
-  return rows.map(([route, from, to, via, cost]) => html`<div class="kc-route">
-    <div class="kc-between"><strong>${route}</strong>${note(via)}</div>
-    <div class="kc-inline"><b>${from}</b><i aria-hidden="true"></i><b>${to}</b>${cost && html`<strong>${cost}</strong>`}</div>
-  </div>`);
+// All references come from local constants. Never load a model-provided image URL.
+function icon(id) {
+  return html`<svg class="kc-icon" width="20" height="20" fill="none" stroke="currentColor"
+    stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <use href=${'/cards/icons.svg#' + id}/></svg>`;
+}
+
+const carriers = [
+  { mark: 'tap', name: 'TAP Air Portugal', match: /^TAP(?: Air Portugal| Portugal)?\b/i, code: /^TP[ -]?\d{1,4}[A-Z]?\b/i },
+  { mark: 'air-france', name: 'Air France', match: /^Air France\b/i, code: /^AF[ -]?\d{1,4}[A-Z]?\b/i },
+];
+
+function Trips({ rows, kind }) {
+  return rows.map(([route, from, to, via, cost]) => {
+    const airline = carriers.find(c => c.match.test(via) || c.code.test(via));
+    const operator = airline?.code.test(via) ? airline.name + ' · ' + via : via;
+    const fallback = kind === 'Flights' ? 'plane' : /\b(TGV|train|rail|Eurostar)\b/i.test(via) ? 'train' : 'route';
+    return html`<div class="kc-route">
+      <div class="kc-inline">
+        <span class=${airline ? 'kc-logo' : 'kc-symbol'}>${icon(airline?.mark || fallback)}</span>
+        ${pair(route, operator)}
+      </div>
+      <div class="kc-times"><b>${from}</b><i aria-hidden="true"></i><b>${to}</b>${cost && html`<strong>${cost}</strong>`}</div>
+    </div>`;
+  });
+}
+
+function forecastIcon(sky) {
+  if (/^(sunny|clear|clear skies)$/i.test(sky)) return icon('sun');
+  if (/^(cloudy|overcast|partly cloudy|mostly cloudy)$/i.test(sky)) return icon('cloud');
+  if (/^(light |heavy )?(rain|rainy|showers|drizzle)$/i.test(sky)) return icon('rain');
+  if (/^(light |heavy )?(snow|snowy|flurries)$/i.test(sky)) return icon('snow');
 }
 
 function Weather({ rows }) {
   return html`<div class="kc-grid kc-weather">${rows.map(([day, sky, temp, rain]) =>
-    html`<div><strong>${day}</strong><b>${temp}</b>${sky}${note(rain)}</div>`)}</div>`;
+    html`<div><strong>${day}</strong><div class="kc-temp"><b>${temp}</b>${forecastIcon(sky)}</div>
+      ${sky}${note(rain)}</div>`)}</div>`;
 }
 
 function Steps({ rows }) {
@@ -174,11 +231,21 @@ function Steps({ rows }) {
 
 function Checklist({ rows }) {
   const [checked, set] = useState([]);
-  return html`<div class="kc-between">${note(checked.length + ' of ' + rows.length + ' checked here')}
-    ${checked.length > 0 && button('Reset', () => set([]))}</div>
+  return html`<div class="kc-between kc-count">
+      <small role="status">${checked.length} of ${rows.length} checked here</small>
+      <button type="button" class="btn ghost sm" disabled=${!checked.length} onClick=${() => set([])}>Reset</button>
+    </div>
+    ${meter(checked.length / rows.length * 100)}
     ${rows.map(([item, ...details], i) => html`<label class="kc-check">
       <input type="checkbox" checked=${checked.includes(i)} onChange=${e => set(e.target.checked ? [...checked, i] : checked.filter(x => x !== i))}/>
       ${pair(item, details.join(' · '))}</label>`)}`;
+}
+
+function AddToReply({ hint, disabled, onAdd }) {
+  return html`<div class="kc-between kc-reply">
+    ${note(hint)}
+    <button type="button" class="kc-btn btn primary sm" disabled=${disabled} onClick=${onAdd}>Add to reply</button>
+  </div>`;
 }
 
 function Choices({ rows, kind, add }) {
@@ -189,10 +256,12 @@ function Choices({ rows, kind, add }) {
       ? label + ' (' + detail + ')' : label;
   };
   const [picked, set] = useState([]);
-  return html`<div class="kc-options">${rows.map(([label, detail], i) =>
+  const hint = picked.length ? picked.length + ' selected' : multi ? 'Choose one or more' : 'Choose one';
+  return html`<div class=${'kc-options kc-pick' + (multi ? ' multi' : '')}>${rows.map(([label, detail], i) =>
     html`<button type="button" aria-pressed=${picked.includes(i)} onClick=${() =>
-      set(picked.includes(i) ? picked.filter(x => x !== i) : multi ? [...picked, i] : [i])}>${pair(label, detail)}</button>`)}</div>
-    ${button('Add to reply', () => add(picked.map(selection).join(', ')), !picked.length)}`;
+      set(picked.includes(i) ? picked.filter(x => x !== i) : multi ? [...picked, i] : [i])}>
+      <i aria-hidden="true"></i>${pair(label, detail)}</button>`)}</div>
+    <${AddToReply} hint=${hint} disabled=${!picked.length} onAdd=${() => add(picked.map(selection).join(', '))}/>`;
 }
 
 function Fields({ rows, kind, add }) {
@@ -206,9 +275,11 @@ function Fields({ rows, kind, add }) {
     const value = answer(row, i);
     return html`<label class="kc-field"><span class="kc-between">${label}${range && html`<output>${value} ${unit}</output>`}</span>
       <input type=${range ? 'range' : type} min=${range ? type : undefined} max=${max} step=${range ? (Number.isInteger(+type) && Number.isInteger(+max) ? 1 : 'any') : undefined}
-        autocomplete="off" maxLength="300" value=${value} onInput=${e => set({ ...values, [i]: e.target.value })}/></label>`;
+        autocomplete="off" maxLength="300" value=${value} onInput=${e => set({ ...values, [i]: e.target.value })}/>
+      ${range && html`<span class="kc-between">${note(type)}${note(max)}</span>`}</label>`;
   })}
-  ${button('Add to reply', () => add(rows.map((r, i) => r[0] + ': ' + answer(r, i) + (r[3] ? ' ' + r[3] : '')).join('\n')), !complete)}`;
+  <${AddToReply} disabled=${!complete} hint=${complete ? '' : 'All fields required'}
+    onAdd=${() => add(rows.map((r, i) => r[0] + ': ' + answer(r, i) + (r[3] ? ' ' + r[3] : '')).join('\n'))}/>`;
 }
 
 function Question({ row: [question, answer, ...rest] }) {
@@ -243,10 +314,13 @@ function Directory({ rows }) {
 }
 
 function Listings({ kind, rows }) {
+  const symbol = { Places: 'pin', Stays: 'bed', Packages: 'parcel', Files: 'file' }[kind];
   return rows.map(([name, detail, more, extra]) => {
     const amount = ['Transactions', 'Bills', 'Stays'].includes(kind) ? more : kind === 'Products' ? detail : null;
     const description = kind === 'Products' ? more : detail;
-    return html`<div class="kc-between kc-row">${pair(name, [description, amount ? extra : more].filter(Boolean).join(' · '))}
+    const text = pair(name, [description, amount ? extra : more].filter(Boolean).join(' · '));
+    return html`<div class="kc-between kc-row">
+      ${symbol ? html`<div class="kc-inline"><span class="kc-symbol">${icon(symbol)}</span>${text}</div>` : text}
       ${amount && html`<strong>${amount}</strong>`}</div>`;
   });
 }

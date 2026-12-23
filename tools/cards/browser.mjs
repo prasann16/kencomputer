@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 const web = resolve('../../web');
 const catalog = JSON.parse(readFileSync(web + '/cards/catalog.json'));
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
-const page = await browser.newPage({ viewport: { width: 900, height: 900 } });
+const page = await browser.newPage({ viewport: { width: 900, height: 900 }, hasTouch: true });
 page.setDefaultTimeout(3500);
 const logs = [], requests = [];
 page.on('pageerror', e => logs.push(e.message));
@@ -23,7 +23,7 @@ const demo = {
   Compare: [['Flight', 'Fare', 'Duration'], ['TP', '€1,250', '4 h'], ['AZ','—','50 min'], ['BA', '€89', '1 h'], ['AC', '€900', '3 h']],
   Trend: [['Mon', '40'], ['Tue', '20'], ['Wed', '60'], ['Thu', '37'], ['Fri', '70']],
   Weather: [['Fri', 'Rain', '19°C', '65%'], ['Sat', 'Cloudy', '21°C'], ['Sun', 'Sunny', '24°C']],
-  Flights: [['Lisbon to London', '08:15', '11:00', 'TAP', '€124']],
+  Flights: [['Lisbon to Paris', '08:20', '11:50', 'TP 440', '€124']],
   Budget: [['Groceries', '72', '120', 'EUR'], ['Travel', '320', '400', 'EUR']],
   Split: [['75', '3', 'EUR']], Form: [['Meeting date','date']], Sources: [['Site','https://example.org/']],
   Calendar: [['2026-12-24', 'Dinner']], Table: [['A', 'B'], ['1', '2']], Range: [['Guests','1','10']],
@@ -69,13 +69,23 @@ try {
   await show(['Metrics','Agenda','Checklist','Choices']);
   const draft = page.locator('textarea');
   await draft.fill('Existing draft');
+  const add = page.getByRole('button', { name: 'Add to reply' });
+  assert(await add.isDisabled());
   await page.getByText('Move lunch').click();
-  await page.getByText('Add to reply').click();
+  await page.getByText('1 selected').waitFor();
+  await add.click();
   await page.waitForFunction(() => document.querySelector('textarea').value.endsWith('Move lunch'));
   assert.equal(await draft.inputValue(), 'Existing draft\nThursday — Move lunch');
-  await page.getByText('Review contracts').click();
+  const firstItem = page.getByText('Review contracts');
+  const top = (await firstItem.boundingBox()).y;
+  await firstItem.click();
   await page.getByText('1 of 2 checked here').waitFor();
+  assert.equal((await firstItem.boundingBox()).y, top);
+  assert.equal(await page.locator('.kc-meter i').evaluate(el => el.style.width), '50%');
   if (process.env.SHOTS) await page.screenshot({animations:'disabled',path: process.env.SHOTS + '/cards.png'});
+  await page.getByText('Reset').click();
+  await page.getByText('0 of 2 checked here').waitFor();
+  assert.equal(await page.locator('.kc-check input:checked').count(), 0);
   await show(['Compare','Split']);
   await page.getByText('Fare').click();
   assert.equal(await page.locator('tbody tr:first-child th').innerText(),'BA');
@@ -89,13 +99,54 @@ try {
   await show(['Budget','Progress','Habits'], 'root = Card("Goals", [a,b,c])\na = Budget([["Travel",120,100,"EUR"]])\nb = Progress([["Walk",12000,10000]])\nc = Habits([["Read",12,10]])');
   assert.equal(await page.locator('.kc-meter .over').count(), 1);
   assert.equal(await page.locator('section[aria-label="Budget"] .over').count(), 1);
+  await page.getByText('20 EUR over budget').waitFor();
+  await show(['Budget'], 'root = Card("Costs", [a])\na = Budget([["Travel",9.99,10,"EUR"],["Food",10.01,10,"EUR"],["Books",10,10,"EUR"]])');
+  for (const amount of ['0.01 EUR left', '0.01 EUR over budget', 'At limit']) {
+    await page.getByText(amount, { exact: true }).waitFor();
+  }
   await show(['Timer','WorldClock']);
   await page.getByText('Start',{exact:true}).click();
   await page.getByText('Done',{exact:true}).waitFor();
+  assert(!requests.includes('/cards/icons.svg'));
   await page.setViewportSize({width: 360, height: 900});
   await page.evaluate(() => document.documentElement.dataset.theme = 'dark');
   await show(['Weather','Flights','Budget','Trend']);
+  await page.getByText('TAP Air Portugal · TP 440').waitFor();
+  const marks = () => page.locator('.kc-route use').evaluateAll(nodes => nodes.map(n => n.href.baseVal));
+  assert.deepEqual(await marks(), ['/cards/icons.svg#tap']);
+  await page.waitForFunction(() => document.querySelector('.kc-logo use')?.getBBox().width > 0);
+  assert.equal(await page.locator('.kc-weather use').count(), 3);
+  await page.getByText('48 EUR left').waitFor();
   if (process.env.SHOTS) await page.screenshot({animations:'disabled',path: process.env.SHOTS + '/phone.png'});
+  const plot = page.getByRole('slider', { name: 'Explore trend' });
+  assert.equal(await plot.getAttribute('aria-valuetext'), 'Fri, 70');
+  await plot.tap();
+  await page.locator('.kc-trend b', { hasText: '60' }).waitFor();
+  assert.equal(await plot.getAttribute('aria-valuetext'), 'Wed, 60');
+  await plot.press('ArrowLeft');
+  assert.equal(await plot.getAttribute('aria-valuetext'), 'Tue, 20');
+  await plot.press('Home');
+  assert.equal(await plot.getAttribute('aria-valuetext'), 'Mon, 40');
+  await page.getByText('All values').click();
+  assert.equal(await page.locator('.kc-trend details[open] .kc-row').count(), 5);
+  const operators = ['TAP', 'TP440', 'Air France', 'AF 1625', 'Other 12', 'TPX 440'];
+  const flights = operators.map(op => ['Lisbon to Paris', '10:00', '13:30', op]);
+  await show(['Flights'], 'root = Card("Paris", [a])\na = Flights(' + JSON.stringify(flights) + ')');
+  assert.deepEqual(await marks(), ['tap','tap','air-france','air-france','plane','plane'].map(id => '/cards/icons.svg#' + id));
+  assert.equal(await page.locator('.kc-route').count(), operators.length);
+  await show(['MultiSelect'], 'root = Card("Plan", [a])\na = MultiSelect([["Design"],["Writing"],["Research"]])');
+  await page.getByText('Design').click();
+  await page.getByText('Research').click();
+  await page.getByText('2 selected').waitFor();
+  assert.equal(await page.locator('.kc-pick [aria-pressed=true]').count(), 2);
+  await add.click();
+  await page.waitForFunction(() => document.querySelector('textarea').value.endsWith('Plan — Design, Research'));
+  await show(['Range']);
+  const guests = page.locator('.kc-field input');
+  await guests.press('End');
+  await page.locator('.kc-field output', { hasText: '10' }).waitFor();
+  await add.click();
+  await page.waitForFunction(() => document.querySelector('textarea').value.endsWith('Thursday — Guests: 10'));
   for (const name of Object.keys(catalog)) {
     await show([name]);
     assert(await page.locator('.kc section').innerText(), name);

@@ -98,7 +98,7 @@ async def test_one_reply_on_every_surface(engine, monkeypatch, scheduled):
 
 async def test_cards_served_locally(engine, aiohttp_client):
     _, client = await signed_in(engine, aiohttp_client)
-    for path in ("cards/view.js", "cards/sort.js", "cards/parser.js", "cards/catalog.json", "cards/style.css", "vendor/openui.js"):
+    for path in ("cards/view.js", "cards/sort.js", "cards/parser.js", "cards/catalog.json", "cards/style.css", "cards/icons.svg", "vendor/openui.js"):
         assert (await client.get("/" + path)).status == 200
 
 

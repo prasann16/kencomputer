@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <!-- Airline marks only. TAP Air Portugal via Marsupilami and Air France via TommyTu25.
+       https://commons.wikimedia.org/wiki/File:TAP_Air_Portugal_logo.svg
+       https://commons.wikimedia.org/wiki/File:Air_France_Logo.svg -->
+  <symbol id="tap" viewBox="0 0 139 78" stroke="none">
+    <path fill="#b3db18" d="m0 0v22.17333h16.572v55.43466h22.17066l4.16267-13.85733h24.94133l4.15867 13.85733V0Zm55.37333 22.17333 5.82133 19.4h-11.64z"/>
+    <path fill="#ed1c24" fill-rule="evenodd" d="M94.17799 22.17413H110.806c3.06266 0 5.544 2.48267 5.544 5.544 0 3.06267-2.48134 5.53867-5.544 5.53867H94.17799ZM72.00466.0008H110.806c15.30933 0 27.72 12.40666 27.72 27.71733 0 15.30533-12.41067 27.71867-27.72 27.71867H94.17799V77.60613H72.00466Z"/>
+    <path fill="#66c430" d="m16.5716 77.60599h22.172V22.174H55.37426V.00066H38.7436Z"/>
+    <path fill="#ba151b" d="M72.00466 77.60599H94.17933L72.00466.00066Z"/>
+  </symbol>
+  <symbol id="air-france" viewBox="163 0 27 18" stroke="none">
+    <path fill="#f00" d="M178.209.666l-8.44 12.398c-1.11 1.63-2.913 3.202-5.09 3.369v.381h9.387c2.492 0 4.31-1.647 5.54-3.461L188.273.666H178.21z"/>
+  </symbol>
+  <symbol id="plane" viewBox="0 0 24 24">
+    <path d="M10 9V5c0-4 4-4 4 0v4l8 5v2l-8-2v5l2 2v1l-4-1-4 1v-1l2-2v-5l-8 2v-2z"/>
+  </symbol>
+  <symbol id="route" viewBox="0 0 24 24">
+    <circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="6" r="2.5"/>
+    <path d="M7.5 18H18a3 3 0 0 0 0-6H6a3 3 0 0 1 0-6h10.5"/>
+  </symbol>
+  <symbol id="train" viewBox="0 0 24 24">
+    <rect x="5" y="2" width="14" height="16" rx="4"/><path d="M5 11h14M5 6h14M8 18l-3 4m11-4 3 4M9 14.5h.2m5.6 0h.2"/>
+  </symbol>
+  <symbol id="pin" viewBox="0 0 24 24">
+    <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="2.8"/>
+  </symbol>
+  <symbol id="bed" viewBox="0 0 24 24">
+    <path d="M2 19V5m0 8h20v6M2 17h20m0-4v-2a3 3 0 0 0-3-3h-7v5"/><circle cx="7" cy="9" r="2"/>
+  </symbol>
+  <symbol id="parcel" viewBox="0 0 24 24">
+    <path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5v4"/>
+  </symbol>
+  <symbol id="file" viewBox="0 0 24 24">
+    <path d="M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h4"/>
+  </symbol>
+  <symbol id="sun" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="4" fill="currentColor" fill-opacity=".2"/>
+    <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/>
+  </symbol>
+  <symbol id="cloud" viewBox="0 0 24 24">
+    <path d="M7 18a5 5 0 0 1-1-9.9A6.5 6.5 0 0 1 18.5 10 4 4 0 1 1 18 18Z"/>
+  </symbol>
+  <symbol id="rain" viewBox="0 0 24 24">
+    <path d="M5 15a4.5 4.5 0 0 1 1-8.5A6.5 6.5 0 0 1 18.5 8 4 4 0 0 1 19 16M9 15l-1 4m5-2-1 5m5-7-1 4"/>
+  </symbol>
+  <symbol id="snow" viewBox="0 0 24 24">
+    <path d="M12 2v20M9 4l3 3 3-3M9 20l3-3 3 3M3 7l18 10M4 11l3.5-1.5L7 6m10 12-.5-3.5L20 13M3 17 21 7M4 13l3.5 1.5L7 18M17 6l-.5 3.5L20 11"/>
+  </symbol>
+</svg>

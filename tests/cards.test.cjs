@@ -32,7 +32,7 @@ test('reject incomplete, orphaned, unknown and dynamic replies as a whole', asyn
 });
 
 test('card assets stay under 65 KiB gzipped and off the initial load path', () => {
-  const files = ['vendor/openui.js', 'cards/catalog.json', 'cards/parser.js', 'cards/view.js', 'cards/sort.js', 'cards/style.css'];
+  const files = ['vendor/openui.js', 'cards/catalog.json', 'cards/parser.js', 'cards/view.js', 'cards/sort.js', 'cards/style.css', 'cards/icons.svg'];
   const size = files.reduce((total, file) => total + gzipSync(readFileSync(require.resolve('../web/' + file))).length, 0);
   assert.ok(size < 65 * 1024, size);
   assert.doesNotMatch(readFileSync(require.resolve('../web/index.html'), 'utf8'), /openui|cards\//);
