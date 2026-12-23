@@ -28,6 +28,7 @@
     },
     "files": [
       "desktop/*.cjs",
+      "data/browsers.json",
       "desktop/loading.html",
       "desktop/icon.png",
       "package.json"
@@ -40,7 +41,7 @@
       ],
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Ken uses your microphone when you choose to dictate a message.",
-        "NSAppleEventsUsageDescription": "Ken opens the Chrome page where you let Ken use Chrome."
+        "NSAppleEventsUsageDescription": "Ken opens browser settings and uses Safari to read and interact with websites when you connect it."
       },
       "hardenedRuntime": true,
       "entitlements": "desktop/entitlements.mac.plist",

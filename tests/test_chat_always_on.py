@@ -582,3 +582,37 @@ async def test_the_top_bar_says_which_ai_ken_is_on_and_switches(tmp_path, monkey
         assert not await chrome.eval(ERROR_BAR)
     finally:
         await close()
+
+
+async def test_browser_choice_in_settings(tmp_path, monkeypatch):
+    import base64
+    import connections
+
+    ken, chrome, close = await open_chat("normal", tmp_path)
+    try:
+        monkeypatch.setattr(connections, "browser_installed", lambda key: key in ("chrome", "dia", "edge", "safari"))
+        monkeypatch.setattr(connections, "browser_listening", lambda key: False)
+        ken.app.connections = connections.Connections(tmp_path)
+        assert await chrome.until(f"{MESSAGES} >= 12", 10)
+        await chrome.eval("location.hash = '#/settings/tools'")
+        picker = "document.querySelector('.browser-tool select')"
+        assert await chrome.until(f"{picker}?.value === 'chrome'", 8)
+        choice, page = ("dia", "dia://inspect") if sys.platform == "darwin" else ("edge", "edge://inspect")
+        await chrome.eval(f"{{const s = {picker}; s.value = '{choice}'; s.dispatchEvent(new Event('change', {{bubbles:true}}));}}")
+        assert await chrome.until(f"{picker}?.value === '{choice}' && !{picker}.disabled", 5)
+        assert ken.app.connections.browser() == choice
+        await chrome.call("Page.reload")
+        assert await chrome.until(f"{picker}?.value === '{choice}'", 8)
+        await chrome.eval("document.querySelector('.browser-tool button').click()")
+        assert await chrome.until(f"document.body.innerText.includes('{page}/#remote-debugging')", 5)
+        if shot := os.environ.get("KEN_BROWSER_SHOT"):
+            Path(shot).write_bytes(base64.b64decode((await chrome.call("Page.captureScreenshot", format="png"))["data"]))
+        if sys.platform == "darwin":
+            await chrome.eval(f"{{const s = {picker}; s.value = 'safari'; s.dispatchEvent(new Event('change', {{bubbles:true}}));}}")
+            assert await chrome.until(f"{picker}?.value === 'safari' && !{picker}.disabled", 5)
+            await chrome.eval("document.querySelector('.browser-tool button').click()")
+            assert await chrome.until("document.body.innerText.includes('Allow JavaScript from Apple Events')", 5)
+            assert not await chrome.eval("document.body.innerText.includes('remote debugging')")
+        assert not chrome.errors, chrome.errors
+    finally:
+        await close()

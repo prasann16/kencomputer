@@ -511,6 +511,13 @@ textarea.about-editor { width: 100%; height: min(56vh, 520px); font: var(--text-
 .conn .conn-list > div { padding: var(--s2) 0; }
 .conn-form { display: flex; flex-direction: column; gap: var(--s2); margin: var(--s3) 0 0 50px; }
 .conn-steps { margin: var(--s1) 0 0 50px; font-size: var(--text-sm); line-height: 1.5; color: var(--muted); }
+.browser-tool .np-input { flex: 1; min-width: 9em; max-width: 100%; }
+.browser-tool .conn-steps { overflow-wrap: anywhere; }
+.browser-tool .np-actions { flex-wrap: wrap; }
+@media (max-width: 560px) {
+  .browser-tool .np-input { flex-basis: 100%; }
+  .browser-tool .conn-list, .browser-tool .conn-form, .browser-tool .conn-steps { margin-left: 0; }
+}
 .conn-form .conn-steps { margin-left: 0; }
 .conn-walk { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); }
 .conn-walk p, .conn-walk ol { margin: 0; }

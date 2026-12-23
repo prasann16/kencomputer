@@ -4,7 +4,7 @@
 
 Ken is an AI assistant that lives on your Mac. Text or talk to it from your desk or your
 phone, and it does the work: it reads your email and calendar, browses the web in your
-Chrome, makes files, runs things on a schedule, and checks with you before anything goes
+chosen browser, makes files, runs things on a schedule, and checks with you before anything goes
 out. It runs on the Claude or ChatGPT subscription you already have, and everything it
 knows stays on your computer.
 
@@ -41,7 +41,7 @@ curl -fsSL https://kencomputer.dev/install | bash
 - **Memory.** Tell Ken something once and it remembers. Everything it knows is in
   **Brain**: who Ken is, what it remembers, and the accounts and passwords you've given it,
   all readable and editable.
-- **Your tools.** Chrome (your signed-in browser), email and calendar connect in
+- **Your tools.** Your signed-in browser, email and calendar connect in
   Settings → Tools. Anything with a CLI, an API or an MCP server, Ken can set up itself;
   [recipes](recipes/) cover the fiddly sign-ins.
 - **Claude and ChatGPT, side by side.** Connect either or both, and pick the AI and model
@@ -51,6 +51,21 @@ curl -fsSL https://kencomputer.dev/install | bash
 - **Asks first.** Ken checks with you before sending email, posting publicly, merging or
   spending money.
 - **Light and dark**, and an optional "keep this Mac awake" so Ken works while you're away.
+
+## Choose a browser
+
+Open **Settings → Tools → Browser** and choose a browser installed on the computer running Ken.
+Ken remembers one browser for all chats and scheduled jobs. Chrome is the default.
+Switching stops Ken’s previous connection. It leaves the browser’s own permissions unchanged.
+
+- **Chrome, Dia, Edge, Brave, Arc, Vivaldi and Chromium** use the same DevTools connection.
+  Click **Connect** and enable **Allow remote debugging** on the page shown. This requires
+  Chrome 144+ or a compatible build that offers the switch. Allow access when the browser asks.
+- **Safari on Mac** uses Apple Events. Click **Connect** and follow the permission steps,
+  then **Check access**. Ken can open dedicated windows, read pages, click and fill forms.
+  Cross-site links open in a new Ken window. For redirect-based sign-in, screenshots or other
+  DevTools features, choose a compatible Chromium browser. Disconnect in Ken to stop access.
+  You can also turn off **Allow JavaScript from Apple Events** in Safari’s Developer settings.
 
 ## Requirements
 

@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('kenDesktop', {
   openFile: (file) => ipcRenderer.invoke('file:open', file),
   showFile: (file) => ipcRenderer.invoke('file:show', file),
   popupMenu: (items) => ipcRenderer.invoke('menu:popup', items),
-  connectChrome: () => ipcRenderer.invoke('chrome:connect'),
+  connectBrowser: (id) => ipcRenderer.invoke('browser:connect', id),
   botTokenFromClipboard: () => ipcRenderer.invoke('clipboard:bot-token'),
   copyText: (text) => ipcRenderer.invoke('clipboard:write', text),
   updateFailed: () => ipcRenderer.invoke('update:failed'),

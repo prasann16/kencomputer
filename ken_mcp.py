@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -14,12 +15,14 @@ class SharedServer:
     It's for the browser: Chrome asks the user to allow each new connection, so one server that
     stays connected means one "Allow" per Chrome restart instead of one per chat."""
 
-    def __init__(self, command: str, args: list, env: dict | None = None):
+    def __init__(self, command: str, args: list, env: dict | None = None, *, browser_key: str = ""):
+        self.browser_key = browser_key
         self.argv, self.env = [command, *args], env or {}
         self.proc = self.info = None
         self.pending: dict[int, asyncio.Future] = {}
         self.ids = 0
         self.starting = asyncio.Lock()
+        self.closed = False
 
     def _write(self, msg: dict) -> None:
         self.proc.stdin.write(json.dumps(msg).encode() + b"\n")
@@ -47,14 +50,35 @@ class SharedServer:
                 fut.set_result({"error": {"code": -32603, "message": "The browser tool stopped. Try again."}})
         self.pending.clear()
 
+    async def close(self) -> None:
+        self.closed = True
+        proc = self.proc
+        if proc and proc.returncode is None:
+            try:
+                if os.name == "posix":
+                    # The group belongs to this server. In particular, never
+                    # leave a pending Safari AppleScript alive on disconnect.
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except ProcessLookupError:
+                pass  # exited between checking returncode and signalling
+            await proc.wait()
+
     async def ready(self) -> dict:
         """Start the server if it isn't running (first use, or it stopped) and return its hello."""
         async with self.starting:
+            if self.closed:
+                raise RuntimeError("The browser changed. Try again in a new turn.")
             if self.proc is None or self.proc.returncode is not None:
                 self.proc = await asyncio.create_subprocess_exec(
-                    *self.argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                    *self.argv, start_new_session=os.name == "posix",
+                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL, env={**os.environ, **self.env}, limit=64 * 1024 * 1024)
                 asyncio.create_task(self._read(self.proc))
+                if self.closed:
+                    await self.close()
+                    raise RuntimeError("The browser changed.")
                 hello = await asyncio.wait_for(self._send("initialize", {
                     "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "ken", "version": "1"}}), 60)
                 if "error" in hello:
@@ -75,6 +99,10 @@ class SharedServer:
                 reply = {"result": {}}
             elif method in ("tools/list", "tools/call"):
                 await self.ready()
+                if method == "tools/call" and self.browser_key:
+                    from connections import browser_listening
+                    if not await asyncio.to_thread(browser_listening, self.browser_key) or self.closed:
+                        raise RuntimeError("The selected browser isn't available. Reconnect in Settings → Tools → Browser.")
                 reply = await self._send(method, params)
             else:
                 reply = {"error": {"code": -32601, "message": f"Unknown method {method}"}}
@@ -109,6 +137,24 @@ async def serve(kind, home, only):
     from mcp.server.stdio import stdio_server
     from connections import Connections
 
+    if kind == "browser":
+        key, command, *args = only
+        selected = Connections(Path(home))
+        browser = SharedServer(command, args, browser_key=key)
+        try:
+            while line := await asyncio.to_thread(sys.stdin.buffer.readline):
+                if selected.browser() != key:
+                    break
+                if reply := await browser.handle(json.loads(line)):
+                    print(json.dumps(reply), flush=True)
+        finally:
+            await browser.close()
+        return
+
+    if kind == "safari":
+        from safari import safari_server
+        return await safari_server(Connections(Path(home))).run_stdio_async()
+
     config = media_server() if kind == "media" else Connections(Path(home)).mcp(set(only)).get("ken")
     if config is None:
         raise RuntimeError("No connected tools are enabled")
@@ -119,6 +165,6 @@ async def serve(kind, home, only):
 
 def main():
     kind, home, *only = sys.argv[sys.argv.index("--ken-mcp") + 1:]
-    if kind not in ("media", "connections"):
+    if kind not in ("media", "connections", "safari", "browser"):
         raise ValueError("Unknown Ken MCP server")
     asyncio.run(serve(kind, home, only))

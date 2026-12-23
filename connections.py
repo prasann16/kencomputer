@@ -7,9 +7,12 @@ from __future__ import annotations
 import email
 import imaplib
 import json
+import os
 import re
+import shutil
 import smtplib
 import ssl
+import sys
 import time
 from datetime import date, datetime, timedelta
 from email.header import decode_header, make_header
@@ -514,28 +517,133 @@ class AppleCalendar:
         return f"Deleted: {title}."
 
 
-def chrome_profile() -> Path:
-    """Chrome's user data folder, where it writes DevToolsActivePort once remote debugging is on."""
-    import os
-    import sys
+BROWSERS = json.loads((Path(__file__).resolve().parent / "data/browsers.json").read_text())
 
+
+def browser_choices() -> dict:
+    return {key: b for key, b in BROWSERS.items() if sys.platform in b}
+
+
+def browser_installed(key: str) -> bool:
+    """Check for the app on Ken's computer. Profile folders often survive an uninstall."""
+    b = BROWSERS[key]
     if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/Google/Chrome"
+        app = b.get("app", b["name"]) + ".app"
+        return any((folder / app / "Contents/Info.plist").is_file()
+                   for folder in (Path("/Applications"), Path.home() / "Applications", Path("/System/Applications")))
     if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "Google/Chrome/User Data"
-    return Path.home() / ".config/google-chrome"
+        exe = {"edge": "msedge", "brave": "brave", "vivaldi": "vivaldi"}.get(key, "chrome")
+        binary = Path(b["win32"]).parent / "Application" / (exe + ".exe")
+        return any((Path(os.environ[k]) / binary).is_file()
+                   for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA") if os.environ.get(k))
+    commands = {"brave": ("brave-browser", "brave-browser-stable", "brave"),
+                "chromium": ("chromium", "chromium-browser"), "chrome": ("google-chrome", "google-chrome-stable"),
+                "edge": ("microsoft-edge", "microsoft-edge-stable"), "vivaldi": ("vivaldi", "vivaldi-stable")}
+    return any(shutil.which(cmd) for cmd in commands.get(key, (b["linux"],)))
 
 
-def chrome_connected() -> bool:
-    """Chrome is listening for Ken right now. The port file outlives Chrome turning the setting
-    off (a restart does), so knock on the port rather than trust the file."""
+def browser_profile(key: str) -> Path:
+    """The same user data root is used for the status check and the MCP connection."""
+    if sys.platform == "darwin":
+        root = Path.home() / "Library/Application Support"
+    elif sys.platform == "win32":
+        root = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
+    else:
+        root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return root / BROWSERS[key][sys.platform]
+
+
+def _mac_listener_matches(key: str, port: int) -> bool:
+    """Only trust a listener in the selected app bundle, including its helpers."""
+    import subprocess
+
+    app = BROWSERS[key].get("app", BROWSERS[key]["name"])
+    try:
+        pid = subprocess.check_output(
+            ["/usr/sbin/lsof", "-nP", "-a", f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN", "-t"],
+            text=True, timeout=2, stderr=subprocess.DEVNULL).strip()
+        if not pid.isdecimal():
+            return False
+        path = subprocess.check_output(["/bin/ps", "-ww", "-p", pid, "-o", "comm="],
+                                       text=True, timeout=2, stderr=subprocess.DEVNULL).strip()
+        return f"/{app}.app/Contents/" in path
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _linux_listener_matches(key: str, port: int, proc: Path = Path("/proc")) -> bool:
+    """Require the locked browser process to own both the profile socket and DevTools."""
+    import socket
+
+    profile = browser_profile(key)
+    host, _, pid = os.readlink(profile / "SingletonLock").rpartition("-")
+    if host != socket.gethostname() or not pid.isdecimal():
+        return False
+    process = proc / pid
+    binaries = {"chrome": ("chrome",), "chrome-beta": ("chrome",), "chrome-dev": ("chrome",),
+                "edge": ("msedge",), "brave": ("brave", "brave-browser"),
+                "vivaldi": ("vivaldi", "vivaldi-bin"), "chromium": ("chromium", "chromium-browser", "chrome")}
+    if (process / "exe").readlink().name not in binaries.get(key, ()):
+        return False
+    # Reject an explicit override that disagrees with the selected data directory.
+    args = (process / "cmdline").read_bytes().split(b"\0")
+    if not args[0]:
+        return False
+    for arg, following in zip(args, args[1:] + [b""]):
+        if arg == b"--user-data-dir" or arg.startswith(b"--user-data-dir="):
+            directory = arg.partition(b"=")[2] if b"=" in arg else following
+            if not directory or (process / "cwd" / os.fsdecode(directory)).resolve() != profile.resolve():
+                return False
+    # A stale lock's PID can be reused. Chromium may also choose its data
+    # directory without a command-line flag. Match the live profile socket.
+    singleton = os.readlink(profile / "SingletonSocket")
+    profile_sockets = [fields[6] for row in (proc / "net/unix").read_text().splitlines()
+                       if len(fields := row.split(maxsplit=7)) == 8 and fields[7] == singleton
+                       and fields[3:6] == ["00010000", "0001", "01"]]
+    loopback = int.from_bytes(socket.inet_aton("127.0.0.1"), sys.byteorder)
+    address = f"{loopback:08X}:{port:04X}"
+    listeners = [fields[9] for row in (proc / "net/tcp").read_text().splitlines()
+                 if len(fields := row.split()) > 9 and fields[1] == address and fields[3] == "0A"]
+    if len(profile_sockets) != 1 or len(listeners) != 1:
+        return False
+    required = {f"socket:[{profile_sockets[0]}]", f"socket:[{listeners[0]}]"}
+    for fd in (process / "fd").iterdir():
+        try:
+            required.discard(os.readlink(fd))
+            if not required:
+                return True
+        except FileNotFoundError:
+            continue  # another descriptor was closed during enumeration
+    return False
+
+
+def browser_listening(key: str) -> bool:
+    """Reject stale DevToolsActivePort files when another browser takes the port."""
     import socket
 
     try:
-        port = int((chrome_profile() / "DevToolsActivePort").read_text().split()[0])
+        active = browser_profile(key) / "DevToolsActivePort"
+        stamp = active.stat().st_mtime_ns
+        raw_port, endpoint = active.read_text().split()
+        port = int(raw_port)
+        if not (0 < port <= 65535 and re.fullmatch(r"/devtools/browser(?:/[a-zA-Z0-9-]+)?", endpoint)):
+            return False
+        # The approval-mode endpoint may have no browser-specific UUID. Even
+        # an uninstalled browser may have left a file behind. Ties are unsafe.
+        for other in browser_choices():
+            if other in (key, "safari"):
+                continue
+            candidate = browser_profile(other) / "DevToolsActivePort"
+            try:
+                if candidate.stat().st_mtime_ns >= stamp and candidate.read_text().split()[:1] == [raw_port]:
+                    return False
+            except FileNotFoundError:
+                continue
         with socket.create_connection(("127.0.0.1", port), timeout=0.3):
-            return True
-    except (OSError, ValueError, IndexError):
+            if sys.platform == "linux":
+                return _linux_listener_matches(key, port)
+            return sys.platform != "darwin" or _mac_listener_matches(key, port)
+    except (OSError, ValueError):
         return False
 
 
@@ -543,6 +651,7 @@ class Connections:
     def __init__(self, home: Path, on_change=None) -> None:
         self.file = home / "connections.json"
         self.setup_file = home / "setup.json"
+        self.on_browser_change = None
         self.on_change = on_change  # reopen sessions so they get the new tools
         self._calendars: Calendars | None = None
 
@@ -573,16 +682,54 @@ class Connections:
         if self.on_change:
             await self.on_change()
 
+    def browser(self, data=None) -> str:
+        key = (self.load() if data is None else data).get("browser", "chrome")
+        return key if isinstance(key, str) and key in browser_choices() else "chrome"
+
+    async def choose_browser(self, key: str, action: str = "select") -> dict:
+        if os.environ.get("KEN_PLATFORM") or key not in browser_choices() or not browser_installed(key):
+            raise ValueError("Choose a supported browser on this computer.")
+        if action != "select":
+            if key != "safari" or self.browser() != key or action not in ("connect", "disconnect"):
+                raise ValueError("Choose your browser first.")
+            if action == "connect":
+                from safari import check_access
+                await check_access()
+                if self.browser() != key:
+                    raise ValueError("The browser changed. Choose Safari again to connect.")
+        elif self.browser() == key:
+            return self.status()
+        data = self.load()
+        data["browser"] = key
+        data.pop("safari_connected", None)
+        if action == "connect":
+            data["safari_connected"] = True
+        self.save(data)
+        if self.on_browser_change:
+            await self.on_browser_change()
+        else:
+            await self._changed()
+        return self.status()
+
     def status(self) -> dict:
         data = self.load()
-        chrome = chrome_connected()
+        browser = None
+        if not os.environ.get("KEN_PLATFORM"):
+            key = self.browser(data)
+            choices = [{"id": k, "name": b["name"], "page": b["scheme"] + "://inspect/#remote-debugging" if "scheme" in b else ""}
+                       for k, b in browser_choices().items() if browser_installed(k)]
+            installed = any(b["id"] == key for b in choices)
+            connected = installed and (data.get("safari_connected") is True if key == "safari" else browser_listening(key))
+            browser = {"id": key if installed else "", "choices": choices, "connected": connected,
+                       "missing": BROWSERS[key]["name"] if not installed and key == data.get("browser") else ""}
         return {
             "emails": [{"address": e["address"]} for e in data.get("emails", [])],
             "calendars": [{"name": c["name"], **({"kind": "apple"} if c.get("kind") == "apple" else {})} for c in data.get("calendars", [])],
             # This Ken can connect Apple Calendar: the screens show it only when Ken says so (an older Ken can't).
             "apple_calendar": {"connected": any(c.get("kind") == "apple" for c in data.get("calendars", [])),
                                "link": "https://account.apple.com/account/manage", "steps": APPLE_CALENDAR_STEPS},
-            "chrome": chrome,
+            "browser": browser,
+            "chrome": bool(browser and browser["id"] == "chrome" and browser["connected"]),
         }
 
     # ------------------------------------------------------------- connect
