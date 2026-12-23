@@ -60,7 +60,7 @@ function Progress({ rows, kind }) {
     const pct = 100 * done / goal;
     const budget = kind === 'Budget';
     const balance = goal - done;
-    return html`<div class="kc-space"><div class="kc-between"><strong>${label}</strong>
+    return html`<div class="kc-space"><div class="kc-between"><strong>${budget ? withIcon(label, spendingIcons) : label}</strong>
       <span>${done} / ${goal} ${unit}</span></div>${meter(pct, budget)}
       ${budget && html`<small class=${balance < 0 ? 'bad' : ''}>${budgetBalance(balance, unit)}</small>`}</div>`;
   });
@@ -80,7 +80,7 @@ function Series({ rows, kind }) {
   const span = Math.max(0, max) - Math.min(0, min) || 1;
   return rows.map(([name], i) => {
     const n = values[i], pct = kind === 'Breakdown' ? n / total * 100 : Math.abs(n) / span * 100;
-    return html`<div class="kc-space"><div class="kc-between"><span>${name}</span>
+    return html`<div class="kc-space"><div class="kc-between"><span>${kind === 'Breakdown' ? withIcon(name, spendingIcons) : name}</span>
       <strong>${label(i)}${kind === 'Breakdown' && ' · ' + format(pct) + '%'}</strong></div>
       <div class="kc-meter" aria-hidden="true"><i class=${n < 0 ? 'negative' : 'bar'}
         style=${{ width: pct + '%', marginLeft: 100 * (Math.min(n, 0) - Math.min(min, 0)) / span + '%' }}></i></div></div>`;
@@ -192,6 +192,33 @@ function icon(id) {
     <use href=${'/cards/icons.svg#' + id}/></svg>`;
 }
 
+// Match complete labels locally. No extra fields in the card format, and
+// unknown labels never become SVG references.
+const spendingIcons = new Map(Object.entries({
+  internet: 'wifi', broadband: 'wifi', wifi: 'wifi', 'home internet': 'wifi',
+  phone: 'phone', mobile: 'phone', 'mobile phone': 'phone', 'cell phone': 'phone',
+  gym: 'gym', 'gym membership': 'gym', fitness: 'gym',
+  electricity: 'bolt', power: 'bolt', electric: 'bolt', water: 'water',
+  rent: 'home', housing: 'home', mortgage: 'home', insurance: 'shield',
+  subscriptions: 'repeat', streaming: 'repeat', health: 'health', healthcare: 'health',
+  travel: 'travel', flights: 'plane', hotels: 'bed', lodging: 'bed',
+  dining: 'dining', 'dining out': 'dining', restaurants: 'dining', food: 'dining',
+  transport: 'transport', transportation: 'transport', 'public transport': 'transport',
+  transit: 'transport', groceries: 'basket', shopping: 'basket'
+}));
+const factIcons = new Map(Object.entries({
+  language: 'language', languages: 'language', 'official language': 'language',
+  currency: 'currency', 'local currency': 'currency', 'time zone': 'clock',
+  timezone: 'clock', 'local time': 'clock', time: 'clock', date: 'calendar',
+  location: 'pin', address: 'pin', country: 'pin', city: 'pin', phone: 'phone', wifi: 'wifi'
+}));
+
+function withIcon(label, library) {
+  const key = label.trim().toLowerCase().replace(/:$/, '').replace(/wi[-‑ ]fi/g, 'wifi').replace(/\s+/g, ' ');
+  const id = library.get(library === spendingIcons ? key.replace(/ bills?$/, '') : key);
+  return id ? html`<span class="kc-label">${icon(id)}<span>${label}</span></span>` : label;
+}
+
 const carriers = [
   { mark: 'tap', name: 'TAP Air Portugal', match: /^TAP(?: Air Portugal| Portugal)?\b/i, code: /^TP[ -]?\d{1,4}[A-Z]?\b/i },
   { mark: 'air-france', name: 'Air France', match: /^Air France\b/i, code: /^AF[ -]?\d{1,4}[A-Z]?\b/i },
@@ -294,8 +321,9 @@ function Question({ row: [question, answer, ...rest] }) {
     </div><span aria-live="polite">${picked && (picked === answer ? 'Correct' : 'Try again')}</span></div>`;
 }
 
-function Facts({ rows }) {
-  return rows.map(([label, value]) => html`<div class="kc-between kc-row"><span>${label}</span><strong>${value}</strong></div>`);
+function Facts({ rows, kind }) {
+  return rows.map(([label, value]) => html`<div class="kc-between kc-row">
+    <span>${kind === 'Facts' ? withIcon(label, factIcons) : label}</span><strong>${value}</strong></div>`);
 }
 
 function Sources({ rows }) {
@@ -318,7 +346,8 @@ function Listings({ kind, rows }) {
   return rows.map(([name, detail, more, extra]) => {
     const amount = ['Transactions', 'Bills', 'Stays'].includes(kind) ? more : kind === 'Products' ? detail : null;
     const description = kind === 'Products' ? more : detail;
-    const text = pair(name, [description, amount ? extra : more].filter(Boolean).join(' · '));
+    const text = pair(kind === 'Bills' ? withIcon(name, spendingIcons) : name,
+      [description, amount ? extra : more].filter(Boolean).join(' · '));
     return html`<div class="kc-between kc-row">
       ${symbol ? html`<div class="kc-inline"><span class="kc-symbol">${icon(symbol)}</span>${text}</div>` : text}
       ${amount && html`<strong>${amount}</strong>`}</div>`;

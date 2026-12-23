@@ -24,6 +24,8 @@ const demo = {
   Trend: [['Mon', '40'], ['Tue', '20'], ['Wed', '60'], ['Thu', '37'], ['Fri', '70']],
   Weather: [['Fri', 'Rain', '19°C', '65%'], ['Sat', 'Cloudy', '21°C'], ['Sun', 'Sunny', '24°C']],
   Flights: [['Lisbon to Paris', '08:20', '11:50', 'TP 440', '€124']],
+  Facts: [['Language', 'French'], ['Currency', 'Euro'], ['Time zone', 'Central European']],
+  Bills: [['Internet', 'Due Jun 15', '€35'], ['Phone', 'Due Jun 20', '€18'], ['Gym', 'Due Jun 25', '€30']],
   Budget: [['Groceries', '72', '120', 'EUR'], ['Travel', '320', '400', 'EUR']],
   Split: [['75', '3', 'EUR']], Form: [['Meeting date','date']], Sources: [['Site','https://example.org/']],
   Calendar: [['2026-12-24', 'Dinner']], Table: [['A', 'B'], ['1', '2']], Range: [['Guests','1','10']],
@@ -96,6 +98,7 @@ try {
   assert.equal(await page.locator('tbody tr:last-child th').innerText(),'AZ');
   await page.getByText('+',{exact:true}).click();
   await page.getByText('18.75 EUR each').waitFor();
+  assert(!requests.includes('/cards/icons.svg'));
   await show(['Budget','Progress','Habits'], 'root = Card("Goals", [a,b,c])\na = Budget([["Travel",120,100,"EUR"]])\nb = Progress([["Walk",12000,10000]])\nc = Habits([["Read",12,10]])');
   assert.equal(await page.locator('.kc-meter .over').count(), 1);
   assert.equal(await page.locator('section[aria-label="Budget"] .over').count(), 1);
@@ -107,9 +110,18 @@ try {
   await show(['Timer','WorldClock']);
   await page.getByText('Start',{exact:true}).click();
   await page.getByText('Done',{exact:true}).waitFor();
-  assert(!requests.includes('/cards/icons.svg'));
   await page.setViewportSize({width: 360, height: 900});
   await page.evaluate(() => document.documentElement.dataset.theme = 'dark');
+  await show(['Bills', 'Facts', 'Budget']);
+  const labelIcons = () => page.locator('.kc-label use').evaluateAll(nodes => nodes.map(n => n.href.baseVal.split('#')[1]));
+  assert.deepEqual(await labelIcons(), ['wifi','phone','gym','language','currency','clock','basket','travel']);
+  await page.waitForFunction(() => [...document.querySelectorAll('.kc-label use')].every(n => n.getBBox().width > 0));
+  await show(['Bills','Facts','Budget'], 'root = Card("Summary", [a,b,c])\n' +
+    'a = Bills([["Internet bill","June","€35"],["Insurance quote","July","€20"]])\n' +
+    'b = Facts([["Wi-Fi","Available"],["TIME ZONE:","UTC"],["constructor","Unknown"]])\n' +
+    'c = Budget([["Dining",84,120,"EUR"],["Transport",42,100,"EUR"]])');
+  assert.deepEqual(await labelIcons(), ['wifi','wifi','clock','dining','transport']);
+  await page.getByText('Insurance quote').waitFor();
   await show(['Weather','Flights','Budget','Trend']);
   await page.getByText('TAP Air Portugal · TP 440').waitFor();
   const marks = () => page.locator('.kc-route use').evaluateAll(nodes => nodes.map(n => n.href.baseVal));
