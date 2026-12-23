@@ -846,13 +846,21 @@ function useRecorder(onAudio, toast) {
   return {status,stream,seconds,start,finish,heard,error,peak:(p)=>{peaks.current.push(p);if(p>0.0000001)setHeard(true);}};
 }
 
-function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop, toast, draft, dropped, onDraftUsed, storageKey, onTalk, libraryOn }) {
+function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop, toast, draft, dropped, onDraftUsed, selection, clearSelection, storageKey, onTalk, libraryOn }) {
   const savedDraft = (() => { try { return JSON.parse(sessionStorage.getItem('ken-draft:' + storageKey) || '{}'); } catch { return {}; } })();
   const [text, setText] = useState(savedDraft.text || '');
   const [files, setFiles] = useState(savedDraft.files || []);
   (savedDraft.files || []).forEach((name) => ATTACHED.add(name));
   useEffect(() => { sessionStorage.setItem('ken-draft:' + storageKey, JSON.stringify({ text, files })); }, [text, files, storageKey]);
   useEffect(() => { if (draft) { setText(draft.text); onDraftUsed(); requestAnimationFrame(() => ta.current?.focus()); } }, [draft]);
+  useEffect(() => {
+    if (!selection) return;
+    if (selection.pid === storageKey) {
+      setText(current => (current ? current + '\n' : '') + selection.text);
+      requestAnimationFrame(() => ta.current?.focus());
+    }
+    clearSelection();
+  }, [selection]);
   const [sending, setSending] = useState(false);
   const [libItems, setLibItems] = useState([]); // photos from their Library going with this message
   const [adding, setAdding] = useState(''); // '' | 'menu' | 'library'
@@ -911,9 +919,9 @@ function Composer({ placeholder, onSend, onVoice, onAttach, voice, busy, onStop,
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if(commands.length && !COMMANDS.some(([c])=>c===text)){setText(commands[commandIndex][0]+' ');}else send(); } };
   const ready = text.trim() || files.length || libItems.length;
   // While recording there's no text box to type in, so the keys go to the recording itself: Enter sends it (as it
-  // sends a typed message), Escape cancels. On the window, so it works wherever focus was left.
+  // sends a typed message), Escape cancels. Inputs and buttons in a card keep their own keys.
   const keys = useRef(); keys.current = (e) => {
-    if (e.isComposing || e.defaultPrevented) return;
+    if (e.isComposing || e.defaultPrevented || e.target?.closest?.('.kc')) return;
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
     else if (e.key === 'Escape') { e.preventDefault(); recorder.finish(false); }
   };
@@ -960,9 +968,9 @@ async function copyText(text) {
   try { await navigator.clipboard.writeText(text); }
   catch { const area = document.createElement('textarea'); area.value = text; document.body.append(area); area.select(); document.execCommand('copy'); area.remove(); }
 }
-function CopyButton({ from }) {
+function CopyButton({ from, plain }) {
   const [copied, setCopied] = useState(false);
-  const copy = async () => { const el = from.current; if (!el) return; await copyText(el.innerText.trim()); setCopied(true); setTimeout(() => setCopied(false), 1500); };
+  const copy = async () => { const el = from.current; if (!el) return; await copyText(plain || el.innerText.trim()); setCopied(true); setTimeout(() => setCopied(false), 1500); };
   return html`<button class="copy-msg" title=${copied ? 'Copied' : 'Copy'} aria-label=${copied ? 'Copied' : 'Copy message'} onClick=${copy}>${copied ? Icon.check : Icon.copy}</button>`;
 }
 
@@ -1004,11 +1012,36 @@ function CanvasView({ c }) {
   </div>`;
 }
 
-function Message({ m, label }) {
+// Only visible, completed Ken messages need the parser. Keep the transcript on old
+// clients, bad data, a failed asset load or a broken component.
+function ReplyCard({ ui, fallback, onDraft }) {
+  const box = useRef(null);
+  const [view, setView] = useState(null);
+  const [failed] = useErrorBoundary();
+  useEffect(() => {
+    let alive = true;
+    const load = () => import('/cards/view.js').then(mod => mod.prepare(ui.source))
+      .then(result => { if (alive) setView(result); }).catch(() => {});
+    const observer = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) { observer.disconnect(); load(); }
+    }, { rootMargin: '320px' });
+    if (observer) observer.observe(box.current); else load();
+    return () => { alive = false; observer?.disconnect(); };
+  }, [ui.source]);
+  return html`<div ref=${box}>${view && !failed ? html`<${view.Card} data=${view.data} onDraft=${onDraft}/>` : fallback}</div>`;
+}
+
+function Message({ m, label, onDraft }) {
   const body = useRef(null);
   const files = m.files || [];
-  const media = useMemo(() => (m.role === 'you' ? [] : mediaIn(m.text)), [m.text, m.role]);
-  const content = useMemo(() => md(m.role === 'you' ? m.text : withoutFileLines(m.text, media)), [m.text, m.role, media]);
+  const ui = m.role === 'ken' && m.ui?.v === 1 && m.ui.lines > 0 ? m.ui : null;
+  const [prose, fallback] = useMemo(() => {
+    if (!ui) return [m.text];
+    const lines = m.text.split('\n');
+    return [lines.slice(0, -ui.lines).join('\n').trimEnd(), lines.slice(-ui.lines).join('\n')];
+  }, [ui, m.text]);
+  const media = useMemo(() => (m.role === 'you' ? [] : mediaIn(prose)), [prose, m.role]);
+  const content = useMemo(() => md(m.role === 'you' ? prose : withoutFileLines(prose, media)), [prose, m.role, media]);
   const recording = m.audio || (m.voice && files.some(isAudio) ? {url:`/api/chats/${m.project}/files/${encodeURIComponent(files.find(isAudio))}`,name:files.find(isAudio),...m.voice} : null);
   if (m.role === 'you') {
     return html`<div class="msg you"><div class="stack">
@@ -1037,7 +1070,7 @@ function Message({ m, label }) {
     ${label && html`<div class="job-label">${m.job.label}${m.job.time && html`<span> · ${m.job.time}</span>`}<a class="text-action" href="#/brain" title="Turn it off or change its time">Change</a></div>`}
     <div class="msg-body"><div class="txt">
     ${m.run_title && html`<div class="from-run">${m.run_status === 'done' ? '✓' : '✕'} ${m.run_title}</div>`}
-    ${m.canvas ? html`<${CanvasView} c=${m.canvas}/>` : m.text && html`<div ref=${body}>${content}</div>`}${m.library?.length > 0 && html`<${LibraryPhotos} items=${m.library}/>`}${m.agent_made && html`<a class="text-action agent-open" href=${'#/p/' + m.agent_made}>Open ›</a>`}${media.map((p) => html`<${Media} key=${p} path=${p}/>`)}</div>${m.text && !m.canvas && html`<${CopyButton} from=${body}/>`}</div></div>`;
+    ${m.canvas ? html`<${CanvasView} c=${m.canvas}/>` : m.text && html`<div ref=${body}>${content}${ui && html`<${ReplyCard} ui=${ui} fallback=${fallback} onDraft=${onDraft}/>`}</div>`}${m.library?.length > 0 && html`<${LibraryPhotos} items=${m.library}/>`}${m.agent_made && html`<a class="text-action agent-open" href=${'#/p/' + m.agent_made}>Open ›</a>`}${media.map((p) => html`<${Media} key=${p} path=${p}/>`)}</div>${m.text && !m.canvas && html`<${CopyButton} from=${body} plain=${ui && m.text}/>`}</div></div>`;
 }
 
 // Every file Ken names is in its message with a Download button; a video, picture or audio file also plays right there.
@@ -1340,6 +1373,7 @@ function CreditChoices({ onConnect, usage }) {
 function ChatPage({ pid, seenTs, chat, data, files, stream, activity, voice, toast, onPreview, draft, onDraftUsed, openRun, projects, onSend, onVoice, choices, onChoice, voiceSetup, loadError, onReload, onAIAccounts, onConnect, onTalk, usage, libraryOn }) {
   const thread = useRef(null);
   const [examples] = useState(someExamples);
+  const [selection, setSelection] = useState(null);
   const [dragging, setDragging] = useState(false);
   // Drop files anywhere in the window, or paste them, to attach to the message.
   useEffect(() => {
@@ -1375,7 +1409,7 @@ function ChatPage({ pid, seenTs, chat, data, files, stream, activity, voice, toa
   const runs = data ? data.running.filter((r) => r.project === pid) : [];
   const ended = data ? (data.done || []).filter((r) => r.project === pid && r.created > clearedAt && !runs.some((x) => x.id === r.id)) : [];
   const timeline = [
-    ...messages.map((m, i) => ({ t: m.ts, key: 'm' + (m.client_id || m.id), mine: m.role === 'you', el: html`<${Message} m=${m} label=${m.job && messages[i - 1]?.job?.at !== m.job.at}/>${m.note && m.action === 'credits' && html`<${CreditChoices} onConnect=${onConnect} usage=${usage}/>`}${queued.includes(m.id) && html`<div class="delivery" role="status">${hurrying === m.id ? 'Sending…' : 'Queued'}${m.id === lastQueued && hurrying !== m.id && html` · <button class="text-action" onClick=${() => sendNow(m.id)}>Send now</button>`}</div>`}${m.delivery === 'failed' && !m.audio && html`<div class="delivery" role="status">Couldn’t send. <button class="text-action" onClick=${() => onSend(m.text, m.files, m.client_id, undefined, m.library).catch((e) => toast(e.message))}>Retry</button></div>`}` })),
+    ...messages.map((m, i) => ({ t: m.ts, key: 'm' + (m.client_id || m.id), mine: m.role === 'you', el: html`<${Message} m=${m} onDraft=${text => setSelection({ text, pid })} label=${m.job && messages[i - 1]?.job?.at !== m.job.at}/>${m.note && m.action === 'credits' && html`<${CreditChoices} onConnect=${onConnect} usage=${usage}/>`}${queued.includes(m.id) && html`<div class="delivery" role="status">${hurrying === m.id ? 'Sending…' : 'Queued'}${m.id === lastQueued && hurrying !== m.id && html` · <button class="text-action" onClick=${() => sendNow(m.id)}>Send now</button>`}</div>`}${m.delivery === 'failed' && !m.audio && html`<div class="delivery" role="status">Couldn’t send. <button class="text-action" onClick=${() => onSend(m.text, m.files, m.client_id, undefined, m.library).catch((e) => toast(e.message))}>Retry</button></div>`}` })),
     ...approvals.map((a) => ({ t: a.created, key: 'a' + a.id, el: html`<${ApprovalCard} a=${a} project=${byId[a.project]} toast=${toast}/>` })),
     ...[...runs, ...ended].map((r) => ({ t: r.created, key: 'r' + r.id, el: html`<${RunCard} run=${r} project=${byId[r.project]} openRun=${openRun} toast=${toast} showProject=${r.project !== 'home'}/>` })),
     // A file nobody's message names (one Ken made) shows as its own card, but only against the whole chat: the copy
@@ -1450,7 +1484,7 @@ function ChatPage({ pid, seenTs, chat, data, files, stream, activity, voice, toa
       ${below && html`<button class="new-below" onClick=${toEnd}>↓ New reply</button>`}
       ${voiceSetup?.state === 'downloading' && html`<div class="voice-setup" role="status">Getting voice ready${voiceSetup.progress != null ? ` · ${Math.round(voiceSetup.progress * 100)}%` : '…'}</div>`}
       ${choices && html`<div class="model-choices">${choices.map(c=>html`<button class="btn sm" onClick=${()=>onChoice(c.text)}>${c.label}</button>`)}</div>`}
-      <${Safe} where="message box"><${Composer} placeholder=${pid === 'home' ? `Tell ${chat?.name || 'Ken'} what you need…` : `Message ${projects.find((p) => p.id === pid)?.name || 'this agent'}…`} draft=${draft} onDraftUsed=${onDraftUsed} storageKey=${pid} dropped=${dropped} voice=${voice} toast=${toast} busy=${busy}
+      <${Safe} where="message box"><${Composer} placeholder=${pid === 'home' ? `Tell ${chat?.name || 'Ken'} what you need…` : `Message ${projects.find((p) => p.id === pid)?.name || 'this agent'}…`} draft=${draft} onDraftUsed=${onDraftUsed} selection=${selection} clearSelection=${() => setSelection(null)} storageKey=${pid} dropped=${dropped} voice=${voice} toast=${toast} busy=${busy}
         onVoice=${(...args)=>{sent();onVoice(...args);}} onAttach=${(list, onProgress) => upload(pid, list, true, onProgress)} onStop=${stop}
         onSend=${async (text, files, library) => { sent(); await onSend(text, files, undefined, undefined, library); }} onTalk=${onTalk} libraryOn=${libraryOn}/><//>
     </div>

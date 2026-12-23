@@ -95,6 +95,21 @@ Ken is one engine (`bot.py`, `engine.py`, `brains.py`) with windows onto it: the
 and tests (`tests/check.sh`). Setting up servers for someone else? See the
 [VPS deployment guide](deploy/README.md).
 
+### Inline cards
+
+Ken can add a card when a comparison, plan, chart or choice helps. Simple answers stay
+in text. Run `python3 bot.py --cards` in a terminal to see the model's compact guide.
+The shared [catalog](web/cards/catalog.json) lists columns in order. The engine validates
+literal OpenUI rows and saves a readable transcript alongside each card. The web and
+desktop apps load the local parser and Preact components on demand. Telegram gets the
+transcript. Card state lasts while the message is mounted. Choices and form entries only
+fill a draft. Sending a reply and approving an action still use Ken's usual controls.
+
+The parser is vendored to keep Node out of Python installs. To rebuild after a version
+change, run `npm ci --ignore-scripts && npm run build` inside `tools/cards`. Check in the
+generated JS and licenses. From there, `CHROMIUM=/path/to/headless-shell node browser.mjs`
+exercises the catalog and chat interactions against fixtures without calling an AI.
+
 ## License
 
 MIT, no warranty. Built by [Prasann](https://x.com/prasann_pandya), who talks to his Ken every day.

@@ -113,6 +113,11 @@ if sys.argv[1:2] == ["--library"]:  # hosted Ken: their Library of photos and vi
     import library
     raise SystemExit(library.main(sys.argv[2:], Path(os.environ.get("KEN_HOME", str(Path.home() / ".ken")))))
 
+if sys.argv[1:2] == ["--cards"]:
+    import cards
+    print(cards.guide())
+    raise SystemExit(0)
+
 if sys.argv[1:2] == ["--canvas"]:  # Ken drawing something for them, live in the chat (canvas.py)
     import os
     from pathlib import Path
@@ -2610,8 +2615,9 @@ def library_since(since: float) -> str:
 
 def canvas_prompt() -> str:
     return (
-        "SHOWING THEM: when something is easier to see than to read (how to make or fix a thing, the steps of a process, "
-        "a layout, a diagram, a plan, a comparison, an idea that moves), show it on a canvas instead of a wall of text. "
+        "Prefer plain text. When comparing, choosing, planning, tracking or exploring data is easier visually, "
+        f"run `{KEN_CMD} --cards` for the optional inline card catalog and format. Skip cards for simple answers, "
+        "voice calls, secrets and approvals. For bespoke diagrams, simulations or animation use a canvas instead. "
         "Write one self-contained HTML page (inline CSS, JavaScript, SVG, canvas; animation and buttons work; libraries "
         "and fonts load from a CDN over https; it can't fetch data or load files from this computer, so put a picture "
         f"in as a data: URL), then run `{KEN_CMD} --canvas show <page.html> <title>`. It appears live in their chat (the "

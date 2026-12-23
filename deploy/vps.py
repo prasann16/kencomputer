@@ -16,9 +16,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 ROOT = Path(__file__).resolve().parent.parent
 # Deliberate allowlist: never upload .env, SSH keys, local memory, or arbitrary untracked files.
 FILES = (
-    "bot.py", "brains.py", "crash.py", "engine.py", "usage.py", "voice.py", "web.py", "install.sh", "ken", "ken.service.template", "ken.plist.template",
+    "bot.py", "brains.py", "cards.py", "crash.py", "engine.py", "usage.py", "voice.py", "web.py", "install.sh", "ken", "ken.service.template", "ken.plist.template",
     "web/index.html", "web/app.js", "web/style.css", "web/manifest.webmanifest", "web/icon.svg",
-    "web/vendor/preact-htm.js",
+    "web/vendor/preact-htm.js", "web/vendor/openui.js", "web/vendor/openui.LICENSE.txt",
+    "web/cards/catalog.json", "web/cards/parser.js", "web/cards/view.js", "web/cards/sort.js", "web/cards/style.css",
     "requirements.txt", "jobs.default.json", "SOUL.template.md", "README.md", "LICENSE",
     "recipes/README.md", "recipes/email.md", "deploy/README.md", "deploy/vps.py",
     "deploy/preflight.sh", "deploy/bootstrap.sh", "deploy/check.sh", "deploy/backup.sh",

@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@openuidev/lang-core": "1.4.1",
+    "esbuild": "0.25.12",
+    "playwright-core": "1.61.1",
+    "zod": "4.1.12"
+  }
+}
