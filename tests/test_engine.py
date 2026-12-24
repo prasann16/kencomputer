@@ -585,6 +585,34 @@ async def test_files_picked_in_the_mac_app_are_copied_by_path(engine, tmp_path, 
     assert (await client.post("/api/chats/home/files/paths", json={"paths": []})).status == 400
 
 
+async def test_a_job_request_gets_its_run_id_written_back(engine):
+    """Ken could only learn a job's id from the next message's list of running jobs: no way to stop the job it had
+    just started, or to tell two with similar titles apart."""
+    assert f"{engine.requests_dir}/started/" in engine.system(HOME)
+    f = engine.requests_dir / "reel-job.json"
+    f.write_text(json.dumps({"type": "run", "title": "🎬 Reel", "prompt": "edit /tmp/v.mp4 into a reel"}))
+    stale = engine.requests_dir / "started" / "last-week.json"
+    stale.parent.mkdir()
+    stale.write_text("{}")
+    for path, age in ((f, 5), (stale, 3 * 86400)):
+        os.utime(path, (time.time() - age,) * 2)
+    engine._ingest(f)
+    receipt = json.loads((engine.requests_dir / "started" / "reel-job.json").read_text())
+    run = engine.list_runs(project=HOME)[0]
+    assert receipt == {"run": run["id"], "title": "🎬 Reel", "status": "queued"}
+    assert not f.exists() and not stale.exists()  # old receipts are cleared
+    assert list(engine.requests_dir.glob("*.json")) == []  # a receipt is never read as a request
+    engine.handle_request({"type": "stop", "run": receipt["run"]})  # the id works straight away
+    await settle(engine)
+    assert engine._run_row(receipt["run"])["status"] == "stopped"
+    # only jobs get one
+    g = engine.requests_dir / "fb.json"
+    g.write_text(json.dumps({"type": "stop", "run": receipt["run"]}))
+    os.utime(g, (time.time() - 5,) * 2)
+    engine._ingest(g)
+    assert not (engine.requests_dir / "started" / "fb.json").exists()
+
+
 async def test_ken_hands_long_work_to_a_background_job_that_reports_back(engine):
     assert "BACKGROUND JOBS" in engine.system(HOME)
     f = engine.requests_dir / "job.json"
