@@ -2957,10 +2957,12 @@ class Engine:
                 note = (f'\n\n=== You are a background job: "{run["title"]}" ===\nKen handed you this job so the chat stays '
                         "free; the brief is the message below. Do the work yourself, start to finish. Nobody is watching, so "
                         "don't ask questions: make sensible choices and say what you chose. Don't start other background jobs, "
-                        "don't message them or send them files; Ken tells them the result and sends what you made. Things that need their OK "
+                        "don't message them or send them files yourself (nothing you write is shown to them, and no folder you "
+                        "can reach sends anything): Ken tells them the result and sends what you made. Things that need their OK "
                         "(sending, posting, spending) you prepare and leave for Ken to ask about. Save what you make in your "
-                        "working folder. End with a short report for Ken: what you did, what you chose, and the full path "
-                        "of every file you made.")
+                        f"working folder. A file they should get (the finished thing, not your working files): also copy it into "
+                        f"{self.job_files_dir(rid)} (create the folder), and Ken sends it with the result. End with a short "
+                        "report for Ken: what you did, what you chose, and the full path of every file you made.")
             if back := self.back_from_credits():
                 self.log_message(pid, "ken", back)
             new = lambda resume=None: self.brain_for(pid).session(
@@ -3048,6 +3050,22 @@ class Engine:
                 self.log_message(pid, "ken", summary[:4000], run=rid, run_title=run["title"], run_status=status,
                                  **(display if status == "done" and len(summary) <= 4000 else {}))
 
+    # A background job can't send a file: nothing it writes is shown to them, and the outbox empties only after a chat
+    # reply, so a job that used it would deliver a file at some other message, before Ken has said what it is (or
+    # after the job failed). Each job gets a folder of its own for what they should receive instead. When it ends, Ken
+    # is told exactly which files are in it and sends them the usual way, with the result.
+    def job_files_dir(self, rid: str) -> Path:
+        return self.home_cwd / "job-files" / rid
+
+    def job_files(self, rid: str, most: int = 20) -> list[str]:
+        """The files a job left for them, as full paths."""
+        d = self.job_files_dir(rid)
+        try:
+            found = sorted(p for p in d.rglob("*") if p.is_file() and not p.name.startswith("."))
+        except OSError:
+            return []
+        return [str(p) for p in found[:most]]
+
     def _whole_report(self, rid: str, report: str, cwd: Path) -> str:
         """A job's report as it's kept and handed on: whole up to RUN_REPORT_MAX. A longer one is saved whole in the
         job's working folder, and what's handed on is its start, cut at the end of a line, and where the rest is."""
@@ -3108,12 +3126,14 @@ class Engine:
         async def listener(t: str) -> None:
             heard.append(t)
 
-        ok = False
+        ok, left = False, self.job_files(run["id"])
         try:
             ok = await self.send_message(HOME, "", log_user=False, via="background", listener=listener, prompt=(
                 f'(Your background job "{run["title"]}" {"finished" if status == "done" else "did not finish"}. Its report:\n'
-                f"{summary}\n\nTell them the result now in a short message, with links, and send any files "
-                "they'd want as you normally do. Don't redo the work.)"))
+                f"{summary}\n\n" + ("It left these files for them:\n" + "\n".join(left) + "\n\n" if left else "")
+                + "Tell them the result now in a short message, with links, and send any files "
+                + ("they'd want as you normally do" if not left or status != "done" else
+                   "it left for them as you normally do, with any others they'd want") + ". Don't redo the work.)"))
         except asyncio.CancelledError:
             raise  # Ken is shutting down: the turn is picked up again when it starts (resume_interrupted)
         except Exception as e:
@@ -3123,7 +3143,7 @@ class Engine:
         title = self._CARRIED.sub("", run["title"])  # the job they know, not its third run
         if status == "done":
             started = self._run_row(run["id"])["started"]
-            made = self.made_since(started) if started else []
+            made = left or (self.made_since(started) if started else [])
             text = f'✓ Your background job "{title}" is done.' + (
                 "\nIt made: " + ", ".join(f"`{p}`" for p in made) if made else "") + "\nAsk me if you want the details."
         else:
