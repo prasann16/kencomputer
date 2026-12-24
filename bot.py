@@ -254,6 +254,9 @@ def browser_command() -> dict:
             return {}
         args = ["--headless", "--isolated", f"--executablePath={chromium}", "--chromeArg=--no-sandbox",
                 "--chromeArg=--disable-dev-shm-usage"]
+    # The server only uploads and saves files inside folders it's told about (just the temp folder otherwise),
+    # and what people ask Ken to attach lives in their home folder.
+    args.append(f"--workspace={Path.home()}")
     node, script = os.environ.get("KEN_NODE"), os.environ.get("KEN_BROWSER_MCP")
     if node and script and Path(script).exists():
         return {"browser": {"type": "stdio", "command": node, "args": [script, *args], "env": {**env, "ELECTRON_RUN_AS_NODE": "1"}}}
