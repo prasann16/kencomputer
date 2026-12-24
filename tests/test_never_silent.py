@@ -95,6 +95,46 @@ async def test_a_report_that_works_is_the_only_message(engine):
     assert ken_lines(engine) == ["did it"]
 
 
+async def test_a_long_report_reaches_ken_whole(engine, monkeypatch):
+    """It was cut at 4,000 characters in the middle of a sentence, so Ken told them half and never saw the file
+    paths at the end."""
+    report = "\n".join(f"{i}. Found a lead worth a look, with a few words on why." for i in range(180)) + "\nSaved in /work/leads.md"
+    assert 4000 < len(report) < engine_mod.RUN_REPORT_MAX
+    heard = []
+
+    async def behave(prompt, on_text):
+        if prompt.startswith("find"):
+            return report
+        heard.append(prompt)
+    brain_that(monkeypatch, behave)
+    run = engine.start_run(HOME, "Leads", "find leads", source="ken")
+    await all_done(engine)
+    assert report in heard[0] and "The report stops here" not in heard[0]
+    assert engine._run_row(run["id"])["summary"] == report
+    assert not (engine.home_cwd / "job-reports").exists()
+
+
+async def test_a_report_too_long_to_hand_on_is_saved_whole_and_says_where(engine, monkeypatch):
+    report = "\n".join(f"{i}. Found a lead worth a look, with a few words on why." for i in range(900)) + "\nSaved in /work/leads.md"
+    assert len(report) > engine_mod.RUN_REPORT_MAX
+    heard = []
+
+    async def behave(prompt, on_text):
+        if prompt.startswith("find"):
+            return report
+        heard.append(prompt)
+    brain_that(monkeypatch, behave)
+    run = engine.start_run(HOME, "Leads", "find leads", source="ken")
+    await all_done(engine)
+    saved = engine.home_cwd / "job-reports" / f'{run["id"]}.md'
+    assert saved.read_text() == report  # nothing is lost
+    told = heard[0].split("Its report:\n")[1].split("\n\nTell them")[0]
+    head, note = told.split("\n\n(The report stops here")
+    assert report.startswith(head) and head.endswith("why.") and len(head) <= engine_mod.RUN_REPORT_MAX  # cut at a line's end
+    assert str(saved) in note and f"{len(report):,} characters" in note
+    assert str(saved) in engine._run_row(run["id"])["summary"]  # asked later, Ken still finds the whole report
+
+
 # ---- B: a big job carries on past the one-hour limit, a couple of times at most
 
 async def test_a_job_cut_off_by_the_time_limit_carries_on_from_its_files(engine, monkeypatch):

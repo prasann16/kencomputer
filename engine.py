@@ -125,6 +125,10 @@ CREDIT_MODELS = ("claude-haiku-5-5",)
 # seconds while one waits), and stop after an hour at most each.
 ROOM_CHECK = 5
 RUN_LIMIT = 60 * 60
+# How much of a background job's report is handed on as it is. It used to be cut at 4,000 characters, silently, in the
+# middle of a sentence: Ken told them half the result and lost the file paths at the end. A longer one is saved whole
+# in the job's working folder and handed on as its start plus where the rest is (_whole_report).
+RUN_REPORT_MAX = 20_000
 # A chat reply still going after this long carries on as a background job: its pill shows, and the chat is free for the
 # next message (answered on the side, _reply_aside) while it works. A timer on the whole reply, not a rule for Ken: many
 # short steps (web searches) kept the chat busy for minutes (owner, 2026-12-02).
@@ -3021,8 +3025,9 @@ class Engine:
             restarted = status == "stopped" and row["status"] != "stopped" and self.stopping  # Ken shut down under it, not them
             if row["status"] == "stopped":
                 status = "stopped"
+            summary = self._whole_report(rid, summary, cwd)
             self._set_run(rid, status=status, finished=row["finished"] if status == "stopped" and row["finished"] else time.time(),
-                          summary=summary[:4000], activity="")
+                          summary=summary, activity="")
             if restarted:  # say so where they asked, as a stop by them would: a job never just vanishes
                 title = self._CARRIED.sub("", run["title"])
                 self.log_message(pid, "ken", f'■ Ken restarted, which stopped the background job "{title}". Ask me to carry on and I\'ll pick up from there.',
@@ -3042,6 +3047,27 @@ class Engine:
             elif status != "stopped":
                 self.log_message(pid, "ken", summary[:4000], run=rid, run_title=run["title"], run_status=status,
                                  **(display if status == "done" and len(summary) <= 4000 else {}))
+
+    def _whole_report(self, rid: str, report: str, cwd: Path) -> str:
+        """A job's report as it's kept and handed on: whole up to RUN_REPORT_MAX. A longer one is saved whole in the
+        job's working folder, and what's handed on is its start, cut at the end of a line, and where the rest is."""
+        if len(report) <= RUN_REPORT_MAX:
+            return report
+        head = report[:RUN_REPORT_MAX]
+        for end in ("\n", ". "):  # the end of a line, or failing that of a sentence
+            if (cut := head.rfind(end)) > RUN_REPORT_MAX // 2:
+                head = head[:cut + 1]
+                break
+        path = Path(cwd) / "job-reports" / f"{rid}.md"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(report, encoding="utf-8")
+            where = f"The whole report is saved at {path}: read the rest there before telling anyone the result."
+        except OSError as e:
+            log.warning("saving the full report of run %s failed: %s", rid, e)
+            where = "The rest couldn't be saved, so say that the end of the report is missing."
+        return (f"{head.rstrip()}\n\n(The report stops here: it was {len(report):,} characters long and this is the first "
+                f"{len(head.rstrip()):,}. {where})")
 
     # A job cut off by the one-hour limit is usually just a big job (a month of posts), not a broken one: it carries on
     # in a fresh run from what it already made, up to this many times, before Ken tells them it didn't finish.
@@ -3086,7 +3112,7 @@ class Engine:
         try:
             ok = await self.send_message(HOME, "", log_user=False, via="background", listener=listener, prompt=(
                 f'(Your background job "{run["title"]}" {"finished" if status == "done" else "did not finish"}. Its report:\n'
-                f"{summary[:4000]}\n\nTell them the result now in a short message, with links, and send any files "
+                f"{summary}\n\nTell them the result now in a short message, with links, and send any files "
                 "they'd want as you normally do. Don't redo the work.)"))
         except asyncio.CancelledError:
             raise  # Ken is shutting down: the turn is picked up again when it starts (resume_interrupted)
