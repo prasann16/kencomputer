@@ -125,6 +125,8 @@ CREDIT_MODELS = ("claude-haiku-5-5",)
 # seconds while one waits), and stop after an hour at most each.
 ROOM_CHECK = 5
 RUN_LIMIT = 60 * 60
+TELL_LIMIT = 20  # notes Ken can add to one background job, each up to TELL_CHARS: a job that needs more needs a new brief
+TELL_CHARS = 4000
 # A chat reply still going after this long carries on as a background job: its pill shows, and the chat is free for the
 # next message (answered on the side, _reply_aside) while it works. A timer on the whole reply, not a rule for Ken: many
 # short steps (web searches) kept the chat busy for minutes (owner, 2026-12-02).
@@ -626,6 +628,7 @@ class Engine:
         self._booted = time.time()  # turns started after this belong to this run, never "cut off by a restart"
         self.run_tasks: dict[str, asyncio.Task] = {}
         self.run_sessions: dict[str, object] = {}
+        self.run_notes: dict[str, list[str]] = {}  # running job → what Ken added that it hasn't been given yet
         self._aside: dict[str, list[str]] = {}  # answered on the side while the chat was busy, for the chat to hear next
         self.queued: dict[str, list[int]] = {}  # chat → their messages Ken hasn't read yet: it was busy when they came
         self._answering: dict[str, list[asyncio.Event]] = {}  # chat → side answers being written now (set one to stop it)
@@ -1298,7 +1301,8 @@ class Engine:
             "conversation that matters. When it finishes, its report comes back to you as a message; tell them the result "
             "then. As many run at once as this computer has room for, and the rest wait their turn; each stops after an hour. Running jobs are "
             f'listed in the line at the top of each message, with how long each has run and its latest steps; to stop one, write {{"type": "stop", "run": "<id>"}} there '
-            f"too. A job's id is also written, a second or two after you ask for it, to {self.requests_dir}/started/<your file's name>. Quick things, and anything that needs their answers along the way, you do yourself, here.\n"
+            f'too; to correct or add to one while it works, {{"type": "tell", "run": "<id>", "text": "..."}}: it reads the note at once and '
+            f"carries on (if the job has already ended, {self.requests_dir}/rejected/<your file's name>.error.txt says so). A job's id is also written, a second or two after you ask for it, to {self.requests_dir}/started/<your file's name>. Quick things, and anything that needs their answers along the way, you do yourself, here.\n"
         )
         return background + (
             f"FEEDBACK FOR THE PEOPLE WHO MAKE KEN: when they want to tell the Ken team something (a bug, an idea, a "
@@ -2831,6 +2835,9 @@ class Engine:
         if kind == "stop":
             self._bg.append(asyncio.create_task(self.stop_run(str(req.get("run", "")), by="Ken")))
             return
+        if kind == "tell":
+            self.tell_run(str(req.get("run", "")), str(req.get("text", "")))
+            return
         if kind == "message":  # Ken passing something on: it lands in the agent's chat, and a line here opens it
             aid = self.find_agent(str(req.get("agent", "")))
             text = str(req.get("text", "")).strip()
@@ -3001,11 +3008,13 @@ class Engine:
                 self.emit("run.tool", project=pid, run=rid, text=line)
 
             status, summary, began, reason, out_of_time = "failed", "", time.monotonic(), "", False
+            left = lambda: max(0.0, RUN_LIMIT - (time.monotonic() - began))  # one limit for the whole job, however many asks
+            run = self._run_row(rid)  # the brief as it is now: what Ken added while the job waited is already in it
             try:
                 backend, done = self.backend(pid), []
                 try:
                     final = await asyncio.wait_for(until_idle(session, session.ask(
-                        run["prompt"], lambda t: _note(done, t, on_text), lambda t: _note(done, t, on_tool))), RUN_LIMIT)
+                        run["prompt"], lambda t: _note(done, t, on_text), lambda t: _note(done, t, on_tool))), left())
                 except Exception as e:
                     if (isinstance(e, asyncio.TimeoutError) and not isinstance(e, NoAnswer)) or not (switched := self.switch_to_credits(pid)):
                         raise
@@ -3013,7 +3022,12 @@ class Engine:
                     session = await self._on_credits(session, pid, "background", backend, new, done)
                     self.run_sessions[rid] = session
                     final = await asyncio.wait_for(until_idle(session, session.ask(
-                        self._ask_on_credits(run["prompt"], backend, pid, done), on_text, on_tool)), RUN_LIMIT)
+                        self._ask_on_credits(run["prompt"], backend, pid, done), on_text, on_tool)), left())
+                # What Ken added that couldn't join the work under way (the job was between steps, or its AI takes
+                # nothing mid-turn) is read now, in the same conversation, before the job counts as finished.
+                while self._run_row(rid)["status"] == "running" and (notes := self.run_notes.pop(rid, None)):
+                    final = await asyncio.wait_for(until_idle(session, session.ask(
+                        self._told(notes), on_text, on_tool)), left()) or final
                 status = "done"
                 summary, display = self._reply(pid, (final or last or "Finished.").strip())
             except asyncio.CancelledError:
@@ -3028,13 +3042,15 @@ class Engine:
                     reason = "It hit the one-hour limit." if out_of_time else "Ken went quiet for 45 minutes."
                     summary = ("Stopped: it hit the one-hour limit." if out_of_time else "Stopped: Ken went quiet for 45 minutes.") + (f" Last thing it said: {last.strip()[:1500]}" if last.strip() else "")
             finally:
-                self.run_sessions.pop(rid, None)
+                self.run_sessions.pop(rid, None)  # from here a note for this job is refused, never taken and dropped
+                self.run_notes.pop(rid, None)
                 self.record_usage(session, pid, "background")
                 try:
                     await session.close()
                 except Exception:
                     pass
             row = self._run_row(rid)
+            run["prompt"] = row["prompt"]  # with what Ken added on the way: a job that carries on keeps it
             restarted = status == "stopped" and row["status"] != "stopped" and self.stopping  # Ken shut down under it, not them
             if row["status"] == "stopped":
                 status = "stopped"
@@ -3077,7 +3093,8 @@ class Engine:
         if done >= self.CARRY_ONS:
             return False
         base = self._CARRIED.sub("", run["title"])[:100]
-        brief = run["prompt"].split(self._CARRY_NOTE)[0]
+        brief, _, rest = run["prompt"].partition(self._CARRY_NOTE)
+        brief += rest[rest.index(self._TOLD):] if self._TOLD in rest else ""  # what Ken added during a later hour
         cwd = self.home_cwd if run["project"] == HOME else self.workdir(self.get_agent(run["project"]))
         prompt = (f"{brief}{self._CARRY_NOTE} and was cut off by the time limit before it finished. "
                   + (f"The last thing it said was:\n{last.strip()[:1500]}\n\n" if last.strip() else "")
@@ -3257,6 +3274,71 @@ class Engine:
             if not auto_credits():  # and the switch there that carries on by itself next time
                 msg += " Or turn on \"Keep going on Ken AI credits\" there, so next time I carry on by myself."
         return msg, action
+
+    # ---- a note from Ken to a job that's already going: a correction, or something they said after it started ----
+    _TOLD = "\n\n(Ken, who handed you this job, added later:\n"
+
+    @staticmethod
+    def _told(notes: list[str]) -> str:
+        return ("(From Ken, who handed you this job, while you work:)\n" + "\n\n".join(notes) + "\n(Take it into account "
+                "and carry on from where you were; don't start over. Your report at the end is still for Ken: say there "
+                "what you changed because of this.)")
+
+    def tell_run(self, rid: str, text: str) -> None:
+        """Give a background job a note from the chat that started it. A job still waiting gets it in its brief. A
+        running one reads it at once, in the turn it's working on, and carries on; when its AI can't take a message
+        mid-turn, it reads it as soon as that turn ends, before the job counts as finished. Raises ValueError, in
+        words Ken can act on, when the note can't reach the job."""
+        text = text.strip()[:TELL_CHARS]
+        if not text:
+            raise ValueError("a note for a background job needs some text")
+        try:
+            run = self._run_row(rid)
+        except KeyError:
+            raise ValueError(f"there is no background job with the id {rid!r}: the note reached nobody. The ids of running "
+                             "jobs are in the line at the top of each message") from None
+        title = run["title"]
+        if run["status"] not in ("queued", "running"):
+            raise ValueError(f'the background job "{title}" ({rid}) has already ended ({run["status"]}), so the note did not '
+                             "reach it. Start a new job with the change in its brief")
+        if run["status"] == "running" and rid not in self.run_sessions:
+            # It is ending this second, or it's a chat reply that became a job: that one is told in its own chat.
+            raise ValueError(f'the background job "{title}" ({rid}) can\'t take a note: it is just finishing, or it is a '
+                             "chat reply that carried on in the background (message that chat instead)")
+        if run["prompt"].count(self._TOLD) >= TELL_LIMIT:
+            raise ValueError(f'the background job "{title}" ({rid}) already got {TELL_LIMIT} notes. Stop it and start a '
+                             "new one with a brief that says what's wanted")
+        # Kept with the brief: a waiting job starts with it, and a job that carries on after the hour still has it.
+        self._set_run(rid, prompt=run["prompt"] + self._TOLD + text + ")")
+        line = "Ken added: " + " ".join(text.split())[:120]
+        self._set_run(rid, activity=line)
+        self.emit("run.tool", project=run["project"], run=rid, text=line)  # on the job's pill: they see what changed
+        if run["status"] == "running":
+            self.run_notes.setdefault(rid, []).append(text)
+            self._bg.append(asyncio.create_task(self._pass_notes(rid)))
+
+    async def _pass_notes(self, rid: str) -> None:
+        """Put the notes waiting for a running job into the turn it's working on, and have it read them now. Notes
+        that can't join (no turn under way, or an AI that takes nothing mid-turn) stay waiting: the job reads them
+        when its turn ends. A note is only dropped from the waiting list once the AI has it, so the worst case is a
+        note read twice, never one lost."""
+        session, notes = self.run_sessions.get(rid), self.run_notes.get(rid)
+        if session is None or not notes:
+            return
+        batch = notes[:]
+        try:
+            if not await session.steer(self._told(batch)):
+                return
+        except Exception as e:
+            log.warning("note to run %s couldn't join its turn: %s", rid, e)
+            return
+        for n in batch:
+            if n in notes:
+                notes.remove(n)
+        try:
+            await session.read_now()  # Claude Code reads a waiting message at its next step: make that now
+        except Exception as e:
+            log.warning("run %s didn't read its note at once: %s", rid, e)
 
     async def stop_run(self, rid: str, by: str = "") -> None:
         run = self._run_row(rid)
