@@ -14,8 +14,9 @@ class SharedServer:
     It's for the browser: Chrome asks the user to allow each new connection, so one server that
     stays connected means one "Allow" per Chrome restart instead of one per chat."""
 
-    def __init__(self, command: str, args: list, env: dict | None = None):
+    def __init__(self, command: str, args: list, env: dict | None = None, prepare=None):
         self.argv, self.env = [command, *args], env or {}
+        self.prepare = prepare  # asked before each call: gets the browser ready, returns the arguments to use now
         self.proc = self.info = None
         self.pending: dict[int, asyncio.Future] = {}
         self.ids = 0
@@ -50,6 +51,12 @@ class SharedServer:
     async def ready(self) -> dict:
         """Start the server if it isn't running (first use, or it stopped) and return its hello."""
         async with self.starting:
+            if self.prepare and (args := await asyncio.to_thread(self.prepare)) and [self.argv[0], *args] != self.argv:
+                # A different way to reach the browser (Ken's own Chrome came up, or went): start again with it.
+                self.argv = [self.argv[0], *args]
+                if self.proc is not None and self.proc.returncode is None:
+                    self.proc.terminate()
+                    await self.proc.wait()
             if self.proc is None or self.proc.returncode is not None:
                 self.proc = await asyncio.create_subprocess_exec(
                     *self.argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

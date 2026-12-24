@@ -531,6 +531,10 @@ def chrome_connected() -> bool:
     off (a restart does), so knock on the port rather than trust the file."""
     import socket
 
+    import own_chrome
+
+    if url := own_chrome.setting()[0]:  # Ken's own Chrome window: it listens at an address, with no port file of theirs
+        return own_chrome.listening(url)
     try:
         port = int((chrome_profile() / "DevToolsActivePort").read_text().split()[0])
         with socket.create_connection(("127.0.0.1", port), timeout=0.3):

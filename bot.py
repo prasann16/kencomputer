@@ -178,6 +178,7 @@ from web import DOWNLOADS, UPLOADS, WebApp, share_download, use_ai
 from connections import Connections
 from onboarding import (Onboarding, CodexOnboarding, BrainOnboarding, drop_env, included_ai_in_use, included_ai_key,
                         included_ai_model, own_claude, save_env, use_included_ai, voice_installed)
+import own_chrome
 from ken_mcp import SharedServer, external_server, media_server
 from voice import ready as voice_ready, transcribe, warmup as warmup_voice
 import video
@@ -246,7 +247,8 @@ def browser_command() -> dict:
     import shutil
 
     env = {"CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1", "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"}
-    args = ["--autoConnect"]
+    # Their everyday Chrome, or (opted in, own_chrome.py) a Chrome with its own profile that never asks to allow Ken.
+    args = own_chrome.connect_args()
     if os.environ.get("KEN_PLATFORM"):
         # A computer in the cloud has no Chrome of theirs: Ken's own headless Chromium, if this plan has one.
         chromium = os.environ.get("KEN_CHROMIUM", "")
@@ -263,6 +265,13 @@ def browser_command() -> dict:
     if shutil.which("npx"):
         return {"browser": {"type": "stdio", "command": shutil.which("npx"), "args": ["-y", "chrome-devtools-mcp@1.10.1", *args], "env": env}}
     return {}
+
+
+def own_chrome_args() -> list | None:
+    """Before each browser call when Ken has its own Chrome: start it again if it's gone, and say how to reach it
+    now (by address, or their everyday Chrome if it wouldn't start)."""
+    own_chrome.ensure()
+    return (browser_command().get("browser") or {}).get("args")
 
 
 def apps_mcp() -> dict:
@@ -384,6 +393,16 @@ BROWSER_PROMPT = (
     "Before you post, send, buy, or change an account setting, show them exactly what you'll do and wait "
     "for a yes. If the browser tools can't reach Chrome, it isn't connected. Tell them in one line: Settings → Tools → Chrome → Connect, then switch on “Allow remote "
     "debugging” in the Chrome page that opens. Say you'll carry on once it's connected."
+)
+
+OWN_CHROME_PROMPT = (
+    "BROWSER: the `browser` tools drive your own Chrome window on this computer (a separate Chrome profile kept "
+    "for you, not their everyday one): open pages, read them, click, type, take screenshots. It is signed in "
+    "only to the sites they signed in to in that window. If a site you need isn't signed in, don't type "
+    "passwords yourself: ask them to sign in once in Ken's Chrome window (at the computer or over screen "
+    "sharing); it stays signed in after that. Before you post, send, buy, or change an account setting, show "
+    "them exactly what you'll do and wait for a yes. If the browser tools can't reach Chrome, say so plainly "
+    "and that you'll try again: you start that Chrome yourself."
 )
 
 # Email and calendars; connecting or disconnecting reopens sessions so they get the right tools.
@@ -1067,7 +1086,8 @@ def where_facts() -> dict:
         "app": kind != "server",  # the Ken app (on this computer, or in their browser for one in the cloud)
         "mac_app": kind == "mac" and bool(os.environ.get("KEN_APP_VERSION")),
         "keep_awake": kind == "mac",  # coffee: only a Mac can be kept awake (coffee())
-        "browser": ("theirs" if own else "own") if browser_mcp() else "",  # their Chrome, or Ken's own headless one
+        # their Chrome, a Chrome window of Ken's own on their computer (own_chrome.py), or Ken's own headless one
+        "browser": (("kens" if own_chrome.setting()[0] else "theirs") if own else "own") if browser_mcp() else "",
         "telegram": bool(ALLOWED_USER_ID),
         "voice": voice_available(),
     }
@@ -1150,7 +1170,7 @@ def where_you_are(f: dict | None = None) -> str:
 
 def browser_prompt() -> str:
     """Their own Chrome on their computer; Ken's own browser on a computer in the cloud."""
-    return {"theirs": BROWSER_PROMPT, "own": HEADLESS_BROWSER_PROMPT}.get(where_facts()["browser"], "")
+    return {"theirs": BROWSER_PROMPT, "kens": OWN_CHROME_PROMPT, "own": HEADLESS_BROWSER_PROMPT}.get(where_facts()["browser"], "")
 
 
 def agent_tools_prompt(only) -> str:
@@ -2752,8 +2772,11 @@ async def start_engine() -> WebApp | None:
     ACCOUNTS = setup
     ENGINE.forget_dead_claude = setup.providers["claude"].forget_if_dead
     use_signed_in_account()
+    if own_chrome.setting()[0]:
+        # Ken's own Chrome (opt-in): have it open now, so it's there to sign in to and after a restart of the computer.
+        APP_TASKS.add(asyncio.create_task(asyncio.to_thread(own_chrome.ensure)))
     browser = browser_command().get("browser")
-    shared = {"browser": SharedServer(browser["command"], browser["args"], browser.get("env"))} if browser else {}
+    shared = {"browser": SharedServer(browser["command"], browser["args"], browser.get("env"), own_chrome_args if own_chrome.setting()[0] else None)} if browser else {}
     web_app = WebApp(ENGINE, KEN_HOME, RUNNING_REV, transcribe if voice_available() else None, COMMANDS, setup, CONNECTIONS, (list_jobs, set_job), PHONE, (privacy_status, set_privacy), shared, apply_onboarding)
     if os.environ.get("KEN_NOTIFY_URL"):
         task = asyncio.create_task(notify_app(web_app))
