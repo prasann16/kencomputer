@@ -342,7 +342,7 @@ function LibraryPhotos({ items }) {
     const full = index.get(it.id), pic = full ? (full.thumb || libraryPicture.get(full.id)) : null;
     return html`<button class="msg-photo" aria-label=${(it.kind === 'video' ? 'Video' : 'Photo') + (it.place ? ', ' + it.place : '')} onClick=${() => full && setOpen(known.indexOf(full))}>
       ${pic ? html`<img src=${pic} alt="" loading="lazy" onError=${refreshLibrary}/>` : it.kind === 'file' ? html`<span class="lib-file">${Glyph('file')}<small>${it.name}</small></span>` : ''}
-      ${it.kind === 'video' && full?.duration && html`<span class="lib-dur">${runtime(full.duration)}</span>`}
+      ${it.kind === 'video' && full?.duration > 0 && html`<span class="lib-dur">${runtime(full.duration)}</span>`}
       ${i === 3 && items.length > 4 && html`<span class="msg-more">+${items.length - 4}</span>`}</button>`;
   })}${open !== null && html`<${LibraryViewer} items=${known} at=${open} onAt=${setOpen} onClose=${() => setOpen(null)} onDownload=${(it) => { location.href = it.url + '?download'; }}/>`}</div>`;
 }
@@ -360,7 +360,7 @@ function LibraryPicker({ onPick, onClose }) {
     ${!list ? html`<p class="lib-note">Loading…</p>` : !all.length ? html`<p class="lib-note">Nothing in your Library yet. <a href="#/library" onClick=${onClose}>Add photos</a></p>`
       : html`<div class="lib-grid">${all.map((it) => { const on = picked.some((x) => x.id === it.id); return html`<button class=${'lib-tile' + (on ? ' picked' : '')} aria-pressed=${on} aria-label=${(it.kind === 'video' ? 'Video' : 'Photo') + ', ' + it.when} onClick=${() => toggle(it)}>
           ${(it.thumb || libraryPicture.get(it.id)) && html`<img src=${it.thumb || libraryPicture.get(it.id)} alt="" loading="lazy"/>`}
-          ${it.kind === 'video' && it.duration && html`<span class="lib-dur">${runtime(it.duration)}</span>`}
+          ${it.kind === 'video' && it.duration > 0 && html`<span class="lib-dur">${runtime(it.duration)}</span>`}
           <span class="lib-check" style="opacity:1">${on ? Icon.check : ''}</span></button>`; })}</div>`}
     <footer><button class="btn primary" disabled=${!picked.length} onClick=${() => onPick(picked)}>${picked.length ? `Add ${picked.length}` : 'Pick some'}</button></footer>
   </div></div>`;
@@ -487,7 +487,7 @@ function LibraryPage({ toast, show = 'all', onChanged }) {
         <div class="lib-grid">${g.items.map((it) => html`<button class=${'lib-tile' + (picked.has(it.id) ? ' picked' : '')} aria-label=${it.kind === 'file' ? it.name : `${it.kind === 'video' ? 'Video' : 'Photo'}, ${it.when}`}
             onClick=${() => (choosing ? toggle(it.id) : it.kind === 'file' ? download([it]) : setOpen(shown.indexOf(it)))}>
           ${pic(it) ? html`<img src=${pic(it)} alt="" loading="lazy"/>` : it.kind === 'file' ? html`<span class="lib-file">${Glyph('file')}<small>${it.name}</small></span>` : ''}
-          ${it.kind === 'video' && it.duration && html`<span class="lib-dur">${runtime(it.duration)}</span>`}
+          ${it.kind === 'video' && it.duration > 0 && html`<span class="lib-dur">${runtime(it.duration)}</span>`}
           ${it.source === 'ken' && html`<span class="lib-ken" title="Made by Ken">✦</span>`}
           <span class="lib-check" role="checkbox" aria-checked=${picked.has(it.id)} onClick=${(e) => { e.stopPropagation(); toggle(it.id); }}>${picked.has(it.id) ? Icon.check : ''}</span>
         </button>`)}</div></section>`; })}`}
@@ -1470,7 +1470,7 @@ function ChatPage({ pid, seenTs, chat, data, files, stream, activity, voice, toa
       <div class="thread conversation-thread">
         ${!chat && (loadError ? html`<p class="quiet-copy" role="alert">Couldn’t load your conversation. ${loadError} <button class="text-action" onClick=${onReload}>Try again</button></p>`
           : html`<div class="chat-skeleton" role="status" aria-label="Loading your conversation"><i class="you"></i><i class="ken"></i><i class="ken short"></i><i class="you short"></i><i class="ken"></i></div>`)}
-        ${chat && !messages.length && !busy && chat.cleared_at && html`<div class="chat-empty"><p>What can Ken take off your plate?</p>
+        ${chat && !messages.length && !busy && chat.cleared_at > 0 && html`<div class="chat-empty"><p>What can Ken take off your plate?</p>
           <div class="chat-examples">${examples.map((t) => html`<button class="btn sm" onClick=${() => { sent(); onSend(t, []).catch((e) => toast(e.message)); }}>${t}</button>`)}</div></div>`}
         ${timeline.map((item) => html`<div key=${item.key} data-key=${item.key}><${Safe} where="message">${item.el}<//></div>`)}
         ${!busy && failed && (last.action === 'credits' ? html`<${CreditChoices} onConnect=${onConnect} usage=${usage}/>` : html`<div class="msg-actions">${last.action === 'retry'
@@ -1720,7 +1720,7 @@ function ChatHeader({ onClear, clearing, model, catalog, onRuntime, changingBrai
     ${status && html`<span class="ken-status" role="status"><i></i>${status}${onRetry && html` · <button class="text-action" onClick=${onRetry}>Try again</button>`}</span>`}
     <div class="chat-tools">${!brain && !title && phone !== null && phone !== undefined && html`<${PhoneButton} linked=${phone} onOpen=${onPhone}/>`}
       ${!brain && html`<span class="chat-tools wide-only"><a class="clear-button chat-brain" href=${chatHref(pid, true)} title="Its goal, memory and files">Brain</a>${model && html`<${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/>`}${connected && html`<button class="clear-button" disabled=${clearing} title="Start a fresh conversation; keep memory and files" onClick=${onClear}>Clear</button>`}</span>`}
-      ${!brain && model?.ais?.length && html`<span class="narrow-only top-ai"><${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/></span>`}
+      ${!brain && model?.ais?.length > 0 && html`<span class="narrow-only top-ai"><${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/></span>`}
       <${ChatMenu} pid=${pid} brain=${brain} model=${model} catalog=${catalog} onRuntime=${onRuntime} changingBrain=${changingBrain} connected=${connected} onClear=${onClear} clearing=${clearing} onSettings=${onSettings} onPick=${title ? onProjectMenu : null}/><button class="clear-button wide-only" onClick=${onSettings}>Settings</button></div>
   </header>`;
 }
