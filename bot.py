@@ -162,6 +162,7 @@ import secrets
 import shutil
 import urllib.parse
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -1328,6 +1329,64 @@ def ai_question() -> str:
 FREE_REPLY = re.compile(r"\W*((try( it| me)?\s+)?free|(use\s+)?(ken\s+)?(ai\s+)?credits)\W*", re.I)
 
 
+NOW_BUTTON = "⏭ Stop and answer this now"
+_NOTES: set[asyncio.Task] = set()  # the waiting notes being sent or taken away, kept so they aren't dropped half-way
+
+
+def waiting_note(update: Update) -> Callable[[bool], None]:
+    """Their message came while Ken was busy and waits for its next step: a short note under it, with a button that
+    makes Ken stop what it's on and read it now (ENGINE.send_now). The note goes once Ken has read the message.
+    Doing nothing changes nothing: the message is read at Ken's next step, as before."""
+    shown: list[asyncio.Task] = []
+
+    async def show():
+        try:
+            return await update.effective_message.reply_text(
+                "⏳ Ken will read this at its next step.", do_quote=True, allow_sending_without_reply=True,
+                disable_notification=True,
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(NOW_BUTTON, callback_data="now:go")]]))
+        except Exception:
+            return None
+
+    async def hide(sent: asyncio.Task):
+        note = await sent
+        try:
+            if note is not None:
+                await note.delete()
+        except Exception:
+            pass
+
+    def waiting(on: bool) -> None:
+        if on:
+            shown.append(asyncio.create_task(show()))
+        elif not shown:
+            return
+        task = shown[-1] if on else asyncio.create_task(hide(shown.pop()))
+        _NOTES.add(task)
+        task.add_done_callback(_NOTES.discard)
+
+    return waiting
+
+
+async def on_now_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stop and answer this now: Ken stops what it's doing and reads the message that was waiting."""
+    q = update.callback_query
+    if q is None or q.from_user is None or q.from_user.id != ALLOWED_USER_ID:
+        return
+    if await ENGINE.send_now(HOME):
+        await q.answer("Stopping to read it now.")
+        try:
+            await q.edit_message_text("⏭ Reading it now.")  # the button goes; the note itself goes once it's read
+        except Exception:
+            pass
+        return
+    await q.answer("Ken has already read it.")
+    try:
+        await q.message.delete()
+    except Exception:
+        pass
+
+
 async def handle_prompt(update: Update, prompt: str, context: str = "", said: str | None = None,
                         files: list[str] | None = None) -> None:
     """Telegram is one more window onto Ken's one conversation (the same one the app shows).
@@ -1366,6 +1425,7 @@ async def handle_prompt(update: Update, prompt: str, context: str = "", said: st
         await ENGINE.send_message(
             HOME, prompt if said is None else said, files, log_user=shown, via="telegram", listener=deliver,
             prompt=context + prompt, origin=update.effective_message.message_id, steer=shown,
+            waiting=waiting_note(update) if shown else None,
         )
     finally:
         stop.set()
@@ -3585,6 +3645,7 @@ class Phone:
         app.add_handler(CallbackQueryHandler(on_model_pick, pattern=r"^model:"))
         app.add_handler(CallbackQueryHandler(on_approval_pick, pattern=r"^appr:"))
         app.add_handler(CallbackQueryHandler(on_kill_pick, pattern=r"^kill:"))
+        app.add_handler(CallbackQueryHandler(on_now_pick, pattern=r"^now:"))
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
         app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, on_voice))
         app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, on_photo))
