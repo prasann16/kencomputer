@@ -639,6 +639,7 @@ class Engine:
         # their results can quote it in Telegram instead of whatever the human said last.
         self.chat_origin: int | None = None
         self.origins: dict[str, int] = {}
+        self.run_models: dict[str, str] = {}  # the model a job asked for ("model" in its request), until it starts
 
     def configure_home(self, cwd: Path, system: Callable[[], str], project_system: Callable[[], str] | None = None) -> None:
         self.home_cwd = Path(cwd)
@@ -1299,7 +1300,9 @@ class Engine:
             f'{{"type": "run", "title": "a few words, maybe an emoji", "prompt": "the brief"}} into {self.requests_dir}/, '
             "then tell them in a line that it's running and they can keep talking to you. The job starts fresh and sees only "
             "the brief, so make it complete: what they want, the full paths of the files involved, and anything from this "
-            "conversation that matters. When it finishes, its report comes back to you as a message; tell them the result "
+            'conversation that matters. For long mechanical work (searching, scraping, converting files) you may add '
+            '"model" with a cheaper one from your list of available models; leave it out for anything that needs judgement. '
+            "When it finishes, its report comes back to you as a message; tell them the result "
             "then. As many run at once as this computer has room for, and the rest wait their turn; each stops after an hour. Running jobs are "
             f'listed in the line at the top of each message, with how long each has run and its latest steps; to stop one, write {{"type": "stop", "run": "<id>"}} there '
             f"too. A job's id is also written, a second or two after you ask for it, to {self.requests_dir}/started/<your file's name>. Quick things, and anything that needs their answers along the way, you do yourself, here.\n"
@@ -2869,7 +2872,7 @@ class Engine:
             if pid == HOME and waiting >= 2 * (os.cpu_count() or 1):
                 raise ValueError("too many background jobs waiting already")
             return self.start_run(pid, str(req.get("title") or "Task")[:120], str(req["prompt"]),
-                                  source="ken" if pid == HOME else "agent")
+                                  source="ken" if pid == HOME else "agent", model=str(req.get("model") or ""))
         elif kind == "approval":
             self.create_approval(pid, str(req.get("kind", "other")), str(req["title"]), str(req.get("body", "")), str(req.get("next", "")))
         else:
@@ -2902,7 +2905,10 @@ class Engine:
         args.append(limit)
         return [dict(r) for r in self.db.execute(q, args).fetchall()]
 
-    def start_run(self, pid: str, title: str, prompt: str, source: str = "you", origin: int | None = None) -> dict:
+    def start_run(self, pid: str, title: str, prompt: str, source: str = "you", origin: int | None = None,
+                  model: str = "") -> dict:
+        """`model`: run this one job on another of the account's models (a cheaper one for long mechanical work). The
+        chat's own model is left as it is; a model the account doesn't offer falls back to the chat's (_run_model)."""
         if pid != HOME:
             self.get_agent(pid)
         if self.is_off():
@@ -2910,6 +2916,8 @@ class Engine:
         rid = uuid.uuid4().hex[:10]
         if origin or self.chat_origin:
             self.origins[rid] = origin or self.chat_origin
+        if model.strip():
+            self.run_models[rid] = model.strip()[:500]
         self.db.execute(
             "INSERT INTO runs (id, project, title, prompt, source, status, created, activity) VALUES (?,?,?,?,?,?,?,?)",
             (rid, pid, title.strip()[:120] or "Task", prompt, source, "queued", time.time(), "waiting to start"),
@@ -2917,6 +2925,20 @@ class Engine:
         self.emit("run.created", project=pid, run=rid, title=title)
         self.run_tasks[rid] = asyncio.create_task(self._execute(rid))
         return self._run_row(rid)
+
+    async def _run_model(self, pid: str, asked: str) -> tuple[str, str]:
+        """The model a job that asked for one runs on, and a line to show when it can't have it. Only a model the
+        account offers now (the model menu's list) is used; anything else runs on the chat's model, never fails."""
+        if not asked or asked == self.model_for(pid):
+            return "", ""
+        try:
+            choices = await self.model_choices(self.backend(pid)) if self.model_choices else []
+        except Exception as e:
+            log.warning("couldn't list models for a job: %s", e)
+            choices = []
+        if asked in choices:
+            return asked, ""
+        return "", f"Model {asked[:80]} isn't available, using {self.model_for(pid) or 'the usual one'}"
 
     def _set_run(self, rid: str, **fields) -> None:
         cols = ", ".join(f"{k}=?" for k in fields)
@@ -2959,11 +2981,25 @@ class Engine:
     async def _execute_run(self, rid: str) -> None:
         run = self._run_row(rid)
         pid = run["project"]
+        asked = self.run_models.pop(rid, "")
         async with self._room(rid):
             if self._run_row(rid)["status"] == "stopped":
                 return
             self._set_run(rid, status="running", started=time.time(), activity="starting")
-            self.emit("run.started", project=pid, run=rid)
+            picked, fell_back = await self._run_model(pid, asked)
+            if self._run_row(rid)["status"] == "stopped":
+                return
+
+            def model() -> str:  # this job's own model; Ken AI credits (a switch mid-job too) keep to their models
+                on_credits = self.credits_model and self.credits_model(self.backend(pid))
+                return picked if picked and (not on_credits or picked in CREDIT_MODELS) else self.model_for(pid)
+
+            # "model": what this job runs on ("" is the AI's own default), for screens to show next to it.
+            self.emit("run.started", project=pid, run=rid, model=model(), **({"asked": asked} if fell_back else {}))
+            if fell_back:
+                log.info("run %s: %s", rid, fell_back)
+                self._set_run(rid, activity=fell_back)
+                self.emit("run.tool", project=pid, run=rid, text=fell_back)
             cwd = self.home_cwd if pid == HOME else self.workdir(self.get_agent(pid))
             self.sync_skills()
             if self.brain_for(pid).name == "codex":
@@ -2986,7 +3022,7 @@ class Engine:
                 cwd=str(cwd),
                 resume=resume,
                 system=lambda: self.system(pid) + note,
-                model_fn=lambda: self.model_for(pid),
+                model_fn=model,
                 mcp_fn=lambda: self.agent_tools(pid),
                 env_fn=lambda: self._session_env(pid, job=True),
             )
@@ -3052,7 +3088,7 @@ class Engine:
                 self.log_message(pid, "ken", f'■ Ken restarted, which stopped the background job "{title}". Ask me to carry on and I\'ll pick up from there.',
                                  **({"via": "background"} if pid == HOME else {"run": rid, "run_title": run["title"], "run_status": "stopped"}))
             origin = self.origins.pop(rid, None)
-            carried = status != "stopped" and out_of_time and self._carry_on(run, last, origin)
+            carried = status != "stopped" and out_of_time and self._carry_on(run, last, origin, picked)
             # A run that carries on isn't a failure to them: screens and the phone don't show it as one.
             self.emit("run.finished", project=pid, run=rid, status=status, title=run["title"], summary=summary[:600],
                       origin=origin, **({"continued": True} if carried else {}))
@@ -3115,7 +3151,7 @@ class Engine:
         m = self._CARRIED.search(title)
         return int(m.group(1) or 1) if m else 0
 
-    def _carry_on(self, run: dict, last: str, origin: int | None) -> bool:
+    def _carry_on(self, run: dict, last: str, origin: int | None, model: str = "") -> bool:
         """Start the next run of a job that hit the time limit. False when it has carried on enough already."""
         done = self._carried(run["title"])
         if done >= self.CARRY_ONS:
@@ -3129,7 +3165,7 @@ class Engine:
                   "already there and build on it. Don't start over.)")
         try:
             self.start_run(run["project"], base + (" (continued)" if not done else f" (continued {done + 1})"), prompt,
-                           source=run["source"], origin=origin)
+                           source=run["source"], origin=origin, model=model)
         except Exception as e:
             log.warning("couldn't carry on with run %s: %s", run["id"], e)
             return False
