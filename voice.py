@@ -1,7 +1,10 @@
 """Shared local speech transcription for Telegram and desktop."""
+import importlib.util
 import json
 import logging
 import os
+import platform
+import sys
 import threading
 import time
 from pathlib import Path
@@ -13,6 +16,161 @@ _model = None
 _lock = threading.RLock()
 SURE = 0.6  # below this the language guess is noise
 FALLBACK = os.environ.get("KEN_VOICE_LANGUAGE", "en")
+# One guess at a time, not five side by side: about a third faster on a long note for 0.4 points of accuracy.
+BEAM = 1
+# The same Whisper small, as Apple GPU (MLX) weights: about 4x faster than the CPU on an Apple Silicon Mac.
+MLX_REPO = "mlx-community/whisper-small-mlx"
+MLX_MB = 481
+MLX_FILES = ["config.json", "weights.npz"]
+MLX_MIN_MEMORY = 15 * 2**30  # it holds about 1 GB more than the CPU model: Macs with 16 GB and up
+MLX_CACHE = 256 * 2**20  # MLX keeps freed GPU memory to reuse; unbounded, that grew past 2 GB
+_fast = None  # the MLX model's folder, once it's loaded
+_fast_off = False  # it failed here: the CPU model for the rest of this run
+_pool = None
+
+
+def pinned() -> str | None:
+    """KEN_VOICE_DETECT=0 skips the language guess (a third of a short note's time on the CPU): every note is taken
+    as KEN_VOICE_LANGUAGE, English unless set. Only for someone who speaks one language to Ken; the guess stays on
+    otherwise, since KEN_VOICE_LANGUAGE alone has always meant "when unsure", and people who set it mix languages."""
+    return FALLBACK if os.environ.get("KEN_VOICE_DETECT") == "0" else None
+
+
+def _cpu_folder() -> Path:
+    from huggingface_hub.constants import HF_HUB_CACHE
+    return Path(HF_HUB_CACHE) / f"models--Systran--faster-whisper-{os.environ.get('WHISPER_MODEL', 'small')}"
+
+
+def fast_wanted() -> bool:
+    """The Apple GPU model: Apple Silicon, enough memory, the default model, mlx-whisper in this build.
+    KEN_VOICE_MLX=0 turns it off, =1 skips the memory check."""
+    switch = os.environ.get("KEN_VOICE_MLX", "")
+    if switch == "0" or _fast_off or sys.platform != "darwin" or platform.machine() != "arm64":
+        return False
+    if os.environ.get("WHISPER_MODEL", "small") != "small" or importlib.util.find_spec("mlx_whisper") is None:
+        return False
+    return switch == "1" or (_memory() >= MLX_MIN_MEMORY and _tries() < 2)
+
+
+def _memory() -> int:
+    return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+
+
+def _trying() -> Path:
+    # Counts loads that never finished. A GPU fault ends the whole engine, with nothing to catch, so the
+    # only way to fall back from one is to see, after the restart, that the last tries didn't come back.
+    return Path(os.environ.get("KEN_HOME") or Path.home() / ".ken") / "voice-mlx-trying"
+
+
+def _tries() -> int:
+    try:
+        return int(_trying().read_text())
+    except (OSError, ValueError):
+        return 0
+
+
+def fast_folder() -> Path | None:
+    """The MLX model on this computer, whole, or None."""
+    try:
+        from huggingface_hub import snapshot_download
+        folder = Path(snapshot_download(MLX_REPO, allow_patterns=MLX_FILES, local_files_only=True))
+    except Exception:
+        return None
+    return folder if all((folder / name).is_file() for name in MLX_FILES) else None
+
+
+def _fetch_fast() -> None:
+    from huggingface_hub import snapshot_download
+    snapshot_download(MLX_REPO, allow_patterns=MLX_FILES)
+
+
+def _on_mlx(fn, *args):
+    """MLX arrays can only be used on the thread that made them ("There is no Stream(gpu, 0) in current thread"),
+    and voice notes arrive on whichever thread is free: one thread does all of it."""
+    global _pool
+    if _pool is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _pool = ThreadPoolExecutor(1, thread_name_prefix="ken-voice-mlx")
+    return _pool.submit(fn, *args).result()
+
+
+def _load_fast(folder: str) -> None:
+    import mlx.core as mx
+    import numpy as np
+    import mlx_whisper
+    from mlx_whisper.transcribe import ModelHolder
+    mx.set_cache_limit(MLX_CACHE)
+    ModelHolder.get_model(folder, mx.float16)
+    # A second of silence: the GPU's first run is the slow one, and a Mac that can't run it says so now.
+    mlx_whisper.transcribe(np.zeros(16000, dtype=np.float32), path_or_hf_repo=folder, language="en", verbose=None)
+
+
+def get_fast() -> str | None:
+    """The MLX model, loaded, or None: use the CPU model (not this Mac, not downloaded yet, or it failed)."""
+    global _fast, _fast_off
+    with _lock:
+        if not fast_wanted():
+            return None
+        if _fast is None:
+            folder = fast_folder()
+            if folder is None:
+                return None
+            log.info("loading whisper model %s on the Apple GPU ...", MLX_REPO)
+            marker = _trying()
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(str(_tries() + 1))
+                _on_mlx(_load_fast, str(folder))
+                _fast = str(folder)
+            except Exception:
+                log.exception("the Apple GPU voice model didn't load; using the CPU model")
+                _fast_off = True
+                return None
+            finally:
+                marker.unlink(missing_ok=True)  # still here to say so: only a load that ended the engine leaves it
+        return _fast
+
+
+def _upgrade() -> None:
+    """Voice already works on the CPU model: fetch the faster one behind it and switch when it's whole."""
+    global _model
+    try:
+        _fetch_fast()
+        if get_fast():
+            with _lock:
+                _model = None  # two models would hold twice the memory
+            log.info("voice notes now use the Apple GPU model")
+    except Exception as exc:
+        log.warning("couldn't fetch the faster voice model (%s); trying again at the next start", exc)
+
+
+def load() -> None:
+    """Get voice ready at start: the Apple GPU model where it fits, else the CPU model as before."""
+    with _lock:  # a voice note that arrives meanwhile waits for this, as it always has for the first download
+        if fast_wanted() and fast_folder() is None:
+            if _cpu_folder().exists():
+                get_whisper()
+                threading.Thread(target=_upgrade, name="ken-voice-upgrade", daemon=True).start()
+                return
+            try:
+                _fetch_fast()  # a new install downloads one model, not both
+            except Exception as exc:
+                log.warning("couldn't fetch the faster voice model (%s); using the CPU model", exc)
+        if get_fast() is None:
+            get_whisper()
+
+
+def model_folder() -> tuple[Path, int | None]:
+    """Where the model this Ken will use is (or is arriving), and its size in MB if known: for the first-run notes."""
+    if fast_wanted() and (fast_folder() or not _cpu_folder().exists()):
+        return _cpu_folder().parent / ("models--" + MLX_REPO.replace("/", "--")), MLX_MB
+    from onboarding import WHISPER_MB
+    return _cpu_folder(), WHISPER_MB.get(os.environ.get("WHISPER_MODEL", "small"))
+
+
+def downloaded() -> bool:
+    """A model is on this computer, so a voice note won't wait for a download."""
+    return _cpu_folder().exists() or (fast_wanted() and fast_folder() is not None)
 
 
 def get_whisper():
@@ -31,7 +189,7 @@ def get_whisper():
 
 
 def ready() -> bool:
-    return _model is not None
+    return _model is not None or _fast is not None
 
 
 # ---------------------------------------------------------------- in the cloud
@@ -124,19 +282,60 @@ def _cloud_segments(path: str):
         return segments, NS(duration=offset, language=language, language_probability=probability)
 
 
+def _fast_segments(folder: str, path: str, words: bool):
+    """Whisper on the Apple GPU, handing back what faster-whisper does: segments (with words) and the info."""
+    from types import SimpleNamespace as NS
+
+    import mlx.core as mx
+    import mlx_whisper
+    from faster_whisper.audio import decode_audio  # the same decoder (PyAV) as the CPU path: no ffmpeg needed
+    from mlx_whisper.audio import N_FRAMES, N_SAMPLES, SAMPLE_RATE, log_mel_spectrogram, pad_or_trim
+    from mlx_whisper.transcribe import ModelHolder
+
+    audio = decode_audio(path, sampling_rate=SAMPLE_RATE)
+    language, probability = pinned(), 1.0
+    if not language:
+        # mlx-whisper guesses the language itself but keeps how sure it was to itself, and the unsure rule needs it.
+        model = ModelHolder.get_model(folder, mx.float16)
+        mel = pad_or_trim(log_mel_spectrogram(audio[:N_SAMPLES], n_mels=model.dims.n_mels, padding=N_SAMPLES), N_FRAMES, axis=-2)
+        _, probs = model.detect_language(mel.astype(mx.float16))
+        language = max(probs, key=probs.get)
+        probability = float(probs[language])
+        if language != "en" and probability < SURE:
+            log.info("unsure language guess %s (%.2f); transcribing as %s", language, probability, FALLBACK)
+            language = FALLBACK
+    out = mlx_whisper.transcribe(audio, path_or_hf_repo=folder, language=language, condition_on_previous_text=False,
+                                 word_timestamps=words, verbose=None)
+    segments = [NS(start=float(s["start"]), end=float(s["end"]), text=s["text"],
+                   words=[NS(word=w["word"], start=float(w["start"]), end=float(w["end"])) for w in s.get("words") or []])
+                for s in out["segments"]]
+    return segments, NS(duration=len(audio) / SAMPLE_RATE, language=language, language_probability=probability)
+
+
 def _segments(path: str, words: bool = False):
+    global _fast_off
     if cloud():
         return _cloud_segments(path)
+    fast = get_fast()
+    if fast:
+        try:
+            return _on_mlx(_fast_segments, fast, path, words)
+        except Exception:
+            log.exception("the Apple GPU voice model failed on %s; using the CPU model", Path(path).name)
+            _fast_off = True
     # Keep Telegram's no-VAD behavior: filtering discarded quiet speech.
     model = get_whisper()
+    opts = dict(vad_filter=False, condition_on_previous_text=False, word_timestamps=words, beam_size=BEAM)
+    if pinned():
+        segments, info = model.transcribe(path, language=pinned(), **opts)
+        return list(segments), info
     # Segments decode lazily, so the language guess is free to check before any real work.
-    segments, info = model.transcribe(path, vad_filter=False, condition_on_previous_text=False, word_timestamps=words)
+    segments, info = model.transcribe(path, **opts)
     if info.language != "en" and info.language_probability < SURE:
         # A short or accented note can read as Norwegian at 31%; decoding as that came back
         # empty after 78s. An unsure guess means English (or KEN_VOICE_LANGUAGE).
         log.info("unsure language guess %s (%.2f); transcribing as %s", info.language, info.language_probability, FALLBACK)
-        segments, info = model.transcribe(path, vad_filter=False, condition_on_previous_text=False, language=FALLBACK,
-                                          word_timestamps=words)
+        segments, info = model.transcribe(path, language=FALLBACK, **opts)
     return list(segments), info
 
 
@@ -146,7 +345,7 @@ def transcribe(path: str) -> str:
         segments, info = _segments(path)
         text = " ".join(s.text.strip() for s in segments).strip()
         crash.track("voice_note", audio_seconds=round(info.duration, 1), took_seconds=round(time.monotonic() - started, 1),
-                    empty=not text, language=getattr(info, "language", ""))
+                    empty=not text, language=getattr(info, "language", ""), gpu=_fast is not None and not _fast_off)
         log.info("transcribed %.1fs audio in %.2fs -> %d segments, %.1fs speech, %d chars",
                  info.duration, time.monotonic() - started, len(segments), sum(s.end - s.start for s in segments), len(text))
         return text
@@ -155,7 +354,7 @@ def transcribe(path: str) -> str:
 async def warmup():
     import asyncio
     try:
-        await asyncio.to_thread(get_whisper)
+        await asyncio.to_thread(load)
     except Exception:
         log.exception("Voice preload failed; the next voice note will retry")
 

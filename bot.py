@@ -1820,11 +1820,8 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await msg.reply_text("🎙️ Voice notes don't work on this Ken yet. Type it to me instead?")
         return
     await update.effective_chat.send_action(ChatAction.TYPING)
-    model_cached = (
-        Path.home() / ".cache" / "huggingface" / "hub" / f"models--Systran--faster-whisper-{WHISPER_MODEL}"
-    ).exists()
-    from voice import cloud
-    if not model_cached and not cloud():
+    from voice import cloud, downloaded
+    if not cloud() and not downloaded():
         await msg.reply_text("🎙️ First voice note — downloading the transcription model (one-time, can take a minute)…")
     tg_file = await voice.get_file()
     # The recording itself is kept in their files, not only its words: a voice note is often the voiceover itself.
