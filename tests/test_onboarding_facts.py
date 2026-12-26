@@ -95,3 +95,9 @@ def test_the_chat_name_comes_from_the_soul_title_or_is_ken(engine):
         assert engine.home_name() == name, title
     soul.unlink()
     assert engine.home_name() == "Ken"
+
+
+def test_their_day_from_the_welcome_mic_is_told(engine):
+    engine.apply_onboarding({"work": "Creator", "day": "Shot two reels at a cafe, then edited till midnight."})
+    told = engine.kv_get(f"onboarding:said:{HOME}")
+    assert "their day, in their words: Shot two reels at a cafe, then edited till midnight." in told
