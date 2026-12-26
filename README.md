@@ -74,6 +74,44 @@ curl -fsSL https://kencomputer.dev/install | bash
   token.
 - **Only you.** On Telegram, Ken answers only your account.
 
+## A Mac nobody sits at: Ken's own Chrome
+
+Connected the usual way (Settings → Tools → Chrome), Ken works in your everyday Chrome, and Chrome
+asks you to click **Allow remote debugging?** again after every Chrome or computer restart. On a
+Mac that runs on its own, nobody is there to click. For that there is an opt-in alternative: a
+separate Chrome window that belongs to Ken and never asks.
+
+1. Add this line to `~/.ken/.env`, then restart Ken:
+
+   ```
+   KEN_BROWSER_PROFILE=own
+   ```
+
+2. A second Chrome window opens (Ken starts it when it isn't running, and again after a restart).
+   It has its own profile in `~/.ken/chrome-profile`, so it **starts with no logins at all**.
+3. **Sign in once, in that window,** to the sites you want Ken to use (Google, X, LinkedIn and so
+   on), at the computer or over Screen Sharing. The logins stay in that profile across restarts.
+   Sites may ask to confirm a new device the first time. Ken never copies logins from your
+   everyday Chrome; what you don't sign in to there, Ken can't reach.
+
+To go back, remove the line and restart Ken. Deleting `~/.ken/chrome-profile` signs that window out
+of everything.
+
+- `KEN_CHROME_PORT=9333` changes the port Ken's Chrome listens on (9333 unless set).
+- `KEN_BROWSER_URL=http://127.0.0.1:9333` instead of the line above connects Ken to a Chrome you
+  start yourself with `--remote-debugging-port` and its own `--user-data-dir`; Ken then never
+  launches one. Only addresses on this computer are accepted.
+- If Chrome isn't installed or its port doesn't come up within 10 seconds, Ken says so in its log
+  and uses your everyday Chrome as before, then tries its own again on a later browser call.
+- Close the window with Chrome's Quit and Ken reopens it the next time it needs the browser. Don't
+  open that profile by hand without the port: Ken can't attach to it then.
+
+**What this opens up.** Ken's Chrome listens on `127.0.0.1` only, never on the network. But that
+port has no password: any program running on this computer, under any user account, can connect to
+it and read or act on every site signed in in that window, for as long as the window is open.
+(Your everyday Chrome asks before each new connection; this one, by design, doesn't.) Use it on a
+computer where you trust everything that runs, and sign in there only to what Ken needs.
+
 ## Terminal install: manage it
 
 ```
