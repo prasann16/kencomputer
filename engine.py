@@ -1302,7 +1302,7 @@ class Engine:
             "conversation that matters. When it finishes, its report comes back to you as a message; tell them the result "
             "then. As many run at once as this computer has room for, and the rest wait their turn; each stops after an hour. Running jobs are "
             f'listed in the line at the top of each message, with how long each has run and its latest steps; to stop one, write {{"type": "stop", "run": "<id>"}} there '
-            "too. Quick things, and anything that needs their answers along the way, you do yourself, here.\n"
+            f"too. A job's id is also written, a second or two after you ask for it, to {self.requests_dir}/started/<your file's name>. Quick things, and anything that needs their answers along the way, you do yourself, here.\n"
         )
         return background + (
             f"FEEDBACK FOR THE PEOPLE WHO MAKE KEN: when they want to tell the Ken team something (a bug, an idea, a "
@@ -2788,14 +2788,30 @@ class Engine:
         try:
             if time.time() - f.stat().st_mtime < 0.3:
                 return  # still being written
-            self.handle_request(json.loads(f.read_text()))
+            run = self.handle_request(json.loads(f.read_text()))
             f.unlink(missing_ok=True)
+            if run:
+                self._receipt(f.name, run)
         except Exception as e:
             log.warning("bad request %s: %s", f.name, e)
             bad = self.requests_dir / "rejected"
             bad.mkdir(exist_ok=True)
             f.rename(bad / f.name)
             (bad / (f.name + ".error.txt")).write_text(f"{e}\n")
+
+    def _receipt(self, name: str, run: dict) -> None:
+        """The job a request started, written back under the request's own file name (requests/started/<name>): whoever
+        asked knows its id straight away, to stop it or ask how it's going, without waiting for the next message's
+        list of running jobs. Receipts are notes, not state: old ones are cleared as new ones are written."""
+        try:
+            d = self.requests_dir / "started"
+            d.mkdir(exist_ok=True)
+            for old in d.glob("*.json"):
+                if time.time() - old.stat().st_mtime > 2 * 86400:
+                    old.unlink(missing_ok=True)
+            (d / name).write_text(json.dumps({"run": run["id"], "title": run["title"], "status": run["status"]}) + "\n")
+        except OSError as e:
+            log.warning("request receipt %s: %s", name, e)
 
     def find_agent(self, name: str) -> str | None:
         want = str(name).strip().lower()
@@ -2804,7 +2820,8 @@ class Engine:
                 return p["id"]
         return None
 
-    def handle_request(self, req: dict) -> None:
+    def handle_request(self, req: dict) -> dict | None:
+        """Do what a request asks. A request that starts a background job returns that job."""
         kind = req.get("type")
         if kind == "feedback":  # they asked Ken to pass something on to the people who make it
             crash.feedback(str(req.get("text", "")), str(req.get("email", "")))
@@ -2851,8 +2868,8 @@ class Engine:
             waiting = sum(1 for r in self.list_runs(project=HOME, active=True) if r["status"] == "queued")
             if pid == HOME and waiting >= 2 * (os.cpu_count() or 1):
                 raise ValueError("too many background jobs waiting already")
-            self.start_run(pid, str(req.get("title") or "Task")[:120], str(req["prompt"]),
-                           source="ken" if pid == HOME else "agent")
+            return self.start_run(pid, str(req.get("title") or "Task")[:120], str(req["prompt"]),
+                                  source="ken" if pid == HOME else "agent")
         elif kind == "approval":
             self.create_approval(pid, str(req.get("kind", "other")), str(req["title"]), str(req.get("body", "")), str(req.get("next", "")))
         else:
