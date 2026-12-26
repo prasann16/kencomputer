@@ -107,9 +107,6 @@ async def test_choosing_credits_sends_the_welcomes_first_task(tmp_path, credits,
         assert setup.providers["claude"].ai_choice() == "credits"
         assert not chrome.errors, chrome.errors
     finally:
-        if getattr(chrome, "ws", None):
-            await chrome.close()
-        else:
-            chrome.proc.kill()
+        await chrome.close()
         await session.close()
         await runner.cleanup()
