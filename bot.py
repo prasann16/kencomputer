@@ -40,6 +40,34 @@ if sys.argv[1:2] == ["--tools"]:  # the live-data skill's helper (treg's catalog
     runpy.run_path(str(_script), run_name="__main__")
     raise SystemExit(0)
 
+if sys.argv[1:2] == ["--video-tools"] or (getattr(sys, "frozen", False) and sys.argv[1:2] and sys.argv[1].endswith(".py")
+                                           and "video-tools" in sys.argv[1]):
+    # The video-tools skill (kajisho5/ffmpeg-skill), run by Ken's own Python: `--video-tools <tool> [args]`, e.g. `cut in.mp4
+    # --start 5`, or `doctor`. Its verify.py runs the others as `sys.executable <tool>.py`, which in the app is this program.
+    import re
+    import runpy
+    from pathlib import Path
+
+    _dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "skills" / "video-tools" / "scripts"
+    if sys.argv[1] == "--video-tools":
+        _tool, _args = (sys.argv[2:3] or ["doctor"])[0], sys.argv[3:]
+        if _tool in ("doctor", "contract"):
+            _tool, _args = "_contract", [_tool, *_args]
+        _script = _dir / f"{_tool}.py"
+        if not re.fullmatch(r"_?[a-z]+", _tool) or not _script.is_file():
+            names = sorted(p.stem for p in _dir.glob("*.py") if not p.stem.startswith("_"))
+            print(f"no video tool called {_tool!r}. Tools: doctor, {', '.join(names)}", file=sys.stderr)
+            raise SystemExit(2)
+    else:
+        _script, _args = Path(sys.argv[1]).resolve(), sys.argv[2:]
+        if _script.parent != _dir.resolve() or not _script.is_file():
+            print(f"not a video tool: {sys.argv[1]}", file=sys.stderr)
+            raise SystemExit(2)
+    sys.path.insert(0, str(_script.parent))  # the tools import their shared _common package from beside them
+    sys.argv = [str(_script), *_args]
+    runpy.run_path(str(_script), run_name="__main__")
+    raise SystemExit(0)
+
 if sys.argv[1:2] == ["--credits"]:  # hosted Ken: what used their Ken AI credits this month (they asked)
     import ken_credits
     raise SystemExit(ken_credits.main())
