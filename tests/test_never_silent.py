@@ -135,6 +135,58 @@ async def test_a_report_too_long_to_hand_on_is_saved_whole_and_says_where(engine
     assert str(saved) in engine._run_row(run["id"])["summary"]  # asked later, Ken still finds the whole report
 
 
+async def test_a_job_leaves_files_for_them_in_its_own_folder_and_ken_is_told_which(engine, monkeypatch):
+    """A job can't send a file itself, and Ken only knew of one if the report happened to name it."""
+    seen = []
+
+    async def behave(prompt, on_text):
+        seen.append(prompt)
+        if prompt.startswith("make"):
+            return "Made the deck."
+    brain_that(monkeypatch, behave)
+    run = engine.start_run(HOME, "Deck", "make a deck", source="ken")
+    folder = engine.job_files_dir(run["id"])
+    folder.mkdir(parents=True)
+    (folder / "deck.pdf").write_text("pdf")
+    (folder / ".DS_Store").write_text("")
+    await all_done(engine)
+    job = next(a for a in engine.brain.asks if a["prompt"].startswith("make"))
+    assert f"copy it into {folder}" in job["system"]  # the job is told where, by its own run
+    report = next(p for p in seen if REPORT in p)
+    assert f"It left these files for them:\n{folder / 'deck.pdf'}\n" in report and ".DS_Store" not in report
+    assert "send any files it left for them as you normally do" in report
+
+
+async def test_a_job_that_left_no_files_reports_as_before(engine, monkeypatch):
+    seen = []
+
+    async def behave(prompt, on_text):
+        seen.append(prompt)
+        if prompt.startswith("make"):
+            return "Nothing to make."
+    brain_that(monkeypatch, behave)
+    engine.start_run(HOME, "Deck", "make a deck", source="ken")
+    await all_done(engine)
+    report = next(p for p in seen if REPORT in p)
+    assert "It left these files" not in report and "send any files they'd want as you normally do" in report
+
+
+async def test_files_a_job_left_are_named_even_when_kens_report_fails(engine, monkeypatch):
+    async def behave(prompt, on_text):
+        if prompt.startswith("make"):
+            folder = engine.job_files_dir(engine.list_runs(project=HOME)[0]["id"])
+            folder.mkdir(parents=True)
+            (folder / "deck.pdf").write_text("pdf")
+            (engine.home_cwd / "notes.txt").write_text("working notes")
+            return "Made the deck."
+        raise Exception("disk full")
+    brain_that(monkeypatch, behave)
+    run = engine.start_run(HOME, "Deck", "make a deck", source="ken")
+    await all_done(engine)
+    assert ken_lines(engine) == [
+        f'✓ Your background job "Deck" is done.\nIt made: `{engine.job_files_dir(run["id"]) / "deck.pdf"}`\nAsk me if you want the details.']
+
+
 # ---- B: a big job carries on past the one-hour limit, a couple of times at most
 
 async def test_a_job_cut_off_by_the_time_limit_carries_on_from_its_files(engine, monkeypatch):
