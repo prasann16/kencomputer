@@ -242,6 +242,23 @@ def browser_mcp() -> dict:
     return {"browser": SHARED_MCP["browser"]} if "browser" in SHARED_MCP else browser_command()
 
 
+def browser_folders() -> list[str]:
+    """The folders the browser server may upload from and save into (its --workspace option, once per folder).
+
+    Told none, it allows only the system temp folder (on a Mac a /var/folders/... path, not /tmp) and refuses
+    everything else with "not within any of the configured workspace roots". Ken's chats can't name folders
+    themselves: they share one server through the app server, which answers no MCP roots request. So: their home
+    folder (what people ask Ken to attach lives there, and so do Ken's workspace, inbox and outbox), Ken's own
+    folders when they've been moved out of it, and /tmp, where Ken saves screenshots and snapshots."""
+    folders = [Path.home(), KEN_HOME, WORKSPACE] + ([Path("/tmp")] if os.name != "nt" else [])
+    kept: list[Path] = []
+    for folder in folders:
+        folder = Path(os.path.abspath(folder))
+        if not any(folder == k or k in folder.parents for k in kept):
+            kept.append(folder)
+    return [str(k) for k in kept]
+
+
 def browser_command() -> dict:
     import shutil
 
@@ -254,6 +271,7 @@ def browser_command() -> dict:
             return {}
         args = ["--headless", "--isolated", f"--executablePath={chromium}", "--chromeArg=--no-sandbox",
                 "--chromeArg=--disable-dev-shm-usage"]
+    args += [f"--workspace={folder}" for folder in browser_folders()]
     node, script = os.environ.get("KEN_NODE"), os.environ.get("KEN_BROWSER_MCP")
     if node and script and Path(script).exists():
         return {"browser": {"type": "stdio", "command": node, "args": [script, *args], "env": {**env, "ELECTRON_RUN_AS_NODE": "1"}}}
