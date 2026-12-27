@@ -632,6 +632,7 @@ class Engine:
         self.run_sessions: dict[str, object] = {}
         self._aside: dict[str, list[str]] = {}  # answered on the side while the chat was busy, for the chat to hear next
         self.queued: dict[str, list[int]] = {}  # chat → their messages Ken hasn't read yet: it was busy when they came
+        self._cut_short: set[str] = set()  # chats whose reply Send now ended part-way: the turn that follows hears it
         self._answering: dict[str, list[asyncio.Event]] = {}  # chat → side answers being written now (set one to stop it)
         self._last_start = 0.0  # when the last background job started (monotonic)
         self._bg: list[asyncio.Task] = []
@@ -2210,12 +2211,15 @@ class Engine:
         steer: bool = False,
         library: list[dict] | None = None,
         message_id: int | None = None,
+        waiting: Callable[[bool], None] | None = None,
     ) -> bool:
         """Talk to Ken (or Ken-on-a-project). Replies stream to every screen;
         `listener` also gets each finished utterance (Telegram uses it).
         `steer`: something they wrote. If Ken is mid-reply it joins that reply, the way Claude Code
         takes messages while it works, instead of waiting for it to finish.
-        `message_id`: their message's id when the caller logged it (log_user=False), so screens can mark it Queued."""
+        `message_id`: their message's id when the caller logged it (log_user=False), so screens can mark it Queued.
+        `waiting`: told True when the message starts waiting for Ken to read it, and False once it has been read
+        (Telegram shows its Stop-and-answer-now button in between)."""
         if pid != HOME:
             self.get_agent(pid)
         if self.is_off():
@@ -2237,6 +2241,15 @@ class Engine:
                 body += f"\n\n(They said this in a voice note; it's already written out above. The recording is in {self.files_dir(pid)}: {', '.join(said)}, only if they ask about how it sounds.)"
         lock = self.chat_locks.setdefault(pid, asyncio.Lock())
         session = self.chats.get(pid)
+        held = [False]
+
+        def wait(on: bool) -> None:  # this message starts waiting to be read, or has been read
+            self._queue(pid, message_id, on)
+            if held[0] != on:
+                held[0] = on
+                if waiting is not None:
+                    waiting(on)
+
         if steer and lock.locked() and session is not None and session.busy:
             # Ken is busy with something: a new message is answered at once on the side, so the chat never makes them
             # wait: the chat shows Ken working on it (owner, 2026-12-16: it said Queued for 21 seconds with no sign of
@@ -2245,16 +2258,26 @@ class Engine:
             # Ken has read it.
             if text.strip() and await self._reply_aside(pid, text, body, via, listener):
                 return True
-            self._queue(pid, message_id, True)
-            read = lambda: self._queue(pid, message_id, False)  # noqa: E731
+            wait(True)
+            read = lambda: wait(False)  # noqa: E731
             if await session.steer(f"(Sent while you were working, {WHERE.get(via, 'from them')}.)\n{body}", read):
                 return True
-        await lock.acquire()
-        self._queue(pid, message_id, False)  # its own turn starts: Ken is reading it
+        try:
+            await lock.acquire()
+        except BaseException:
+            wait(False)  # given up on while it waited (Ken closing): nothing reads it now
+            raise
+        wait(False)  # its own turn starts: Ken is reading it
         try:
             self.chat_tasks.add(asyncio.current_task())
             if pid == HOME:
                 self.chat_origin = origin
+            if pid in self._cut_short:
+                # Send now ended the reply before this one (see send_now): never silently, Ken hears it here.
+                self._cut_short.discard(pid)
+                body = ("(They chose Send now for this message: your previous reply was stopped part-way so you'd read "
+                        "this at once. What you had already done stands. Deal with this first. Then say in a line what "
+                        "was left unfinished, and carry on with it unless this message replaces it.)\n" + body)
             body = f"{await self.state(pid, via)}\n{self._primer(pid, skip_last=log_user)}{body}"
             if self._aside.get(pid):
                 body = ("(While you were busy, you also answered these on the side; they've seen the answers:)\n"
@@ -2618,13 +2641,27 @@ class Engine:
         self.broadcast("chat.queued", pid, ids=ids)
 
     async def send_now(self, pid: str) -> bool:
-        """Send now on a Queued message: Ken stops the step it's on and reads what's waiting, then carries on from
-        there. Stop is different: it ends the work, and a message waiting in it goes unanswered. False when nothing
-        waits (Ken got to it first)."""
+        """Send now on a Queued message (the app), Stop and answer this now (Telegram): Ken stops what it's on and reads
+        what's waiting. A message waiting inside the reply under way is read there, and Ken carries on from it. One
+        the AI couldn't take into that reply waits for it to end, so the reply is stopped and the message starts its
+        own turn, which is told the last one was cut short. Stop is different: it ends the work, and a message waiting
+        in it goes unanswered. False when nothing waits (Ken got to it first)."""
         if not self.queued.get(pid):
             return False
         s = self.chats.get(pid)
-        return s is not None and await s.read_now()
+        if s is None:
+            return False
+        if await s.read_now():
+            return True
+        if not s.busy:
+            return False
+        self._cut_short.add(pid)
+        try:
+            await s.interrupt()
+        except Exception:
+            await s.close()
+            self.chats.pop(pid, None)
+        return True
 
     async def stop_chat(self, pid: str) -> bool:
         # A side answer being written stops too. A reply that became a background job is stopped from its pill, not
