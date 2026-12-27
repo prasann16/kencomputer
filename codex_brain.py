@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import time
@@ -185,6 +186,12 @@ class CodexSession(Session):
                         self._step("Shell", item.get("command"))
                     elif event.method == "item/started" and kind == "mcpToolCall":
                         self._step(str(item.get("tool")), item.get("arguments"))
+                    elif event.method == "item/started" and kind == "fileChange":
+                        for change in item.get("changes") or []:
+                            self._changed(str((change or {}).get("path") or "")[:500])
+                        if self.on_step is not None:
+                            with contextlib.suppress(Exception):
+                                self.on_step("fileChange", {"files": [c.get("path") for c in item.get("changes") or [] if isinstance(c, dict)]})
                     if event.method == "item/started" and on_tool:
                         if kind == "commandExecution":
                             await on_tool(describe_tool("Shell", item))

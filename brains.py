@@ -21,6 +21,7 @@ from typing import Awaitable, Callable
 
 import runtimes
 import usage
+from joblogs import changed_path
 
 log = logging.getLogger("ken")
 # Claude Code's error when a model is newer than it supports ("...does not support this model;
@@ -70,14 +71,33 @@ class Session:
     same_steps: int = 0
     _last_step: str = ""
 
+    files_changed: tuple = ()  # the files this session's steps wrote, newest last (a job's state shows them)
+    on_step = None  # (name, args) -> None: each step as it's taken, with its input (a job's log)
+
     def _step(self, name: str, args) -> None:
-        """Note a step the brain took, to tell a loop (the same one over and over) from work."""
+        """Note a step the brain took, to tell a loop (the same one over and over) from work, the files it writes, and
+        pass it to on_step."""
+        self._changed(changed_path(name, args))
+        if self.on_step is not None:
+            try:
+                self.on_step(name, args)
+            except Exception as e:
+                log.warning("job log step: %s", e)
         try:
             step = name + json.dumps(args, sort_keys=True, default=str)
         except (TypeError, ValueError):
             step = name + repr(args)
         self.same_steps = self.same_steps + 1 if step == self._last_step else 1
         self._last_step = step
+
+    def _changed(self, path: str) -> None:
+        if not path:
+            return
+        files = self.__dict__.setdefault("files_changed", [])
+        if path in files:
+            files.remove(path)
+        files.append(path)
+        del files[:-50]
 
     async def ask(
         self, prompt: str, on_text: OnText, on_tool: OnTool | None = None, on_delta: OnText | None = None
