@@ -411,6 +411,25 @@ a.clear-button { text-decoration: none; }
 .about-item b { flex: none; font-weight: 600; max-width: 75%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .about-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .about-item:hover b { text-decoration: underline; text-underline-offset: 4px; }
+.project-files { margin-top: var(--s6); }
+.pf-head { display: flex; align-items: baseline; gap: var(--s3); padding-bottom: var(--s2); border-bottom: 1px solid var(--line); }
+.pf-head h2 { margin: 0; font: 600 var(--text-lg)/1.3 var(--sans); }
+.pf-head span, .pf-crumbs { color: var(--muted); font-size: var(--text-sm); }
+.pf-crumbs { margin: var(--s3) 0 0; overflow-wrap: anywhere; }
+.pf-crumbs .text-action { font-size: inherit; }
+.pf-row { display: flex; align-items: center; gap: var(--s3); width: 100%; min-width: 0; padding: 10px var(--s1); border: 0; border-bottom: 1px solid var(--line); background: none; color: inherit; font-size: var(--text-md); text-align: left; text-decoration: none; cursor: pointer; }
+.pf-row:hover b { text-decoration: underline; text-underline-offset: 4px; }
+.pf-pic { position: relative; flex: none; display: grid; place-items: center; width: 44px; height: 44px; overflow: hidden; border-radius: var(--r-md); background: var(--well); color: var(--muted); }
+.pf-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.pf-text { flex: 1; min-width: 0; }
+.pf-text b { display: block; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pf-text small { display: block; margin-top: 2px; color: var(--faint); font-size: var(--text-xs); }
+.pf-go { flex: none; width: 16px; color: var(--faint); text-align: center; }
+.pf-more { margin-top: var(--s4); }
+.project-files .np-note { margin: var(--s4) 0 0; }
+.pf-view img { display: block; max-width: 100%; max-height: 75vh; margin: 0 auto; border-radius: var(--r-card); }
+.about-context.pf-plain pre { margin: 0; font: var(--text-xs)/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.about-context pre { max-width: 100%; overflow-x: auto; }
 textarea.about-editor { width: 100%; height: min(56vh, 520px); font: var(--text-sm)/1.6 var(--mono); }
 .knows-inner > .np-input + .about-editor, .modal .np-input + .about-editor { margin-top: var(--s2); }
 .skill-row { display: flex; align-items: flex-start; gap: var(--s4); padding: 14px 0; border-bottom: 1px solid var(--line); }

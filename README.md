@@ -42,11 +42,13 @@ curl -fsSL https://kencomputer.dev/install | bash
   **Brain**: who Ken is, what it remembers, and the accounts and passwords you've given it,
   all readable and editable.
 - **Projects.** Anything that lasts more than a day (a product, a client, a trip) gets its
-  own folder in Ken's workspace with a one-page README: what it is, where things are, where
-  it stands, what's waiting. Ken reads the page before working on the project and updates
-  it after, so it picks up where it left off. It is still the same Ken with the same memory
-  of you; only the work is kept apart. Your projects are listed in `SOUL.md` under
-  `## Projects` and shown in Brain, where you can read and edit each page.
+  own folder in Ken's workspace. Its `README.md` is the front page: what it is, where things
+  are, where it stands, what's waiting. Everything Ken makes for the project (images, PDFs,
+  drafts, research, exports) is saved in that folder. Ken reads the page before working on
+  the project and updates it after, so it picks up where it left off. It is still the same
+  Ken with the same memory of you; only the work is kept apart. Your projects are listed in
+  `SOUL.md` under `## Projects` and shown in Brain, where you can read and edit each page
+  and open the files beside it.
 - **Your tools.** Chrome (your signed-in browser), email and calendar connect in
   Settings → Tools. Anything with a CLI, an API or an MCP server, Ken can set up itself;
   [recipes](recipes/) cover the fiddly sign-ins.

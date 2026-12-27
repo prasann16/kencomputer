@@ -627,6 +627,19 @@ def memory_listing(folder: Path) -> str:
 PROJECT_PAGE = "README.md"
 PROJECT_PAGE_SHOWN = 200_000  # characters of a page sent to the screen; a longer one is shown cut and can't be saved over
 PROJECT_PAGE_MAX = 1_000_000
+# A project is its whole folder: the page, and everything made for the project beside it. Brain lists a folder a page
+# at a time, newest first, from names, sizes and dates alone (no file is opened to list it).
+PROJECT_FILES_PAGE = 100  # rows sent at a time
+PROJECT_FILES_SCAN = 5000  # entries of one folder looked at; a folder with more shows the newest of these
+# Folders of machinery, not of their work: thousands of files nobody wants to scroll. Never listed, never opened.
+PROJECT_SKIP = frozenset({
+    "node_modules", "bower_components", "__pycache__", "venv", "virtualenv", "site-packages", "build", "dist",
+    "target", "pods", "deriveddata", "htmlcov",
+})
+PROJECT_TEXT = frozenset({  # read in place, as text; anything else is looked at (a picture) or downloaded
+    ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".log", ".py", ".js", ".ts", ".tsx", ".jsx", ".css", ".html",
+    ".yml", ".yaml", ".toml", ".xml", ".sh", ".srt", ".sql",
+})
 
 
 def project_lines(soul: str) -> list[tuple[str, str]]:
@@ -1776,6 +1789,89 @@ class Engine:
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text(text.rstrip() + "\n")
         self.emit("project.updated", project=HOME)
+
+    @staticmethod
+    def _project_skipped(f: Path, is_dir: bool) -> bool:
+        """Not shown and not opened: hidden names (a .env, .git, .venv), and folders of machinery (PROJECT_SKIP, or
+        any Python environment whatever it is called)."""
+        return f.name.startswith(".") or (is_dir and (f.name.lower() in PROJECT_SKIP or (f / "pyvenv.cfg").is_file()))
+
+    def _project_path(self, key: str, rel: str) -> tuple[Path, Path]:
+        """A listed project's folder, and the file or folder `rel` names inside it ("" is the folder itself). Only
+        plain names going down: no '..', nothing absolute, no '~'; and wherever it leads, links followed, it must end
+        up inside that project's folder and not in anything hidden or skipped."""
+        p = next((p for p in self.list_projects() if p["id"] == key), None)
+        rel = rel if isinstance(rel, str) else "\x00"
+        if rel.endswith("/") and len(rel) > 1:
+            rel = rel[:-1]
+        parts = rel.split("/") if rel else []
+        if not p or "\x00" in rel or "\\" in rel or any(x in ("", ".", "..") or x.startswith((".", "~")) for x in parts):
+            raise KeyError(rel)
+        root = Path(p["path"])
+        try:
+            target = root.joinpath(*parts).resolve()
+            if target != root and root not in target.parents:
+                raise KeyError(rel)
+            at = target
+            while at != root:
+                if self._project_skipped(at, at.is_dir()):
+                    raise KeyError(rel)
+                at = at.parent
+        except (OSError, ValueError, RuntimeError):
+            raise KeyError(rel)
+        return root, target
+
+    def list_project_files(self, key: str, sub: str = "", offset: int = 0, limit: int = PROJECT_FILES_PAGE) -> dict:
+        """What is in a project's folder (or a folder inside it), newest first, a page at a time: {path, items: [{name,
+        path, folder, size, mtime}], total, more, capped, skipped}. The front page itself is not a row; `skipped`
+        names the folders of machinery left out, so the screen can say so."""
+        root, folder = self._project_path(key, sub)
+        if not folder.is_dir() and (folder != root or folder.exists()):  # only the project's own folder may not be there yet
+            raise KeyError(sub)
+        items, capped, skipped = [], False, []
+        try:
+            with os.scandir(folder) as entries:
+                for n, e in enumerate(entries):
+                    if n >= PROJECT_FILES_SCAN:
+                        capped = True
+                        break
+                    try:
+                        f, is_dir = Path(e.path), e.is_dir()
+                        if self._project_skipped(f, is_dir):
+                            if not e.name.startswith(".") and len(skipped) < 10:
+                                skipped.append(e.name)
+                            continue
+                        if not (is_dir or e.is_file()) or (folder == root and e.name == PROJECT_PAGE):
+                            continue
+                        rel = f.relative_to(root).as_posix()
+                        if e.is_symlink():  # a link is shown only when it can be opened: one that stays in the project
+                            self._project_path(key, rel)
+                        st = e.stat()
+                    except (OSError, KeyError, ValueError):
+                        continue
+                    items.append({"name": e.name, "path": rel, "folder": is_dir, "size": 0 if is_dir else st.st_size, "mtime": st.st_mtime})
+        except OSError:
+            pass  # listed, no folder yet
+        items.sort(key=lambda i: (-i["mtime"], i["name"]))
+        offset, limit = max(0, offset), max(1, min(limit, PROJECT_FILES_PAGE))
+        return {"path": folder.relative_to(root).as_posix() if folder != root else "", "items": items[offset:offset + limit],
+                "total": len(items), "more": offset + limit < len(items), "capped": capped, "skipped": sorted(skipped)}
+
+    def project_file(self, key: str, rel: str) -> Path:
+        """One file inside a listed project's folder, to look at or download. Read-only: only the page is edited."""
+        root, f = self._project_path(key, rel)
+        if f == root or not f.is_file():
+            raise KeyError(rel)
+        return f
+
+    def read_project_file(self, key: str, rel: str) -> dict:
+        """A text file of a project to read in place; a long one comes cut."""
+        f = self.project_file(key, rel)
+        if f.suffix.lower() not in PROJECT_TEXT:
+            raise ValueError("This file can be downloaded to open.")
+        with f.open(errors="replace") as fh:
+            text = fh.read(PROJECT_PAGE_SHOWN + 1)
+        return {"name": f.name, "path": rel, "text": text[:PROJECT_PAGE_SHOWN], "cut": len(text) > PROJECT_PAGE_SHOWN}
 
     def set_tools_use(self, pid: str, use: list) -> dict:
         cfg = self.tools_config(pid)
