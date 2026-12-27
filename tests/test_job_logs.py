@@ -1,0 +1,319 @@
+"""Job logs, job state, and jobs paused at a usage limit.
+
+Every background job and scheduled job writes a full log as it works (joblogs), with secrets hidden, a size cap and
+pruning, plus a state file saying where it got to. A job that ends because the AI plan hit its usage limit is paused,
+not failed: it resumes by itself after the reset with its brief and a note on where its log is, can be resumed now or
+cancelled, and stops (telling them) after the third pause. Jobs that finish normally are unchanged apart from the log.
+"""
+import asyncio
+import json
+import os
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+import engine as engine_mod
+import joblogs
+from engine import HOME, Engine
+from test_engine import FakeBrain, FakeSession
+from test_job_guards import all_done, job_that, report
+
+REAL = "You've hit your Fable limit · resets Dec 29 at 9am (Europe/Lisbon). Switch to another model to continue."
+LISBON = ZoneInfo("Europe/Lisbon")
+
+
+@pytest.fixture
+def engine(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine_mod, "GUARD_CHECK", 0.01)
+    e = Engine(tmp_path, FakeBrain())
+    e.configure_home(tmp_path / "work", lambda: "KEN SOUL", lambda: "KEN AT WORK")
+    e.agents_dir.mkdir()
+    e.requests_dir.mkdir()
+    return e
+
+
+def lisbon(*args) -> float:
+    return datetime(*args, tzinfo=LISBON).timestamp()
+
+
+def log_of(engine, rid) -> str:
+    return engine.job_logs.read(rid)
+
+
+def asks(engine) -> list[str]:
+    return [a["prompt"] for a in engine.brain.asks]
+
+
+# ---- reading limit messages
+
+def test_the_real_limit_message_is_a_limit_and_gives_its_reset_time():
+    now = lisbon(2026, 12, 27, 15, 0)
+    assert joblogs.is_limit(REAL)
+    assert joblogs.reset_time(REAL, now) == lisbon(2026, 12, 29, 9, 0)
+
+
+def test_a_limit_message_without_a_time_is_still_a_limit():
+    for text in ("You've hit your limit. Switch to another model to continue.", "Claude AI usage limit reached",
+                 "API Error: 429 rate_limit_error"):
+        assert joblogs.is_limit(text), text
+        assert joblogs.reset_time(text, lisbon(2026, 12, 27, 15, 0)) is None, text
+
+
+def test_other_reset_time_shapes():
+    now = lisbon(2026, 12, 27, 15, 0)
+    assert joblogs.reset_time("Your limit will reset at 3pm (Europe/Lisbon)", now) == lisbon(2026, 12, 28, 15, 0)
+    assert joblogs.reset_time("limit · resets 5:30pm (Europe/Lisbon)", now) == lisbon(2026, 12, 27, 17, 30)
+    assert joblogs.reset_time("You've hit your usage limit. Try again in 2 hours 5 minutes.", now) == now + 2 * 3600 + 300
+    assert joblogs.reset_time("hit your limit · resets Jan 2 at 10am (Europe/Lisbon)", now) == lisbon(2027, 1, 2, 10, 0)
+    assert joblogs.reset_time("resets Dec 29 at 9am (Not/AZone)", now) is not None  # an unknown zone: local time
+
+
+def test_ordinary_failures_are_not_limits():
+    for text in ("Claude ended without completing the turn (error_during_execution).", "connection reset by peer",
+                 "File not found: limits.py"):
+        assert not joblogs.is_limit(text), text
+
+
+# ---- redaction, cap, pruning
+
+def test_redaction_hides_keys_env_secrets_and_tokens_but_not_commits(monkeypatch):
+    monkeypatch.setenv("STRIPE_KEY", "rk_live_abcdefghijklmnop")
+    text = ("key hunter2secret, env rk_live_abcdefghijklmnop, sk-ant-api03-abcdefghijk, ghp_" + "a" * 30
+            + ", Authorization: Bearer abc.def.ghijklmnop, PASSWORD=supersecret1, commit 3680232a" + "0" * 32)
+    out = joblogs.redact(text, ["hunter2secret"])
+    for secret in ("hunter2secret", "rk_live_abcdefghijklmnop", "sk-ant-api03", "ghp_aaa", "abc.def.ghijklmnop", "supersecret1"):
+        assert secret not in out, secret
+    assert "3680232a" + "0" * 32 in out and "PASSWORD=" in out
+
+
+def test_a_log_stops_growing_at_its_cap_but_still_says_how_it_ended(tmp_path, monkeypatch):
+    monkeypatch.setattr(joblogs, "LOG_MAX", 2000)
+    logs = joblogs.JobLogs(tmp_path)
+    for i in range(200):
+        logs.write("r1", "tool", f"step {i} " + "x" * 50)
+    logs.write("r1", "end", "done")
+    text = logs.path("r1").read_text()
+    assert text.count("size cap") == 1 and "step 0 " in text and "step 199" not in text
+    assert text.rstrip().endswith("done") and logs.path("r1").stat().st_size < 2500
+
+
+def test_pruning_drops_old_logs_and_the_oldest_past_the_total_but_keeps_live_jobs(tmp_path, monkeypatch):
+    logs = joblogs.JobLogs(tmp_path)
+    now = time.time()
+    for jid, age in (("old", 40), ("live", 40), ("mid", 5), ("new", 1)):
+        logs.write(jid, "text", "y" * 1000)
+        logs.save_state(jid, {}, force=True)
+        for p in tmp_path.glob(f"{jid}.*"):
+            os.utime(p, (now - age * 86400, now - age * 86400))
+    assert logs.prune(keep=["live"], now=now) == 2  # old.log and old.state.json
+    assert not logs.path("old").exists() and logs.path("live").exists() and logs.path("mid").exists()
+    monkeypatch.setattr(joblogs, "TOTAL_MAX", sum(p.stat().st_size for p in tmp_path.iterdir() if p.name.split(".")[0] in ("live", "new")) + 10)
+    logs.prune(keep=["live"], now=now)
+    assert not logs.path("mid").exists() and logs.path("new").exists() and logs.path("live").exists()
+
+
+# ---- a background job's log and state, as it works
+
+async def test_the_log_and_state_are_written_while_the_job_runs_with_secrets_hidden(engine, monkeypatch):
+    monkeypatch.setattr(joblogs, "STATE_EVERY", 0)
+    engine.set_key(HOME, "MY_TOKEN", "tok-very-secret-value")
+    gate = asyncio.Event()
+
+    async def work(session, on_text):
+        session._step("Write", {"file_path": "/tmp/out/report.md", "content": "hi"})
+        await on_text("Working, with tok-very-secret-value in hand")
+        await gate.wait()
+        return "All done."
+    job_that(monkeypatch, work)
+    run = engine.start_run(HOME, "Research", "Look into it (brief)", source="ken")
+    for _ in range(100):
+        await asyncio.sleep(0.02)
+        if "Working" in log_of(engine, run["id"]):
+            break
+    text = log_of(engine, run["id"])
+    assert "Look into it (brief)" in text and "Working, with" in text and "input  Write" in text
+    assert "tok-very-secret-value" not in text and "••••••" in text
+    state = engine.job_logs.state(run["id"])
+    assert state["status"] == "running" and state["files_changed"] == ["/tmp/out/report.md"]
+    assert any("Working" in s for s in state["last_steps"]) and "tok-very" not in json.dumps(state)
+    gate.set()
+    await all_done(engine)
+    text = log_of(engine, run["id"])
+    assert "end    done" in text and "report All done." in text
+    assert engine.job_logs.state(run["id"])["status"] == "done"
+
+
+async def test_normal_jobs_are_unchanged_apart_from_the_log(engine, monkeypatch):
+    async def work(session, on_text):
+        await on_text("did it")
+        return "did it"
+    job_that(monkeypatch, work)
+    run = engine.start_run(HOME, "Plain", "plain job", source="ken")
+    await all_done(engine)
+    row = engine._run_row(run["id"])
+    assert (row["status"], row["summary"], row["pauses"], row["resume_at"]) == ("done", "did it", 0, None)
+    assert "did it" in report(engine)  # Ken was told, as before
+    brief = engine.brain.asks[0]
+    assert brief["prompt"] == "plain job"  # the brief itself is untouched
+    assert "Every ~15 minutes, commit your work" in brief["system"] and str(engine.job_logs.progress_path(run["id"])) in brief["system"]
+
+
+async def test_a_scheduled_job_keeps_a_log_too(engine):
+    await engine.run_job(HOME, "Morning brief please", job={"name": "morning-brief", "label": "Morning brief"})
+    jid = engine.job_logs.latest("job-morning-brief-")
+    assert jid and jid.startswith("job-morning-brief-")
+    text = engine.job_logs.read(jid)
+    assert "Morning brief please" in text and "did it" in text and "end    done" in text
+    assert engine.job_logs.state(jid)["status"] == "done"
+
+
+# ---- paused at a usage limit
+
+def limited(monkeypatch, times: int | None = None, message: str = REAL):
+    """The fake AI hits the usage limit (the first `times` asks, or always), then works."""
+    count = {"n": 0}
+
+    async def work(session, on_text):
+        count["n"] += 1
+        await on_text("Reading the code")
+        if times is None or count["n"] <= times:
+            raise RuntimeError(message)
+        await on_text("finished the rest")
+        return "finished the rest"
+    return job_that(monkeypatch, work), count
+
+
+async def test_a_job_that_hits_the_limit_is_paused_until_the_reset_not_failed(engine, monkeypatch):
+    limited(monkeypatch)
+    events = engine.subscribe()
+    run = engine.start_run(HOME, "Build it", "the brief", source="ken")
+    await all_done(engine)
+    row = engine._run_row(run["id"])
+    assert row["status"] == "paused" and row["pauses"] == 1
+    assert row["resume_at"] == joblogs.reset_time(REAL) + engine_mod.PAUSE_AFTER_RESET
+    assert row["prompt"] == "the brief" and "paused (limit), resumes at" in row["activity"]
+    assert not any("(Your background job" in p for p in asks(engine))  # no "didn't finish" report
+    said = engine.messages(HOME)[-1]["text"]
+    assert said.startswith("⏸") and "Build it" in said and "by itself at" in said
+    seen = []
+    while not events.empty():
+        seen.append(events.get_nowait()["type"])
+    assert "run.paused" in seen and "run.finished" not in seen
+    assert "pause  " in log_of(engine, run["id"]) and engine.job_logs.state(run["id"])["status"] == "paused"
+    assert "paused at a usage limit" in await engine.state(HOME)
+
+
+async def test_a_limit_without_a_time_waits_for_usage_readings_or_an_hour(engine, monkeypatch):
+    limited(monkeypatch, message="You've hit your limit.")
+    run = engine.start_run(HOME, "One", "brief one", source="ken")
+    await all_done(engine)
+    assert abs(engine._run_row(run["id"])["resume_at"] - (time.time() + engine_mod.PAUSE_RETRY)) < 30
+    engine.limit_reset_at = lambda backend: time.time() + 600
+    run = engine.start_run(HOME, "Two", "brief two", source="ken")
+    await all_done(engine)
+    assert abs(engine._run_row(run["id"])["resume_at"] - (time.time() + 600 + engine_mod.PAUSE_AFTER_RESET)) < 30
+
+
+async def test_a_paused_job_resumes_by_itself_after_the_reset_with_a_resume_header(engine, monkeypatch):
+    limited(monkeypatch, times=1)
+    monkeypatch.setattr(engine_mod, "PAUSE_CHECK", 0.02)
+    run = engine.start_run(HOME, "Build it", "the brief", source="ken")
+    await all_done(engine)
+    engine.db.execute("UPDATE runs SET resume_at=? WHERE id=?", (time.time() - 1, run["id"]))  # the reset has passed
+    watcher = asyncio.create_task(engine._watch_paused())
+    try:
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if engine._run_row(run["id"])["status"] == "done":
+                break
+        await all_done(engine)
+    finally:
+        watcher.cancel()
+    row = engine._run_row(run["id"])
+    assert row["status"] == "done" and row["summary"] == "finished the rest"
+    resumed = [p for p in asks(engine) if "This is a resume" in p]
+    assert len(resumed) == 1 and resumed[0].endswith("the brief")
+    assert str(engine.job_logs.path(run["id"])) in resumed[0] and str(engine.job_logs.state_path(run["id"])) in resumed[0]
+    assert "Reading the code" in resumed[0]  # its last steps
+    text = log_of(engine, run["id"])
+    assert text.count("brief  the brief") == 1 and "Resuming" in text and "end    done" in text
+    assert "finished the rest" in report(engine)
+
+
+async def test_resume_now_and_cancel(engine, monkeypatch):
+    limited(monkeypatch, times=1)
+    run = engine.start_run(HOME, "Now", "brief now", source="ken")
+    await all_done(engine)
+    engine.resume_run(run["id"])
+    await all_done(engine)
+    assert engine._run_row(run["id"])["status"] == "done"
+    with pytest.raises(ValueError):
+        engine.resume_run(run["id"])  # not paused any more
+
+    limited(monkeypatch)
+    run = engine.start_run(HOME, "Cancel me", "brief cancel", source="ken")
+    await all_done(engine)
+    assert engine._run_row(run["id"])["status"] == "paused"
+    await engine.stop_run(run["id"], by="you")
+    row = engine._run_row(run["id"])
+    assert (row["status"], row["resume_at"]) == ("stopped", None) and "Cancelled" in row["summary"]
+    assert engine.paused_runs() == []
+
+
+async def test_a_resume_request_from_ken(engine, monkeypatch):
+    limited(monkeypatch, times=1)
+    run = engine.start_run(HOME, "Asked", "brief asked", source="ken")
+    await all_done(engine)
+    engine.handle_request({"type": "resume", "run": run["id"]})
+    await all_done(engine)
+    assert engine._run_row(run["id"])["status"] == "done"
+
+
+async def test_the_third_pause_stops_the_job_and_tells_them(engine, monkeypatch):
+    limited(monkeypatch)
+    run = engine.start_run(HOME, "Stubborn", "brief stubborn", source="ken")
+    await all_done(engine)
+    for _ in range(2):
+        assert engine._run_row(run["id"])["status"] == "paused"
+        engine.resume_run(run["id"], by="auto")
+        await all_done(engine)
+    row = engine._run_row(run["id"])
+    assert (row["status"], row["pauses"]) == ("failed", 3) and "3 times" in row["summary"]
+    assert "usage limit 3 times" in report(engine)
+    assert engine.paused_runs() == []
+
+
+async def test_the_resume_hook_for_other_accounts_is_called(engine, monkeypatch):
+    limited(monkeypatch, times=1)
+    called = []
+
+    def elsewhere(row):
+        called.append(row["id"])
+        engine.resume_run(row["id"], by="auto")
+        return True
+    engine.resume_elsewhere = elsewhere
+    run = engine.start_run(HOME, "Hook", "brief hook", source="ken")
+    await all_done(engine)
+    assert called == [run["id"]] and engine._run_row(run["id"])["status"] == "done"
+
+
+async def test_the_app_can_read_a_log_resume_and_cancel(engine, monkeypatch, aiohttp_client):
+    from web import WebApp
+    limited(monkeypatch, times=1)
+    run = engine.start_run(HOME, "Web", "brief web", source="ken")
+    await all_done(engine)
+    app = WebApp(engine, engine.home)
+    client = await aiohttp_client(app.build())
+    await client.get(f"/login?token={app.token}", allow_redirects=False)
+    r = await (await client.get(f"/api/runs/{run['id']}/log")).json()
+    assert r["status"] == "paused" and "brief web" in r["log"] and r["state"]["status"] == "paused"
+    assert (await client.post(f"/api/runs/{run['id']}/resume", json={})).status == 200
+    await all_done(engine)
+    assert engine._run_row(run["id"])["status"] == "done"
+    assert (await client.post(f"/api/runs/{run['id']}/resume", json={})).status == 400
+    assert (await client.get("/api/runs/nope/log")).status == 404
+    await engine.run_job(HOME, "brief", job={"name": "nightly-review"})
+    r = await (await client.get("/api/jobs/nightly-review/log")).json()
+    assert r["id"].startswith("job-nightly-review-") and "finished the rest" in r["log"]

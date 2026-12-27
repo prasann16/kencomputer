@@ -82,7 +82,7 @@ _AT_RE = re.compile(
     rf"(?P<h>\d{{1,2}})(?:[:.](?P<m>\d{{2}}))?\s*(?P<ap>[ap]\.?m\.?)?(?![\w/])"
     r"(?:\s*\((?P<tz>[A-Za-z_]+(?:/[A-Za-z_+-]+)*)\))?"
 )
-_IN_RE = re.compile(r"(?i)(?:resets?|try again)\s+in\s+((?:\d+\s*(?:d|days?|h|hrs?|hours?|m|mins?|minutes?)[\s,and]*)+)")
+_IN_RE = re.compile(r"(?i)(?:resets?|try again)\s+in\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m)\b[\s,]*(?:and\s+)?)+)")
 _PART_RE = re.compile(r"(?i)(\d+)\s*(d|h|m)")
 
 

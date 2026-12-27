@@ -1429,7 +1429,7 @@ class Engine:
             "(a scheduled job's id is job-<name>-<date>-<time>), with its last known state in <id>.state.json and its own notes "
             "in <id>.progress.md. Asked what happened in a job, read its log instead of guessing. A job stopped by a usage "
             "limit is paused, not failed, and picks up by itself when the limit resets; to start one sooner, write "
-            f'{{"type": "resume", "run": "<id>"}} into {self.requests_dir}/ (stop works on a paused one too).\n"
+            f'{{"type": "resume", "run": "<id>"}} into {self.requests_dir}/ (stop works on a paused one too).\n'
         )
         return background + (
             f"FEEDBACK FOR THE PEOPLE WHO MAKE KEN: when they want to tell the Ken team something (a bug, an idea, a "
