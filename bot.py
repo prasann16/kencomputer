@@ -137,6 +137,10 @@ if sys.argv[1:2] == ["--apps-file"]:  # hosted Ken: a file here, ready for an ap
     import apps
     raise SystemExit(apps.file_main(sys.argv[2:]))
 
+if sys.argv[1:2] == ["--held"]:  # a chat's command, run so that a long one carries on by itself (held.py, brains.held_hooks)
+    import held
+    raise SystemExit(held.main(sys.argv[2:]))
+
 # Bundled in the Mac app, Python's multiprocessing helpers re-launch this same
 # executable with `-c <code>`; run that code instead of starting a second Ken.
 if getattr(sys, "frozen", False) and "-c" in sys.argv[1:]:
@@ -145,7 +149,9 @@ if getattr(sys, "frozen", False) and "-c" in sys.argv[1:]:
 
 # A command this version doesn't have (Ken trying one from a newer version before it updated): say so and stop,
 # never start a second Ken. Ken itself starts with no options.
-_unknown = [a for a in sys.argv[1:] if a.startswith("--") and not a.startswith("--multiprocessing")]
+# The same for a script handed to the Mac app's program as if it were Python: it can't run one, and starting a second
+# Ken instead left every command in a chat waiting forever on "another Ken engine is running" (0.1.39-beta.3).
+_unknown = [a for a in sys.argv[1:] if (a.startswith("--") and not a.startswith("--multiprocessing")) or a.endswith(".py")]
 if _unknown and __name__ == "__main__":  # imported (the tests), the options are someone else's
     print(f"This Ken doesn't have {_unknown[0]} (yet). Nothing was started.")
     raise SystemExit(2)
