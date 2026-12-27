@@ -2760,14 +2760,66 @@ function ProjectFile({ pid, project, file }) {
         ${text.cut && html`<p class="np-note">This file is long, so only the start is shown. Download it for the rest.</p>`}`}`;
 }
 
+// Tasks: their own to-do list, then what Ken is doing. The to-dos are one file (todo.md beside SOUL.md) that Ken
+// edits in the chat too, so every change here answers with the file as it now is, and the card re-reads it while it
+// is open. Below them, read-only and only when there is something: background jobs running or waiting, jobs paused at
+// a usage limit, and scheduled jobs due today. A line opens that job.
+const TODO_MAX = 500;
+function Tasks({ tasks, onTasks, openRun, openJob }) {
+  const [text, setText] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [edit, setEdit] = useState(null), [showDone, setShowDone] = useState(false);
+  const editing = useRef(false); editing.current = !!edit || busy;
+  const reload = () => api('/api/tasks').then(onTasks).catch(() => {});
+  useEffect(() => { const id = setInterval(() => { if (!editing.current && !document.hidden) reload(); }, 5000); return () => clearInterval(id); }, []);
+  const change = async (path, opts) => {
+    setBusy(true); setError('');
+    try { onTasks(await api(path, opts)); return true; } catch (e) { setError(e.message); reload(); return false; } finally { setBusy(false); }
+  };
+  const item = (id) => `/api/tasks/todos/${encodeURIComponent(id)}`;
+  const add = async (e) => { e.preventDefault(); if (text.trim() && await change('/api/tasks/todos', { json: { text } })) setText(''); };
+  const save = async (e) => { e.preventDefault(); if (edit.text.trim() && await change(item(edit.id), { method: 'PATCH', json: { text: edit.text } })) setEdit(null); };
+  const row = (it) => edit?.id === it.id
+    ? html`<form class="todo-row todo-editing" key=${it.id} onSubmit=${save}>
+        <input class="np-input" aria-label="To-do" maxlength=${TODO_MAX} value=${edit.text} onInput=${(e) => setEdit({ ...edit, text: e.target.value })} onKeyDown=${(e) => e.key === 'Escape' && setEdit(null)}/>
+        <span class="todo-actions"><button type="button" class="text-action todo-delete" disabled=${busy} onClick=${async () => { if (await change(item(it.id), { method: 'DELETE' })) setEdit(null); }}>Delete</button>
+          <button type="button" class="text-action" onClick=${() => setEdit(null)}>Cancel</button><button class="btn sm primary" disabled=${busy || !edit.text.trim()}>Save</button></span>
+      </form>`
+    : html`<div class=${'todo-row' + (it.done ? ' todo-done' : '')} key=${it.id}>
+        <input class="todo-tick" type="checkbox" aria-label=${(it.done ? 'Not done: ' : 'Done: ') + it.text} checked=${it.done} disabled=${busy} onChange=${(e) => change(item(it.id), { method: 'PATCH', json: { done: e.target.checked } })}/>
+        <span class="todo-text"><span class="todo-words">${it.text}</span>${it.note && html`<small>${it.note}</small>`}</span>
+        <button class="text-action" aria-label=${'Edit: ' + it.text} onClick=${() => setEdit({ id: it.id, text: it.text })}>Edit</button>
+      </div>`;
+  const runLine = (r) => [r.agent, r.status === 'paused' ? `resumes at ${resumesAt(r.resume_at)}` : r.status === 'queued' ? 'waiting to start' : `running ${elapsed(r)}`, r.status === 'running' && r.activity].filter(Boolean).join(' · ');
+  const runs = (title, list) => list?.length > 0 && html`<h3 class="tasks-sub">${title}</h3>
+    ${list.map((r) => html`<button class="about-item" key=${r.id} onClick=${() => openRun && openRun(r.id)}><b>${r.title}</b><span>${runLine(r)}</span></button>`)}`;
+  const jobName = (j) => (!j.agent && JOB_NAMES[j.name]) || j.name.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
+  return html`<div class="tasks">
+    <form class="todo-add" onSubmit=${add}>
+      <input class="np-input" aria-label="New to-do" placeholder="Add something to do" maxlength=${TODO_MAX} value=${text} onInput=${(e) => setText(e.target.value)}/>
+      <button class="btn primary" disabled=${busy || !text.trim()}>Add</button>
+    </form>
+    ${(error || tasks.error) && html`<p class="connect-error" role="alert">${error || tasks.error}</p>`}
+    ${tasks.open.length ? html`<div class="todo-list">${tasks.open.map(row)}</div>`
+      : !tasks.error && html`<p class="np-note todo-empty">${tasks.done_count ? 'Everything is done.' : 'Nothing to do yet: add something here, or tell Ken what you have to do and it keeps the list.'}</p>`}
+    ${tasks.open_count > tasks.open.length && html`<p class="np-note">And ${tasks.open_count - tasks.open.length} more in the file.</p>`}
+    ${tasks.done_count > 0 && html`<button class="text-action todo-fold" aria-expanded=${showDone} onClick=${() => setShowDone(!showDone)}>${showDone ? 'Hide done' : `Done (${tasks.done_count})`}</button>
+      ${showDone && html`<div class="todo-list">${tasks.done.map(row)}</div>`}`}
+    ${runs('Running now', tasks.running)}
+    ${runs('Paused', tasks.paused)}
+    ${tasks.scheduled?.length > 0 && html`<h3 class="tasks-sub">Scheduled today</h3>
+      ${tasks.scheduled.map((j) => html`<button class="about-item" key=${(j.agent || '') + ':' + j.name} onClick=${() => openJob(j)}><b>${jobName(j)}</b><span>${[j.time, j.agent_name, (!j.agent && JOB_HELP[j.name]) || j.summary].filter(Boolean).join(' · ')}</span></button>`)}`}
+  </div>`;
+}
+
 // Ken's Brain: who it is (SOUL.md), its memory notes, projects, keys, jobs and files. (Apps are in Settings.) A calm overview
 // of one line each; open a line to see and edit that part.
-function About({ pid, onClose, onPreview, page, onAddTool }) {
-  const [a, setA] = useState(null), [jobs, setJobs] = useState([]), [section, setSection] = useState(null);
+function About({ pid, onClose, onPreview, page, onAddTool, openRun }) {
+  const [a, setA] = useState(null), [jobs, setJobs] = useState([]), [section, setSection] = useState(null), [tasks, setTasks] = useState(null);
   const [edit, setEdit] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [skill, setSkill] = useState(null);
   const load = () => {
     api(`/api/about/${pid}`).then(setA).catch((e) => setError(e.message));
     api('/api/jobs').then((all) => setJobs(all.filter((j) => (j.agent || 'home') === pid))).catch(() => {});
+    if (pid === 'home') api('/api/tasks').then(setTasks).catch(() => {});  // a Ken not yet updated has none: no card
   };
   useEffect(load, []);
   const save = async (fn) => { setBusy(true); setError(''); try { setA(await fn()); setEdit(null); } catch (e) { setError(e.message); } finally { setBusy(false); } };
@@ -2816,6 +2868,9 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
   const shownSkills = pid === 'home' ? kenSkills : (a.own_skills || []);
   const parts = [
     { key: 'soul', title: pid === 'home' ? 'Who Ken is' : 'Goal and rules', summary: firstLine, action: html`<button class="text-action" onClick=${() => setEdit({ kind: 'context', text: a.context })}>Edit</button>`, body: html`<div class="about-context">${a.context.trim() ? doc(a.context) : 'Nothing yet.'}</div>` },
+    // Tasks: their own to-do list, and what Ken is working on (running, paused, scheduled today).
+    pid === 'home' && tasks && Array.isArray(tasks.open) && { key: 'tasks', title: 'Tasks', summary: [tasks.open_count ? `${tasks.open_count} to do` : 'Nothing to do', tasks.running?.length > 0 && `${tasks.running.length} running`, tasks.paused?.length > 0 && `${tasks.paused.length} paused`].filter(Boolean).join(' · '), body: html`
+        <${Tasks} tasks=${tasks} onTasks=${setTasks} openRun=${openRun} openJob=${(j) => { if (j.agent) location.hash = chatHref(j.agent, true); else setSection('jobs'); }}/>` },
     { key: 'memory', title: pid === 'home' ? 'What Ken remembers' : 'Memory', summary: a.memory.length ? count(a.memory.length, 'note') : 'Nothing yet', action: html`<button class="text-action" onClick=${() => setEdit({ kind: 'note', isNew: true, name: '', text: '' })}>New note</button>`, body: html`
         ${a.memory.length ? a.memory.map((n) => html`<button class="about-item" onClick=${() => openNote(n.name)}><b>${n.name.replace(/\.md$/, '')}</b><span>${n.about}</span></button>`) : html`<p class="np-note">No notes yet. Ken writes them as it learns about you.</p>`}` },
     // Projects: each piece of ongoing work Ken keeps a page for (SOUL.md lists them). A Ken not yet updated sends none: no card.
@@ -3347,7 +3402,7 @@ function App() {
       const more = addMoreUrl(meta.usage, low[0].label), plans = HOSTED ? '/account/plans' : meta.usage.manage_url || meta.account_url;
       return html`<div class="update-ready plan-low" role="status"><span>${meta.usage.note || `Running low: ${low.map((l) => `${l.label.startsWith('Ken ') ? l.label : l.label.toLowerCase()}, ${l.left} left`).join('; ')}.`}</span>
         ${more && html`<a class="btn primary sm" href=${more}>Add $10</a>`}${plans && html`<a class="text-action" href=${plans}>${more ? 'See plans' : 'See options'}</a>`}</div>`; })()}
-    <${Safe} where="main">${meta.off ? html`<${KenOff} toast=${toast}/>` : setup && setup.ask_ai ? html`<${FirstThink} usage=${meta.usage} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onConnected=${(r) => { accountConnected(r); load(); }} onCredits=${(r) => { setSetup(r); loadModel(); load(); }}/>` : setup && !setup.connected ? html`<${FirstConnect} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onDone=${accountConnected}/>` : setup && model && !brainConnected ? html`<div class="brain-connect"><p class="np-help">Choose Claude or ChatGPT at the top. You can connect both in Settings.</p><${Connect} key=${model.backend} backend=${model.backend} onDone=${accountConnected}/></div>` : route.brain ? html`<${About} key=${pid} page pid=${pid} onPreview=${setPreview}/>` : html`<${ChatPage} emoji=${current?.emoji} seenTs=${opened.current.ts} voiceSetup=${setup?.voice} key=${pid + ':' + (chat && chat.pid === pid ? chat.cleared_at || 0 : 0)} pid=${pid} chat=${visibleChat} data=${today} files=${library.filter((f) => f.project === pid)} stream=${stream[pid]} activity=${activity[pid]} voice=${meta.voice && (!setup || setup.voice.state === 'ready')} toast=${toast} onPreview=${setPreview} draft=${pid === 'home' ? draft : null} onDraftUsed=${() => setDraft(null)} openRun=${setRunId} projects=${projects} onSend=${send} onVoice=${sendVoice} choices=${choices} onChoice=${(text)=>{setChoices(null);command(text).catch((e)=>toast(e.message));}} loadError=${loadError} onReload=${load} onAIAccounts=${()=>openSettings('claude')} onConnect=${(backend)=>openSettings('connect-' + backend)} usage=${meta.usage} libraryOn=${libraryOn} onTalk=${pid === 'home' && talk?.available ? () => setTalking(true) : null}/>`}<//>`}
+    <${Safe} where="main">${meta.off ? html`<${KenOff} toast=${toast}/>` : setup && setup.ask_ai ? html`<${FirstThink} usage=${meta.usage} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onConnected=${(r) => { accountConnected(r); load(); }} onCredits=${(r) => { setSetup(r); loadModel(); load(); }}/>` : setup && !setup.connected ? html`<${FirstConnect} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onDone=${accountConnected}/>` : setup && model && !brainConnected ? html`<div class="brain-connect"><p class="np-help">Choose Claude or ChatGPT at the top. You can connect both in Settings.</p><${Connect} key=${model.backend} backend=${model.backend} onDone=${accountConnected}/></div>` : route.brain ? html`<${About} key=${pid} page pid=${pid} onPreview=${setPreview} openRun=${setRunId}/>` : html`<${ChatPage} emoji=${current?.emoji} seenTs=${opened.current.ts} voiceSetup=${setup?.voice} key=${pid + ':' + (chat && chat.pid === pid ? chat.cleared_at || 0 : 0)} pid=${pid} chat=${visibleChat} data=${today} files=${library.filter((f) => f.project === pid)} stream=${stream[pid]} activity=${activity[pid]} voice=${meta.voice && (!setup || setup.voice.state === 'ready')} toast=${toast} onPreview=${setPreview} draft=${pid === 'home' ? draft : null} onDraftUsed=${() => setDraft(null)} openRun=${setRunId} projects=${projects} onSend=${send} onVoice=${sendVoice} choices=${choices} onChoice=${(text)=>{setChoices(null);command(text).catch((e)=>toast(e.message));}} loadError=${loadError} onReload=${load} onAIAccounts=${()=>openSettings('claude')} onConnect=${(backend)=>openSettings('connect-' + backend)} usage=${meta.usage} libraryOn=${libraryOn} onTalk=${pid === 'home' && talk?.available ? () => setTalking(true) : null}/>`}<//>`}
   </main>
     ${docFile && html`<${Safe} where="DocViewer"><${DocViewer} file=${docFile} onClose=${() => setDocFile(null)}/><//>`}
     ${runId && html`<${Safe} where="RunDrawer"><${RunDrawer} rid=${runId} projects=${projects} tick=${tick} onClose=${() => setRunId(null)} toast=${toast}/><//>`}

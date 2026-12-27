@@ -28,6 +28,7 @@ from brains import AIUnavailable, Brain
 import cards
 import crash
 import joblogs
+import todo
 import usage
 
 log = logging.getLogger("ken")
@@ -1737,6 +1738,64 @@ class Engine:
 
     def remove_note(self, pid: str, name: str) -> None:
         self._note(pid, name).unlink(missing_ok=True)
+
+    # ------------------------------------------------------------- to-dos
+    # Their own to-do list: one file, todo.md, beside SOUL.md (todo.py has the format). Ken edits it in the chat, the
+    # Tasks card in Brain edits the same file through here. Only that file is ever read or written.
+    def todo_file(self) -> Path:
+        return self.home_cwd / todo.FILE
+
+    def _todo_text(self) -> str:
+        """The file's text ("" when there is none yet). Refuses a file that isn't a plain file in the workspace (a link
+        could point anywhere) or one too long to be a to-do list."""
+        f = self.todo_file()
+        if f.is_symlink() or (f.exists() and not f.is_file()):
+            raise ValueError("The to-do list (todo.md) isn't a plain file, so Ken leaves it alone here.")
+        try:
+            with f.open(errors="replace") as fh:
+                text = fh.read(todo.FILE_MAX + 1)
+        except FileNotFoundError:
+            return ""
+        except OSError as e:
+            raise ValueError(f"Couldn't read the to-do list: {e.strerror or e}") from None
+        if len(text) > todo.FILE_MAX:
+            raise ValueError("The to-do list is too long to open here. Ask Ken to tidy it.")
+        return text
+
+    def todos(self) -> dict:
+        """Open and done to-dos for the screen: {open, done, open_count, done_count}, each {id, text, note, done}."""
+        return todo.listing(self._todo_text())
+
+    def todo_lines(self, limit: int = 0) -> list[str]:
+        """The open to-dos as plain lines. Never raises: a list that can't be read is an empty one here."""
+        try:
+            return todo.open_lines(self._todo_text(), limit)
+        except ValueError:
+            return []
+
+    def change_todo(self, action: str, item: str = "", text: str = "", done: bool = True) -> dict:
+        """One change from the app: add | tick | edit | remove. KeyError when the line is no longer there (Ken or
+        they changed the file meanwhile), ValueError for words that can't be saved."""
+        before = self._todo_text()
+        if action == "add":
+            after = todo.add(before, text)
+        elif action == "tick":
+            after = todo.tick(before, item, done)
+        elif action == "edit":
+            after = todo.edit(before, item, text)
+        elif action == "remove":
+            after = todo.remove(before, item)
+        else:
+            raise ValueError("Unknown change.")
+        if len(after) > todo.FILE_MAX:
+            raise ValueError("The to-do list is full. Ask Ken to clear out the done ones.")
+        if after != before:
+            f = self.todo_file()
+            f.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_name(f".{f.name}.{os.getpid()}.tmp")
+            tmp.write_text(after)
+            os.replace(tmp, f)  # never a half-written list, even if Ken stops mid-write
+        return todo.listing(after)
 
     # ------------------------------------------------------------- projects
     def _project_dir(self, written: str) -> Path | None:

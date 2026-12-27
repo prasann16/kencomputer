@@ -92,7 +92,7 @@ def test_settings_switch_and_move_a_job():
     import pytest
     bot.JOBS_FILE.write_text(json.dumps([{**BRIEF, "prompt": "brief"}]))
     assert bot.list_jobs() == [{"name": "morning-brief", "time": "07:00", "days": "daily", "date": "", "on": True, "agent": "", "agent_name": "",
-                                "summary": "brief"}]
+                                "summary": "brief", "today": True}]
     assert bot.set_job("morning-brief", on=False)[0]["on"] is False
     assert bot.set_job("morning-brief", at="06:30")[0]["time"] == "06:30"
     assert json.loads(bot.JOBS_FILE.read_text())[0]["prompt"] == "brief"  # the rest of the job is kept

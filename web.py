@@ -33,6 +33,8 @@ FIRST_TASK = "onboarding-first-task"  # the client_id the site's welcome sends i
 WEB_DIR = Path(__file__).parent / "web"
 COOKIE = "ken_token"
 MAX_UPLOAD = 200 * 1024 * 1024
+TODO_BODY_MAX = 8 * 1024  # bytes of a request that changes one to-do (the to-do itself is capped in todo.py)
+TASKS_ROWS = 50  # rows of each read-only list on the Tasks card
 # Big files (a phone's raw video) come in pieces: a proxy in front of a Ken in the cloud refuses any one request over
 # 100 MB. Each piece is appended to <chat files>/.uploads/<id>.part, and the last one moves it into place.
 MAX_PIECED = 4 * 1024 ** 3
@@ -1590,6 +1592,54 @@ class WebApp:
             return _json({"error": str(e)}, 400)
         return _json(self.engine.about(pid))
 
+    # ---- Tasks: their own to-do list (todo.md in Ken's workspace), and what Ken is doing
+    def _tasks(self, todos: dict | None = None) -> dict:
+        """What the Tasks card shows: their to-dos, then three read-only lists made from data Ken already keeps:
+        background jobs running or waiting to start, jobs paused at a usage limit, and scheduled jobs due today."""
+        try:
+            out = dict(todos if todos is not None else self.engine.todos())
+        except ValueError as e:  # a list that can't be opened here: say why, and still show what is running
+            out = {"open": [], "done": [], "open_count": 0, "done_count": 0, "error": str(e)}
+        names = {a["id"]: a["name"] for a in self.engine.list_agents()}
+
+        def row(r: dict) -> dict:
+            return {"id": r["id"], "title": r["title"], "status": r["status"], "created": r["created"], "started": r["started"],
+                    "activity": r["activity"] or "", "resume_at": r.get("resume_at") or 0,
+                    "agent": "" if r["project"] == HOME else names.get(r["project"], "")}
+
+        out["running"] = [row(r) for r in sorted(self.engine.list_runs(active=True, limit=TASKS_ROWS), key=lambda r: (r["status"] != "running", r["created"]))]
+        out["paused"] = [row(r) for r in self.engine.paused_runs()[:TASKS_ROWS]]
+        today = [j for j in (self.jobs[0]() if self.jobs else []) if j.get("on") and j.get("today")]
+        out["scheduled"] = sorted(today, key=lambda j: j.get("time", ""))[:TASKS_ROWS]
+        return out
+
+    async def tasks(self, request):
+        return _json(self._tasks())
+
+    async def todo_change(self, request):
+        """One change to the to-do list. POST {text}: add. PATCH <id> {done} or {text}: tick, untick or reword.
+        DELETE <id>. Answers with the whole card again, so the screen shows the file as it now is."""
+        item = request.match_info.get("item", "")
+        if (request.content_length or 0) > TODO_BODY_MAX:
+            return _json({"error": "That is too long for one to-do."}, 413)
+        b = await self._body(request) if request.method != "DELETE" else {}
+        try:
+            if request.method == "POST":
+                todos = self.engine.change_todo("add", text=str(b.get("text", ""))[:TODO_BODY_MAX])
+            elif request.method == "DELETE":
+                todos = self.engine.change_todo("remove", item)
+            elif "text" in b:
+                todos = self.engine.change_todo("edit", item, text=str(b.get("text", ""))[:TODO_BODY_MAX])
+            elif "done" in b:
+                todos = self.engine.change_todo("tick", item, done=bool(b.get("done")))
+            else:
+                return _json({"error": "Nothing to change."}, 400)
+        except KeyError:
+            return _json({"error": "That to-do changed since this page loaded.", **self._tasks()}, 404)
+        except ValueError as e:
+            return _json({"error": str(e)}, 400)
+        return _json(self._tasks(todos))
+
     async def project_files(self, request):
         """What is in a project's folder, or in a folder inside it (?path=), newest first, a page at a time (?offset=)."""
         q = request.query
@@ -1904,6 +1954,10 @@ class WebApp:
         r.add_route("*", "/api/about/{pid}/memory/{name}", self.note)
         r.add_get("/api/about/{pid}/projects/{name:.+}", self.project)
         r.add_put("/api/about/{pid}/projects/{name:.+}", self.project)
+        r.add_get("/api/tasks", self.tasks)
+        r.add_post("/api/tasks/todos", self.todo_change)
+        r.add_patch("/api/tasks/todos/{item}", self.todo_change)
+        r.add_delete("/api/tasks/todos/{item}", self.todo_change)
         r.add_get("/api/about/{pid}/project-files/{name:.+}", self.project_files)
         r.add_get("/api/about/{pid}/project-file/{name:.+}", self.project_file)
         r.add_delete("/api/skills/{sid}", self.remove_skill)
