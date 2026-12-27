@@ -37,7 +37,7 @@ def test_sweep_keeps_the_brain_and_clears_old_work(tmp_path):
     if os.utime in os.supports_follow_symlinks:  # not on Windows; the sweep then goes by the folder's own time
         os.utime(link, (old, old), follow_symlinks=False)
 
-    did = sweep(home)
+    did = sweep(home, cloud=True)  # a Ken in the cloud: where it works is cleared too
 
     for p in brain + [outside, raw_new, reel_kept, cut_kept, sent_kept, doc_kept, target]:
         assert p.exists(), p
@@ -59,3 +59,29 @@ def test_sweep_never_leaves_kens_folder_through_a_linked_workspace(tmp_path):
     (home / "work").symlink_to(elsewhere.parent)  # a workspace folder that is itself a link is skipped
     sweep(home)
     assert elsewhere.exists()
+
+
+def test_on_their_own_computer_where_ken_works_is_never_cleared(tmp_path, monkeypatch):
+    """Their projects, Ken's notes and its code live in work: untouched for a week, they are still theirs. (The first
+    Mac app with the sweep deleted 15,000 files from a work folder in one night.)"""
+    monkeypatch.delenv("KEN_PLATFORM", raising=False)
+    home = tmp_path / ".ken"
+    theirs = [make(home / "work" / "SOUL.md", 400), make(home / "work" / "todo.md", 30),
+              make(home / "work" / "taxes-2026" / "README.md", 9), make(home / "work" / "site" / "src" / "index.html", 60),
+              make(home / "agents" / "helper" / "files" / "notes.md", 30)]
+    link = home / "work" / "site" / "node_modules"
+    target = make(tmp_path / "kit" / "pkg.js", 0)
+    link.symlink_to(target.parent)
+    copies_old = [make(home / "inbox" / "old.pdf", 8), make(home / "outbox" / "clip.mp4", 8), make(home / "inbox" / ".uploads" / "abc.part", 2)]
+    copy_new = make(home / "inbox" / "lease.pdf", 6)
+
+    did = sweep(home)
+
+    for p in theirs + [copy_new, target]:
+        assert p.exists(), p
+    assert link.is_symlink()
+    for p in copies_old:
+        assert not p.exists(), p
+    assert did["removed"] == 3
+    monkeypatch.setenv("KEN_PLATFORM", "ken-hosted")  # the same folder on a Ken in the cloud is still cleared
+    assert sweep(home)["removed"] >= len(theirs)

@@ -1,10 +1,17 @@
 """Ken's workspace tidies itself, so nothing piles up on a small disk (a Ken in the cloud) or a big one.
 
-One rule: anything in Ken's workspace folders goes 7 days after it last changed. That's what people attach (inbox),
-where Ken works (work), what it hands back (outbox) and each helper agent's files folder, all inside Ken's own
-folder (~/.ken). Never the brain (memory, soul, skills), settings, logins, schedules, chat history or installed tools,
-and never anything outside ~/.ken: a person's own files are only ever copied in. (Pieces of an upload that never
-finished go after a day; nobody can use them. Removed chats/ in the inbox stays: the files of an agent they removed.) Links are removed as links; what they point to is never touched.
+What people attach (inbox) and what Ken hands back (outbox) go 7 days after they last changed: both are copies.
+
+Where Ken works (work, and each helper agent's files folder) is only ever cleared by itself on a Ken in the cloud,
+whose disk is small. On a person's own computer it is never cleared: their projects live there (engine.py, Projects),
+with Ken's own notes and code, and a file nobody has touched for a week is still theirs. The first Mac app with this
+sweep deleted 15,000 files from a work folder in one night. When the disk does run short there, Ken stops and asks
+with a list (usage.py); nothing goes without their yes.
+
+Never the brain (memory, soul, skills), settings, logins, schedules, chat history or installed tools, and never
+anything outside ~/.ken: a person's own files are only ever copied in. (Pieces of an upload that never finished go
+after a day; nobody can use them. Removed chats/ in the inbox stays: the files of an agent they removed.) Links are
+removed as links; what they point to is never touched.
 """
 import logging
 import os
@@ -19,11 +26,20 @@ EVERY = 6 * 3600  # how often the sweep runs
 KEPT = "Removed chats"  # in the inbox: the files of an agent they removed (engine.REMOVED_CHATS), never swept
 
 
-def roots(home: Path) -> list[Path]:
-    found = [home / "inbox", home / "work", home / "outbox"]
+def in_the_cloud() -> bool:
+    """A Ken on a computer in the cloud (KEN_PLATFORM names the host), not on a person's own."""
+    return bool(os.environ.get("KEN_PLATFORM"))
+
+
+def roots(home: Path, cloud: bool | None = None) -> list[Path]:
+    """The folders the sweep clears. Where Ken works is only among them in the cloud (see the top)."""
+    cloud = in_the_cloud() if cloud is None else cloud
+    found = [home / "inbox", home / "outbox"]
     agents = home / "agents"
-    if agents.is_dir() and not agents.is_symlink():
-        found += [a / "files" for a in agents.iterdir() if a.is_dir() and not a.is_symlink()]
+    if cloud:
+        found.append(home / "work")
+        if agents.is_dir() and not agents.is_symlink():
+            found += [a / "files" for a in agents.iterdir() if a.is_dir() and not a.is_symlink()]
     return [r for r in found if r.is_dir() and not r.is_symlink()]
 
 
@@ -31,12 +47,12 @@ def keep_days(path: Path, root: Path) -> int:
     return UPLOAD_DAYS if ".uploads" in path.relative_to(root).parts else KEEP_DAYS
 
 
-def sweep(home: Path, now: float | None = None) -> dict:
+def sweep(home: Path, now: float | None = None, cloud: bool | None = None) -> dict:
     """Delete what's past its time in Ken's workspace folders. Returns what it did, for the log."""
     now = time.time() if now is None else now
     home = home.resolve()
     removed, freed = 0, 0
-    for root in roots(home):
+    for root in roots(home, cloud):
         root = root.resolve()
         if home not in root.parents:  # only ever inside Ken's own folder
             continue
