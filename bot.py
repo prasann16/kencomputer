@@ -946,6 +946,10 @@ SYSTEM_PROMPT = (
     'like {"name": "morning-brief", "time": "07:00", "days": "daily", "prompt": "..."}; '
     '"on": false pauses a job without deleting it; "date": "2026-10-31" makes it one-time: it runs that '
     'day only and Ken removes it after (use it for reminders, not "days" plus a date check in the prompt). '
+    'A job, here or a background one, may carry "model" (an id from your list of available models) and "runtime" '
+    '("claude" or "codex") to run on that instead of your usual one; anything unknown falls back to the usual one. '
+    "Mechanical work (searching, scraping, converting files, filing notes) should go to a cheaper model; keep your "
+    "usual one for judgement. "
     "Every install ships with two: morning-brief and nightly-review. "
     "Edit the morning-brief prompt freely as you learn what they want in it. "
     '"days" is "daily", "weekdays", or comma-separated short names like "mon,wed,fri". '
@@ -2160,6 +2164,12 @@ async def send_outbound(bot, text: str, reply_to: int | None = None, quiet: bool
 JOB_LABELS = {"morning-brief": "☀️ Morning brief", "nightly-review": "🌙 Nightly review"}
 
 
+def job_runs_on(job: dict) -> dict:
+    """What a job in jobs.json asked to run on: optional "model", "runtime" ("claude" or "codex") and "account" (a
+    Claude account's name). The engine falls back to the usual one for anything unknown, and logs it."""
+    return {k: str(job[k]).strip() for k in ("model", "runtime", "account") if isinstance(job.get(k), str) and job[k].strip()}
+
+
 def job_tag(job: dict) -> dict:
     """What a job's messages carry, so the app and the phone can say why Ken is talking."""
     name = str(job.get("name", "job"))
@@ -2195,7 +2205,8 @@ async def run_outbound(job: dict) -> None:
     )
     log_history("system", f"[job fired: {job.get('name', 'job')}]")
     try:
-        await ENGINE.run_job(HOME, prompt, job=job_tag(job), listener=deliver, preface=late_notice(job, time.localtime()))
+        await ENGINE.run_job(HOME, prompt, job=job_tag(job), listener=deliver, preface=late_notice(job, time.localtime()),
+                             **job_runs_on(job))
     except Exception as e:
         log.warning("outbound job failed (%s)", e)
 
