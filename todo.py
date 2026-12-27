@@ -41,7 +41,7 @@ def day(now: float | None = None) -> str:
 def clean(text: str) -> str:
     """What they typed, as one line of the list. Raises ValueError when there is nothing, or too much."""
     text = " ".join(str(text).split())
-    text = re.sub(r"^[-*+] (\[[ xX]\] )?", "", text).strip()  # they pasted a list line
+    text = re.sub(r"^[-*+]\s+(\[[ xX]\]\s*)?", "", text).strip()  # they pasted a list line
     if not text:
         raise ValueError("Write what there is to do first.")
     if len(text) > TEXT_MAX:
