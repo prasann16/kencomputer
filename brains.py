@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 import runtimes
+import usage
 
 log = logging.getLogger("ken")
 # Claude Code's error when a model is newer than it supports ("...does not support this model;
@@ -62,6 +63,21 @@ class Session:
     # What the last ask used, one row per model: model, cost_usd (None when the brain can't price it)
     # and token counts. Empty when the brain didn't say.
     usage: list[dict] = []
+    # What a background job's safety net reads (engine.guarded), kept up to date while the brain works:
+    # tokens used since this session opened, weighed by what they cost (usage.weighed), and how many times in a row
+    # the brain has just done the very same step (the same tool with the same input).
+    work_tokens: float = 0.0
+    same_steps: int = 0
+    _last_step: str = ""
+
+    def _step(self, name: str, args) -> None:
+        """Note a step the brain took, to tell a loop (the same one over and over) from work."""
+        try:
+            step = name + json.dumps(args, sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            step = name + repr(args)
+        self.same_steps = self.same_steps + 1 if step == self._last_step else 1
+        self._last_step = step
 
     async def ask(
         self, prompt: str, on_text: OnText, on_tool: OnTool | None = None, on_delta: OnText | None = None
@@ -369,6 +385,7 @@ class ClaudeSession(Session):
         last_text = ""
         final = None
         partial = ""
+        call_out, helpers = 0, {}  # output tokens counted for the AI call under way; each helper's tokens so far
         starting = {"name": "", "json": "", "said": set()}  # a step the AI is still writing (a 30-second page)
         try:
             await self.client.query(prompt)
@@ -401,12 +418,28 @@ class ClaudeSession(Session):
                         self.brain.on_rate_limit(info.raw or {"status": info.status, "resetsAt": info.resets_at,
                                                               "rateLimitType": info.rate_limit_type, "utilization": info.utilization})
                     continue
+                if isinstance(msg, SystemMessage) and msg.subtype in ("task_progress", "task_notification"):
+                    # A helper's own AI calls aren't in this stream: only its running total is, here.
+                    total = ((msg.data or {}).get("usage") or {}).get("total_tokens") or 0
+                    task = (msg.data or {}).get("task_id") or ""
+                    if isinstance(total, (int, float)) and total > helpers.get(task, 0):
+                        self.work_tokens += total - helpers.get(task, 0)
+                        helpers[task] = total
                 if isinstance(msg, StreamEvent):
                     ev = msg.event or {}
                     if ev.get("type") == "message_start":
                         partial = ""
                         u = (ev.get("message") or {}).get("usage") or {}
                         self.context_tokens = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                        # Each AI call is counted as it's made (the totals in ResultMessage come only when the whole
+                        # turn ends, hours later for a job): what it read here, what it wrote in message_delta.
+                        call_out = u.get("output_tokens") or 0
+                        self.work_tokens += usage.weighed(u.get("input_tokens") or 0, call_out, u.get("cache_read_input_tokens") or 0,
+                                                          u.get("cache_creation_input_tokens") or 0)
+                    elif ev.get("type") == "message_delta":
+                        out = (ev.get("usage") or {}).get("output_tokens") or 0
+                        self.work_tokens += usage.weighed(output=max(0, out - call_out))
+                        call_out = max(call_out, out)
                     elif ev.get("type") == "content_block_delta" and (ev.get("delta") or {}).get("type") == "text_delta":
                         partial += ev["delta"].get("text", "")
                         if on_delta is not None and msg.parent_tool_use_id is None:
@@ -437,6 +470,8 @@ class ClaudeSession(Session):
                     if getattr(msg, "error", None):
                         continue  # Claude Code's own "API Error: …" line: the turn fails and Ken says it in plain words
                     for block in msg.content:
+                        if isinstance(block, ToolUseBlock) and getattr(msg, "parent_tool_use_id", None) is None:
+                            self._step(block.name, block.input)
                         if isinstance(block, ToolUseBlock) and on_tool is not None:
                             said = describe_tool(block.name, block.input)
                             if said not in starting["said"]:  # not already shown when it started

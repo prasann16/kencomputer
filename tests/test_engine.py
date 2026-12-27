@@ -901,6 +901,7 @@ def test_room_for_one_more_job_is_read_from_the_computer(monkeypatch):
     import usage
     monkeypatch.setattr(usage.sys, "platform", "linux")
     monkeypatch.setattr(usage.os, "getloadavg", lambda: (0.5, 0, 0), raising=False)  # Windows has none
+    monkeypatch.setattr(usage.os, "cpu_count", lambda: 8)
     gb = 2**30
     monkeypatch.setattr(usage, "ken_memory", lambda root=None: 3 * gb)  # the chat and two jobs: 1 GB each
     monkeypatch.setattr(usage, "memory", lambda: {"total": 8 * gb, "available": 5 * gb})
@@ -908,8 +909,10 @@ def test_room_for_one_more_job_is_read_from_the_computer(monkeypatch):
     monkeypatch.setattr(usage, "memory", lambda: {"total": 8 * gb, "available": 1.5 * gb})
     assert not usage.room_for_more(2)  # another 1 GB job would leave too little
     monkeypatch.setattr(usage, "memory", lambda: {"total": 8 * gb, "available": 5 * gb})
+    monkeypatch.setattr(usage.os, "getloadavg", lambda: (9.0, 0, 0))
+    assert usage.room_for_more(2)  # every processor busy, but jobs mostly wait on the AI: memory decides
     monkeypatch.setattr(usage.os, "getloadavg", lambda: (64.0, 0, 0))
-    assert not usage.room_for_more(2)  # every processor busy
+    assert not usage.room_for_more(2)  # swamped
 
 
 async def test_clearing_a_chat_files_what_mattered_into_memory(engine):
