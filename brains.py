@@ -254,14 +254,16 @@ def held_hooks(env: dict) -> dict | None:
         return None
     from claude_agent_sdk import HookMatcher
 
-    script = Path(__file__).with_name("held.py")
+    # Bundled in the Mac app there's no Python to hand held.py to: the engine is the program, and given a script it
+    # would start a second Ken that waits on the first forever. It has held.py inside, behind --held (bot.py).
+    script = "--held" if getattr(sys, "frozen", False) else str(Path(__file__).with_name("held.py"))
 
     async def hold(data, _tool_use_id, _context):
         tool = data.get("tool_input") or {}
         command = tool.get("command")
         if not isinstance(command, str) or not command.strip():
             return {}
-        wrapped = " ".join(shlex.quote(p) for p in (sys.executable, str(script), held, env.get("KEN_CHAT", "home"), after,
+        wrapped = " ".join(shlex.quote(p) for p in (sys.executable, script, held, env.get("KEN_CHAT", "home"), after,
                                                     base64.b64encode(command.encode()).decode()))
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                        "updatedInput": {**tool, "command": wrapped}}}

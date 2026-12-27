@@ -45,6 +45,10 @@ def run(held: Path, chat: str, after: float, command: str) -> int:
     return 0
 
 
+def main(argv: list[str]) -> int:
+    held, chat, after, encoded = argv[:4]
+    return run(Path(held), chat, float(after), base64.b64decode(encoded).decode())
+
+
 if __name__ == "__main__":
-    held, chat, after, encoded = sys.argv[1:5]
-    sys.exit(run(Path(held), chat, float(after), base64.b64decode(encoded).decode()))
+    sys.exit(main(sys.argv[1:]))

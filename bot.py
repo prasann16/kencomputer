@@ -137,11 +137,21 @@ if sys.argv[1:2] == ["--apps-file"]:  # hosted Ken: a file here, ready for an ap
     import apps
     raise SystemExit(apps.file_main(sys.argv[2:]))
 
+if sys.argv[1:2] == ["--held"]:  # a chat's command, run so a long one carries on by itself (held.py)
+    import held
+    raise SystemExit(held.main(sys.argv[2:]))
+
 # Bundled in the Mac app, Python's multiprocessing helpers re-launch this same
 # executable with `-c <code>`; run that code instead of starting a second Ken.
 if getattr(sys, "frozen", False) and "-c" in sys.argv[1:]:
     exec(sys.argv[sys.argv.index("-c") + 1])
     raise SystemExit(0)
+
+# Bundled in the Mac app, Ken starts with no arguments. Handed a script or anything else that isn't an option (as
+# every chat command once was, held.py), it would start a second Ken that waits on the first forever: stop instead.
+if getattr(sys, "frozen", False) and sys.argv[1:] and not sys.argv[1].startswith("-"):
+    print(f"Ken's engine doesn't run {sys.argv[1]}. Nothing was started.")
+    raise SystemExit(2)
 
 # A command this version doesn't have (Ken trying one from a newer version before it updated): say so and stop,
 # never start a second Ken. Ken itself starts with no options.

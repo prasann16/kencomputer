@@ -74,3 +74,24 @@ async def test_only_a_chats_commands_are_held():
     args = shlex.split(wrapped["command"])
     assert args[2:5] == ["/tmp/held", "brand", "25"] and base64.b64decode(args[5]).decode() == "npx remotion render"
     assert brains.held_hooks({"KEN_CHAT": "brand"}) is None  # a background job: commands run as long as they take
+
+
+async def test_bundled_in_the_mac_app_the_engine_runs_the_command_itself(monkeypatch):
+    """There the engine is the only program: handed held.py as a script it started a second Ken, and every chat
+    command hung on "another Ken engine is running". It goes through the engine's own --held instead."""
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", "/Applications/Ken.app/Contents/Resources/engine/ken-engine")
+    hooks = brains.held_hooks({"KEN_HOLD_AFTER": "25", "KEN_HELD_DIR": "/tmp/held", "KEN_CHAT": "brand"})
+    out = await hooks["PreToolUse"][0].hooks[0]({"tool_input": {"command": "git status"}}, "t1", None)
+    args = shlex.split(out["hookSpecificOutput"]["updatedInput"]["command"])
+    assert args[:5] == [sys.executable, "--held", "/tmp/held", "brand", "25"]
+    assert base64.b64decode(args[5]).decode() == "git status"
+
+
+def test_the_engines_held_option_runs_the_command(tmp_path):
+    """bot.py --held is held.py: the command's output and exit code come straight back, and no Ken is started."""
+    r = subprocess.run([sys.executable, str(ROOT / "bot.py"), "--held", str(tmp_path / "held"), "brand", "25",
+                        base64.b64encode(b"echo from-held; exit 3").decode()],
+                       capture_output=True, text=True, timeout=30, env={"PATH": "/usr/bin:/bin", "KEN_HOME": str(tmp_path)})
+    assert r.returncode == 3 and "from-held" in r.stdout
+    assert not (tmp_path / "engine.lock").exists()
