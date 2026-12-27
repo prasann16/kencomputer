@@ -121,10 +121,38 @@ ROLL_OVER_TOKENS = 50_000
 # Ken AI credits run on Haiku only (about 14x cheaper than Sonnet, and it did every real task in testing). Ken picks it;
 # there's no menu on credits. The site enforces it too.
 CREDIT_MODELS = ("claude-haiku-5-5",)
-# Background jobs start when the computer has room for them (usage.room_for_more, looked at again every few
-# seconds while one waits), and stop after an hour at most each.
+# Background jobs start when the computer's memory has room for them (usage.room_for_more, looked at again every few
+# seconds while one waits): never a set number.
 ROOM_CHECK = 5
-RUN_LIMIT = 60 * 60
+
+
+def _setting(name: str, default: float) -> float:
+    """A number from the environment (.env), or the default when it's missing or not a number. 0 turns a guard off."""
+    try:
+        value = float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+
+# A background job runs as long as it is getting somewhere. It used to be cut at one hour whatever it was doing, which
+# stopped healthy long jobs and restarted them from a summary; time is a poor measure of a job gone wrong (owner,
+# 2026-12-27). Four guards instead, each read while the job works (guarded) and each named in the report when it
+# stops one:
+# - stalled: nothing heard from the AI for this long (a hung tool, a dead browser, a question nobody will answer).
+RUN_STALL = _setting("KEN_JOB_STALL_MINUTES", 15) * 60
+# - spending: the tokens one job may use, weighed by cost (usage.weighed). Busy but going nowhere. At RUN_BUDGET_WARN
+#   of it the job is told to wrap up and report; at all of it, stopped. The heaviest of the first 79 real jobs used
+#   under 7 million in its hour, the usual one under 1 million.
+RUN_BUDGET = _setting("KEN_JOB_TOKEN_BUDGET", 50_000_000)
+RUN_BUDGET_WARN = 0.8
+# - looping: the very same step (same tool, same input) this many times in a row. Waiting on something by asking
+#   again each minute is the honest case, so it is well above a few.
+RUN_LOOP = int(_setting("KEN_JOB_LOOP_STEPS", 30))
+# - the ceiling: the last backstop, so nothing runs all night whatever the others missed. A job that reaches it
+#   carries on once in a fresh run (_carry_on), as a job at the old one-hour limit did.
+RUN_CEILING = _setting("KEN_JOB_MAX_HOURS", 8) * 3600
+GUARD_CHECK = 5  # seconds between looks (until_idle's too)
 # How much of a background job's report is handed on as it is. It used to be cut at 4,000 characters, silently, in the
 # middle of a sentence: Ken told them half the result and lost the file paths at the end. A longer one is saved whole
 # in the job's working folder and handed on as its start plus where the rest is (_whole_report).
@@ -176,6 +204,29 @@ def chat_transcript(home: Path, agent: str, count: int = 40) -> str:
 
 class NoAnswer(TimeoutError):
     """The AI said nothing at all for NO_ANSWER_LIMIT seconds after it was asked."""
+
+
+class GuardStop(Exception):
+    """One of a background job's guards stopped it: which one, and why in plain words (for Ken to pass on)."""
+
+    def __init__(self, guard: str, why: str):
+        self.guard, self.why = guard, why
+        super().__init__(why)
+
+
+def _span(seconds: float) -> str:
+    """15 minutes, 1 hour, 8 hours: a length of time as someone would say it."""
+    if seconds >= 3600:
+        n = round(seconds / 3600, 1)
+        return f"{n:g} hour{'' if n == 1 else 's'}"
+    if seconds >= 60:
+        n = round(seconds / 60, 1)
+        return f"{n:g} minute{'' if n == 1 else 's'}"
+    return f"{seconds:g} seconds"
+
+
+def _tokens(n: float) -> str:
+    return f"{n / 1e6:g} million" if n >= 1e6 else f"{n:,.0f}"
 
 
 class _Switched(Exception):
@@ -288,7 +339,7 @@ async def until_idle(session, work: Awaitable, limit: float = IDLE_LIMIT, first:
     task, started = asyncio.ensure_future(work), time.monotonic()
     try:
         while True:
-            done, _ = await asyncio.wait({task}, timeout=min(5, limit, first))
+            done, _ = await asyncio.wait({task}, timeout=min(GUARD_CHECK, limit, first))
             if done:
                 return task.result()
             if not getattr(session, "heard", True) and time.monotonic() - started > first:
@@ -302,6 +353,48 @@ async def until_idle(session, work: Awaitable, limit: float = IDLE_LIMIT, first:
                 await task
             except BaseException:
                 pass
+async def guarded(session, work: Awaitable, meter: dict):
+    """Await a background job's work under its guards (RUN_STALL, RUN_BUDGET, RUN_LOOP, RUN_CEILING), raising
+    GuardStop when one trips. `meter` is the job's own count, kept across a change of session: `began` (monotonic),
+    `spent` (tokens used by sessions before this one), `warned` (told to wrap up already)."""
+    task = asyncio.ensure_future(until_idle(session, work, limit=RUN_STALL or float("inf")))
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=min(GUARD_CHECK, RUN_STALL or GUARD_CHECK, RUN_CEILING or GUARD_CHECK))
+            if done:
+                try:
+                    return task.result()
+                except NoAnswer:
+                    raise
+                except asyncio.TimeoutError:
+                    raise GuardStop("stalled", f"Stopped because it stalled: nothing happened for {_span(RUN_STALL)}. A step "
+                                    "hung, or it was waiting for something that never came.") from None
+            if RUN_CEILING and time.monotonic() - meter["began"] >= RUN_CEILING:
+                raise GuardStop("ceiling", f"Stopped at the time ceiling: it had been working for {_span(RUN_CEILING)}, the "
+                                "longest one run may take.")
+            used = meter.get("spent", 0) + (getattr(session, "work_tokens", 0) or 0)
+            if RUN_BUDGET and used >= RUN_BUDGET:
+                raise GuardStop("spending", f"Stopped by the spending guard: it used its whole budget of {_tokens(RUN_BUDGET)} "
+                                "tokens without finishing.")
+            if RUN_BUDGET and used >= RUN_BUDGET_WARN * RUN_BUDGET and not meter.get("warned"):
+                meter["warned"] = True
+                with contextlib.suppress(Exception):  # a brain that can't take a message mid-turn just isn't told
+                    await session.steer(
+                        f"(From Ken's engine, not from them: this job has used {RUN_BUDGET_WARN:.0%} of its budget of "
+                        f"{_tokens(RUN_BUDGET)} tokens and is stopped when the rest is gone. Wrap up now: finish the step "
+                        "you're on, save what you have, and write your report, saying what is done and what is left.)")
+            if RUN_LOOP and (getattr(session, "same_steps", 0) or 0) >= RUN_LOOP:
+                raise GuardStop("looping", f"Stopped because it was going in circles: it did the very same step {RUN_LOOP} "
+                                "times in a row.")
+    finally:
+        if not task.done():
+            task.cancel()
+            try:
+                await task
+            except BaseException:
+                pass
+
+
 BUILTIN_TOOLS = ("browser", "email", "calendar")
 
 
@@ -1304,7 +1397,7 @@ class Engine:
             'conversation that matters. For long mechanical work (searching, scraping, converting files) you may add '
             '"model" with a cheaper one from your list of available models; leave it out for anything that needs judgement. '
             "When it finishes, its report comes back to you as a message; tell them the result "
-            "then. As many run at once as this computer has room for, and the rest wait their turn; each stops after an hour. Running jobs are "
+            "then. As many run at once as this computer's memory has room for, and the rest wait their turn. A job runs as long as it keeps getting somewhere: it is stopped only when it stalls, goes in circles or uses up its budget. Running jobs are "
             f'listed in the line at the top of each message, with how long each has run and its latest steps; to stop one, write {{"type": "stop", "run": "<id>"}} there '
             f"too. A job's id is also written, a second or two after you ask for it, to {self.requests_dir}/started/<your file's name>. Quick things, and anything that needs their answers along the way, you do yourself, here.\n"
         )
@@ -3079,33 +3172,35 @@ class Engine:
                 self._set_run(rid, activity=line)
                 self.emit("run.tool", project=pid, run=rid, text=line)
 
-            status, summary, began, reason, out_of_time = "failed", "", time.monotonic(), "", False
+            status, summary, reason, out_of_time = "failed", "", "", False
+            meter = {"began": time.monotonic(), "spent": 0, "warned": False}  # the job's guards count across both tries
             try:
                 backend, done = self.backend(pid), []
                 try:
-                    final = await asyncio.wait_for(until_idle(session, session.ask(
-                        run["prompt"], lambda t: _note(done, t, on_text), lambda t: _note(done, t, on_tool))), RUN_LIMIT)
+                    final = await guarded(session, session.ask(
+                        run["prompt"], lambda t: _note(done, t, on_text), lambda t: _note(done, t, on_tool)), meter)
                 except Exception as e:
-                    if (isinstance(e, asyncio.TimeoutError) and not isinstance(e, NoAnswer)) or not (switched := self.switch_to_credits(pid)):
+                    if isinstance(e, GuardStop) or not (switched := self.switch_to_credits(pid)):
                         raise
                     self.log_message(pid, "ken", switched)
+                    meter["spent"] += getattr(session, "work_tokens", 0) or 0
                     session = await self._on_credits(session, pid, "background", backend, new, done)
                     self.run_sessions[rid] = session
-                    final = await asyncio.wait_for(until_idle(session, session.ask(
-                        self._ask_on_credits(run["prompt"], backend, pid, done), on_text, on_tool)), RUN_LIMIT)
+                    final = await guarded(session, session.ask(
+                        self._ask_on_credits(run["prompt"], backend, pid, done), on_text, on_tool), meter)
                 status = "done"
                 summary, display = self._reply(pid, (final or last or "Finished.").strip())
             except asyncio.CancelledError:
                 status, summary = "stopped", (last or "Stopped.").strip()
             except Exception as e:
                 log.warning("run %s failed: %s", rid, e)
-                if isinstance(e, NoAnswer) or not isinstance(e, asyncio.TimeoutError):
+                if isinstance(e, GuardStop):  # which guard and why, in plain words, so Ken can tell them
+                    out_of_time = e.guard == "ceiling"
+                    reason = e.why
+                    summary = e.why + (f" Last thing it said: {last.strip()[:1500]}" if last.strip() else "")
+                else:
                     reason = self.explain(e, pid)[0]
                     summary = f"Failed: {reason}"
-                else:
-                    out_of_time = time.monotonic() - began >= RUN_LIMIT - 60
-                    reason = "It hit the one-hour limit." if out_of_time else "Ken went quiet for 45 minutes."
-                    summary = ("Stopped: it hit the one-hour limit." if out_of_time else "Stopped: Ken went quiet for 45 minutes.") + (f" Last thing it said: {last.strip()[:1500]}" if last.strip() else "")
             finally:
                 self.run_sessions.pop(rid, None)
                 self.record_usage(session, pid, "background")
@@ -3131,8 +3226,8 @@ class Engine:
                       origin=origin, **({"continued": True} if carried else {}))
             if carried:
                 return
-            if out_of_time and (hours := self._carried(run["title"]) + 1) > 1:
-                reason = f"It worked on it for {hours} hours and still wasn't done."
+            if out_of_time and (parts := self._carried(run["title"]) + 1) > 1:
+                reason = f"It worked on it for {_span(parts * RUN_CEILING)} and still wasn't done."
             if status != "stopped" and pid == HOME:
                 # Like a helper reporting back: Ken reads the result and tells them, wherever they are.
                 self._bg.append(asyncio.create_task(self._report_run(run, status, summary, reason)))
@@ -3177,11 +3272,12 @@ class Engine:
         return (f"{head.rstrip()}\n\n(The report stops here: it was {len(report):,} characters long and this is the first "
                 f"{len(head.rstrip()):,}. {where})")
 
-    # A job cut off by the one-hour limit is usually just a big job (a month of posts), not a broken one: it carries on
-    # in a fresh run from what it already made, up to this many times, before Ken tells them it didn't finish.
-    CARRY_ONS = 2
+    # A job cut off by the time ceiling (RUN_CEILING, the only guard that carries on) was still getting somewhere, or
+    # one of the others would have stopped it: it carries on in a fresh run from what it already made, this many times,
+    # before Ken tells them it didn't finish. Once, now that a run may take hours: twice was for the one-hour limit.
+    CARRY_ONS = 1
     _CARRIED = re.compile(r" \(continued(?: (\d+))?\)$")
-    _CARRY_NOTE = "\n\n(This job already ran for an hour"
+    _CARRY_NOTE = "\n\n(This job already ran for as long as one run may"
 
     def _carried(self, title: str) -> int:
         """How many times a job has carried on already, from its title: "Posts (continued 2)" is 2."""

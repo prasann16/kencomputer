@@ -1215,7 +1215,7 @@ function RunCard({ run, project, openRun, toast, showProject = true }) {
     </div>
     <div class="run-actions"><button class="text-action" onClick=${() => openRun(run.id)}>Open</button></div>
   </div>`;
-  const step = run.status === 'queued' ? 'Waiting for a free slot' : run.activity || 'Working';
+  const step = run.status === 'queued' ? 'Waiting for room on this computer' : run.activity || 'Working';
   return html`<div class="card run">
     <span class="run-dot" aria-hidden="true"></span>
     <div class="run-text">
@@ -1264,7 +1264,7 @@ function RunningPill({ runs, toast, onOpen }) {
       <span aria-hidden="true">⏳</span>${list.length > 1 && html`<b>${list.length} running</b><span class="sep">·</span>`}<span class="ellipsis">${first.title}</span><span class="sep">·</span><span class="t">${since(first)}</span><span class="chev" aria-hidden="true">›</span>
     </button>
     ${open && html`<div class="running-list" role="dialog" aria-label="Running jobs">${list.map((r) => html`<div class="running-item" key=${r.id}>
-      <button class="run-text run-open" title="Watch" onClick=${() => { setOpen(false); onOpen?.(r.id); }}><div class="title ellipsis">${r.title}</div><div class="run-step ellipsis" key=${r.activity}>${r.status === 'queued' ? 'Waiting for a free slot' : r.activity || 'Working'}</div></button>
+      <button class="run-text run-open" title="Watch" onClick=${() => { setOpen(false); onOpen?.(r.id); }}><div class="title ellipsis">${r.title}</div><div class="run-step ellipsis" key=${r.activity}>${r.status === 'queued' ? 'Waiting for room on this computer' : r.activity || 'Working'}</div></button>
       <span class="t">${since(r)}</span>
       <button class="btn sm" disabled=${!!stopping[r.id]} onClick=${() => stop(r.id)}>${stopping[r.id] ? 'Stopping…' : 'Stop'}</button>
     </div>`)}</div>`}
