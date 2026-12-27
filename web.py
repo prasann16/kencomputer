@@ -1731,6 +1731,34 @@ class WebApp:
             raise web.HTTPNotFound()
         return _json({"ok": True})
 
+    async def resume_run(self, request):
+        """A job paused at a usage limit: start it again now."""
+        try:
+            return _json(self.engine.resume_run(request.match_info["rid"], by="you"))
+        except KeyError:
+            raise web.HTTPNotFound()
+        except ValueError as e:
+            return _json({"error": str(e)}, 400)
+
+    async def run_log(self, request):
+        """A background job's full log and last known state (joblogs), to read in the app."""
+        rid = request.match_info["rid"]
+        try:
+            run = self.engine._run_row(rid)
+        except KeyError:
+            raise web.HTTPNotFound()
+        logs = self.engine.job_logs
+        return _json({"id": rid, "title": run["title"], "status": run["status"], "log": logs.read(rid),
+                      "state": logs.state(rid), "path": str(logs.path(rid))})
+
+    async def job_log(self, request):
+        """A scheduled job's last run: its log and state."""
+        logs = self.engine.job_logs
+        jid = logs.latest("job-" + request.match_info["name"] + "-")
+        if not jid:
+            return _json({"id": "", "log": "", "state": {}, "path": ""})
+        return _json({"id": jid, "log": logs.read(jid), "state": logs.state(jid), "path": str(logs.path(jid))})
+
     async def resolve(self, request):
         b = await self._body(request)
         if b.get("decision") not in ("approve", "skip"):
@@ -1886,6 +1914,8 @@ class WebApp:
         r.add_post("/api/runs", self.start_run)
         r.add_get("/api/runs/{rid}", self.get_run)
         r.add_post("/api/runs/{rid}/stop", self.stop_run)
+        r.add_post("/api/runs/{rid}/resume", self.resume_run)
+        r.add_get("/api/runs/{rid}/log", self.run_log)
         r.add_post("/api/approvals/{aid}", self.resolve)
         r.add_post("/api/voice", self.voice)
         r.add_post("/api/onboarding", self.onboarding_facts)
@@ -1898,6 +1928,7 @@ class WebApp:
         r.add_get("/api/connections", self.connections_status)
         r.add_get("/api/jobs", self.jobs_list)
         r.add_patch("/api/jobs/{name}", self.jobs_change)
+        r.add_get("/api/jobs/{name}/log", self.job_log)
         r.add_post("/api/feedback", self.send_feedback)
         r.add_post("/api/ui-error", self.ui_error)
         r.add_get("/api/privacy", self.privacy_settings)

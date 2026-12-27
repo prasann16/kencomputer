@@ -418,6 +418,7 @@ BRAINS["claude"].on_rate_limit = USAGE.record
 BRAINS["codex"].on_rate_limit = USAGE.record_codex
 ENGINE.plan_limits = USAGE.limits
 ENGINE.limit_resets = USAGE.resets
+ENGINE.limit_reset_at = USAGE.reset_at  # when a job paused at a limit may start again
 # Ken in the cloud: each message's note says which apps are connected (apps.connected_line), fresh after a connect.
 def _connected_apps() -> str:
     """Ken in the cloud: what's connected, from the host's apps and what this computer connects itself."""

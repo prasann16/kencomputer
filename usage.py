@@ -376,6 +376,13 @@ class Usage:
                 and (w.get("status") == "rejected" or (w.get("pct") or 0) >= 100)]
         return when(max(full), now) if full else ""
 
+    def reset_at(self, plan: str, now: float | None = None) -> float | None:
+        """resets, as epoch seconds (None when no window of the plan is at its limit): when a paused job may resume."""
+        now = time.time() if now is None else now
+        full = [w["resets_at"] for w in self.load().get(plan, {}).values() if w.get("resets_at") and w["resets_at"] > now
+                and (w.get("status") == "rejected" or (w.get("pct") or 0) >= 100)]
+        return max(full) if full else None
+
     def report(self, backend: str, now: float | None = None, mem: dict | None = None, ken: int | None = None) -> str:
         """/usage: each window's meter and when it resets, then this computer's memory."""
         now = time.time() if now is None else now
