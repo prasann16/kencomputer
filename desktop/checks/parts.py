@@ -27,3 +27,18 @@ if importlib.util.find_spec("mlx_whisper"):
 
     assert get_tokenizer(True).encode(" hello"), "mlx-whisper's vocabulary files"
     print("gpu voice parts load")
+
+# A chat's commands go through Ken's own program in the app (`--held`, held.py). When that started a second Ken instead,
+# every command in a chat hung (0.1.39-beta.3); only the bundled engine can show it, so the release checks it here.
+import sys  # noqa: E402
+
+if getattr(sys, "frozen", False) and sys.platform != "win32":
+    import base64
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        r = subprocess.run([sys.executable, "--held", tmp + "/held", "home", "10", base64.b64encode(b"echo hi; exit 3").decode()],
+                           capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "HOME": tmp, "KEN_HOME": tmp + "/ken"})
+    assert (r.returncode, r.stdout) == (3, "hi\n"), (r.returncode, r.stdout, r.stderr[-400:])
+    print("a chat's command runs through the app's own program")

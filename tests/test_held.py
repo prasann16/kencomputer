@@ -74,3 +74,28 @@ async def test_only_a_chats_commands_are_held():
     args = shlex.split(wrapped["command"])
     assert args[2:5] == ["/tmp/held", "brand", "25"] and base64.b64decode(args[5]).decode() == "npx remotion render"
     assert brains.held_hooks({"KEN_CHAT": "brand"}) is None  # a background job: commands run as long as they take
+
+
+async def test_in_the_mac_app_the_command_goes_through_kens_own_program(monkeypatch):
+    """The Mac app has no Python: sys.executable is Ken's own program. Handed held.py as a script it started a second
+    Ken, which waited forever for the first one to stop, so every command in a chat hung (0.1.39-beta.3)."""
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", "/Applications/Ken.app/Contents/Resources/engine/ken-engine")
+    hooks = brains.held_hooks({"KEN_HOLD_AFTER": "25", "KEN_HELD_DIR": "/tmp/held", "KEN_CHAT": "brand"})
+    out = await hooks["PreToolUse"][0].hooks[0]({"tool_input": {"command": "echo hi"}}, None, None)
+    parts = shlex.split(out["hookSpecificOutput"]["updatedInput"]["command"])
+    assert parts[:5] == [sys.executable, "--held", "/tmp/held", "brand", "25"] and base64.b64decode(parts[5]).decode() == "echo hi"
+    assert not any(p.endswith(".py") for p in parts)
+
+
+def test_kens_program_runs_a_held_command_itself_and_never_starts_a_second_ken(tmp_path):
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "KEN_HOME": str(tmp_path / "ken")}
+    encoded = base64.b64encode(b"echo hi; exit 3").decode()
+    r = subprocess.run([sys.executable, str(ROOT / "bot.py"), "--held", str(tmp_path / "held"), "brand", "5", encoded],
+                       capture_output=True, text=True, timeout=30, env=env)
+    assert r.returncode == 3 and r.stdout == "hi\n"
+    # A script handed to it as if it were Python is refused at once, not answered by starting Ken.
+    r = subprocess.run([sys.executable, str(ROOT / "bot.py"), str(ROOT / "held.py"), str(tmp_path / "held"), "brand", "5", encoded],
+                       capture_output=True, text=True, timeout=30, env=env)
+    assert r.returncode == 2 and "Nothing was started" in r.stdout
+    assert not (tmp_path / "ken").exists()

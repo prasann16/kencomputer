@@ -4,7 +4,8 @@ back, as if it had run directly. If it's still going, it's left running on its o
 and this returns at once: Ken's engine watches the folder and, when the command ends, tells that chat what came of it
 (engine._watch_held). Nothing is stopped or lost, and it doesn't depend on the AI remembering to hand long work off.
 
-Usage: held.py <held_dir> <chat> <after seconds> <command, base64>"""
+Usage: held.py <held_dir> <chat> <after seconds> <command, base64>
+In the Mac app there is no Python to run this file with: the app's own program runs it as `--held <the same four>`."""
 from __future__ import annotations
 
 import base64
@@ -45,6 +46,10 @@ def run(held: Path, chat: str, after: float, command: str) -> int:
     return 0
 
 
+def main(args: list[str]) -> int:
+    held, chat, after, encoded = args[:4]
+    return run(Path(held), chat, float(after), base64.b64decode(encoded).decode())
+
+
 if __name__ == "__main__":
-    held, chat, after, encoded = sys.argv[1:5]
-    sys.exit(run(Path(held), chat, float(after), base64.b64decode(encoded).decode()))
+    sys.exit(main(sys.argv[1:]))
