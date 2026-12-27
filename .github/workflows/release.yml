@@ -62,6 +62,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }  # the build's serial is main's commit count (desktop/engine_package.py)
       # uv's Python carries its own OpenSSL, and requirements.txt pins every part.
       - uses: astral-sh/setup-uv@v6
       - run: |
@@ -72,6 +73,8 @@ jobs:
       - run: dist/engine-${{ matrix.arch }}/ken-engine/ken-engine -c "exec(open('desktop/checks/parts.py').read())"
       # Claude Code and Codex aren't in the app: download both the way a Mac without them would, and run them.
       - run: env PATH=/usr/bin:/bin KEN_HOME="$RUNNER_TEMP/ken" dist/engine-${{ matrix.arch }}/ken-engine/ken-engine -c "exec(open('desktop/checks/runtimes.py').read())"
+      # An engine update (launch.py) runs inside this build: its own code and pages, the build's libraries.
+      - run: .venv/bin/python desktop/checks/update.py dist/engine-${{ matrix.arch }}/ken-engine/ken-engine
       - run: tar -czf engine-${{ matrix.arch }}.tgz -C dist engine-${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:

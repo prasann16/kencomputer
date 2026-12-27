@@ -26,7 +26,7 @@ if sys.argv[1:2] == ["--eleven"]:  # the video skill's ElevenLabs helper, run by
     import runpy
     from pathlib import Path
 
-    _script = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "skills" / "video" / "scripts" / "eleven.py"
+    _script = Path(__file__).resolve().parent / "skills" / "video" / "scripts" / "eleven.py"
     sys.argv = [str(_script), *sys.argv[2:]]
     runpy.run_path(str(_script), run_name="__main__")
     raise SystemExit(0)
@@ -35,7 +35,7 @@ if sys.argv[1:2] == ["--tools"]:  # the live-data skill's helper (treg's catalog
     import runpy
     from pathlib import Path
 
-    _script = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "skills" / "live-data" / "scripts" / "tools.py"
+    _script = Path(__file__).resolve().parent / "skills" / "live-data" / "scripts" / "tools.py"
     sys.argv = [str(_script), *sys.argv[2:]]
     runpy.run_path(str(_script), run_name="__main__")
     raise SystemExit(0)
@@ -175,6 +175,7 @@ import httpx
 from dotenv import load_dotenv
 
 import crash
+import engine_updates
 import runtimes
 
 from brains import ClaudeBrain
@@ -727,12 +728,15 @@ async def flush_outbox(bot, chat_id: int, quiet: bool = False) -> None:
 
 
 FROZEN = getattr(sys, "frozen", False)  # running from the engine bundled in Ken.app
-SOURCE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))  # templates ship here
+# Templates, skills and pages ship beside this file: in the checkout, in the Mac app, and in an engine update the app
+# runs instead of the one it shipped with (launch.py), which brings its own.
+SOURCE = Path(__file__).resolve().parent
 
 
 def _current_rev() -> str:
-    if FROZEN:
-        return os.environ.get("KEN_APP_VERSION", "app")
+    if FROZEN:  # the app's version, and the engine update it's running if that's newer than the one it shipped with
+        update = os.environ.get("KEN_ENGINE_SERIAL", "") if os.environ.get("KEN_ENGINE_SRC") else ""
+        return os.environ.get("KEN_APP_VERSION", "app") + (f"+{update}" if update else "")
     try:
         import subprocess
 
@@ -3931,7 +3935,7 @@ async def run() -> None:
     web_app = await start_engine()
     # A reply cut off by the last restart carries on, in Telegram too when that's where they asked.
     ENGINE.resume_listener = lambda via: (lambda text: send_outbound(PHONE.bot, text)) if via == "telegram" else None
-    background = [asyncio.create_task(scheduler()), asyncio.create_task(self_update()), asyncio.create_task(warmup()),
+    background = [asyncio.create_task(scheduler()), asyncio.create_task(self_update()), asyncio.create_task(engine_updates.watch(KEN_HOME, restart_would_cut_in, lambda: os._exit(0))), asyncio.create_task(warmup()),
                   asyncio.create_task(USAGE.watch_memory()), asyncio.create_task(USAGE.watch_disk(stop_all_work, more_space(), ask=ask_to_clear)),
                   asyncio.create_task(keep_awake()),
                   asyncio.create_task(runtimes.update(signed_in()))]

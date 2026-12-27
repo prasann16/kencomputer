@@ -360,6 +360,17 @@ class WebApp:
                       # Agents (a chat per part of their life) in the sidebar: on for everyone
                       "agents": True})
 
+    async def engine_update(self, request):
+        """The Mac app: which engine update is running and what it changed (engine_updates.py). {} where there are none."""
+        import engine_updates
+        return _json(engine_updates.status(self.engine.home) or {})
+
+    async def engine_update_back(self, request):
+        """Go back to the version before; it starts at the next quiet moment."""
+        import engine_updates
+        status = engine_updates.go_back(self.engine.home)
+        return _json(status) if status else _json({"error": "There's no earlier version to go back to."}, 400)
+
     async def power(self, request):
         """The off switch: {on: false} stops everything Ken is doing now and keeps it off; {on: true} turns it back on."""
         on = (await self._body(request)).get("on")
@@ -1909,6 +1920,8 @@ class WebApp:
         r.add_post("/api/power", self.power)
         r.add_get("/api/models", self.model_catalog)
         r.add_get("/api/limits", self.plan_limits)
+        r.add_get("/api/engine-update", self.engine_update)
+        r.add_post("/api/engine-update/back", self.engine_update_back)
         r.add_get("/api/chats", self.chats)
         r.add_get("/api/library", self.library)
         r.add_post("/api/chats", self.new_chat)

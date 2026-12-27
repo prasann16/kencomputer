@@ -510,6 +510,9 @@ textarea.about-editor { width: 100%; height: min(56vh, 520px); font: var(--text-
 .sp-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; padding-top: var(--s2); font-size: var(--text-ui); color: var(--muted); }
 .settings-version { margin-left: auto; font-size: var(--text-sm); color: var(--faint); }
 .settings-version .text-action { font-size: var(--text-sm); }
+.engine-update { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s4); padding-top: var(--s3); font-size: var(--text-sm); color: var(--muted); }
+.engine-update .text-action { font-size: var(--text-sm); }
+.engine-notes { flex-basis: 100%; margin: 0; padding-left: var(--s5); color: var(--ink); }
 /* Rows in a grey card (accounts, connected apps, Telegram): words on the left, small outlined pills on the right. */
 .conn-list { display: flex; flex-direction: column; padding: 6px var(--s5); border-radius: var(--r-card); background: var(--well); }
 .conn-list > div { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); padding: var(--s3) 0; font-size: var(--text-md); }
