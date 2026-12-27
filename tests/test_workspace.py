@@ -77,12 +77,15 @@ def test_on_their_own_computer_nothing_is_deleted_on_a_timer(tmp_path, monkeypat
     target = make(tmp_path / "kit" / "pkg.js", 0)
     link.symlink_to(target.parent)
     piece_old, piece_new = make(home / "inbox" / ".uploads" / "abc" / "1.part", 2), make(home / "inbox" / ".uploads" / "def" / "1.part", 0)
+    scratch_old, scratch_new = make(home / "tmp" / "try" / "frame-001.png", 8), make(home / "tmp" / "probe.json", 6)
 
     did = sweep(home)
 
-    for p in theirs + [target, piece_new]:
+    for p in theirs + [target, piece_new, scratch_new]:
         assert p.exists(), p
     assert link.is_symlink() and empty.is_dir()  # not even an empty folder of theirs is tidied away
-    assert not piece_old.exists() and not piece_old.parent.exists() and did["removed"] == 1
+    assert not piece_old.exists() and not piece_old.parent.exists()
+    assert not scratch_old.exists() and not scratch_old.parent.exists() and (home / "tmp").is_dir()  # Ken's scratch goes
+    assert did["removed"] == 2
     monkeypatch.setenv("KEN_PLATFORM", "ken-hosted")  # the same folders on a Ken in the cloud are still cleared
     assert sweep(home)["removed"] >= len(theirs)

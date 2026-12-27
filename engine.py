@@ -3409,7 +3409,10 @@ class Engine:
         while True:
             running = sum(1 for r in self.list_runs(active=True, limit=1000) if r["status"] == "running")
             settled = time.monotonic() - self._last_start >= ROOM_CHECK
-            if self._run_row(rid)["status"] == "stopped" or not running or (settled and usage.room_for_more(running)):
+            # In a thread: under memory pressure the reading runs ps and vm_stat (up to 5 s each), and this loop is the
+            # one every chat's commands, the browser and Telegram's "typing" go through.
+            if self._run_row(rid)["status"] == "stopped" or not running or (
+                    settled and await asyncio.to_thread(usage.room_for_more, running)):
                 break
             await asyncio.sleep(ROOM_CHECK)
         self._last_start = time.monotonic()
