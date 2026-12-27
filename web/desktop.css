@@ -15,5 +15,8 @@ html[data-desktop='darwin'] .sp-top { padding-left: clamp(var(--s5), calc(92px +
 @media (max-width: 760px) {
   html[data-desktop='darwin'] .chat-top { padding-left: 98px; }
 }
+@media (min-width: 761px) {
+  html[data-desktop='darwin'] .shell.side-hidden .chat-top { padding-left: 92px; }
+}
 html[data-desktop] .settings-link, html[data-desktop] .clear-button, html[data-desktop] .model-select { height: 34px; }
 html[data-desktop] .conversation-thread { gap: var(--s6); }
