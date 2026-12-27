@@ -74,7 +74,7 @@ What kind of video it is decides the cut:
   and full-size frames (`ffmpeg -v error -y -ss <seconds> -i reel.mp4 -frames:v 1 checks/at-<seconds>.jpg`) wherever
   there's text and wherever they asked for something. Don't send something you wouldn't post.
 - **Send** the version the render names (its own file name, so their phone never shows an older one) with one confident line on what you did and one question, never a file path or how you
-  checked. Videos stay 7 days: say so.
+  checked. On a computer in the cloud videos stay 7 days: say so there. On their own computer they stay until they clear them.
 - **Changes later** ("bigger captions", "drop that bit"): change only that in `props.json` (or cut again with new
   ranges), render again, then look at the moment it changed, full size, in the new version next to the same
   moment in the one before. It's done only when you can see the difference yourself: a changed setting or a different

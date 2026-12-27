@@ -1,17 +1,18 @@
-"""Ken's workspace tidies itself, so nothing piles up on a small disk (a Ken in the cloud) or a big one.
+"""Ken's workspace tidies itself only where it has to: on a Ken in the cloud, whose disk is small.
 
-What people attach (inbox) and what Ken hands back (outbox) go 7 days after they last changed: both are copies.
+On a person's own computer nothing is ever deleted on a timer. Their projects live in Ken's workspace (engine.py,
+Projects) with Ken's own notes and code, beside raw footage and renders that could go, and how long a file has sat
+untouched says nothing about which is which: the first Mac app with a 7-day sweep deleted 15,000 files from a work
+folder in one night, with no Trash. When the disk runs short there, Ken stops, looks at what is actually there and
+asks with a list (usage.py); nothing goes without their yes. The one thing still cleared is pieces of an upload that
+never finished, after a day: nobody can open them.
 
-Where Ken works (work, and each helper agent's files folder) is only ever cleared by itself on a Ken in the cloud,
-whose disk is small. On a person's own computer it is never cleared: their projects live there (engine.py, Projects),
-with Ken's own notes and code, and a file nobody has touched for a week is still theirs. The first Mac app with this
-sweep deleted 15,000 files from a work folder in one night. When the disk does run short there, Ken stops and asks
-with a list (usage.py); nothing goes without their yes.
+In the cloud, one rule: anything in Ken's workspace folders goes 7 days after it last changed. That's what people
+attach (inbox), where Ken works (work), what it hands back (outbox) and each helper agent's files folder.
 
 Never the brain (memory, soul, skills), settings, logins, schedules, chat history or installed tools, and never
-anything outside ~/.ken: a person's own files are only ever copied in. (Pieces of an upload that never finished go
-after a day; nobody can use them. Removed chats/ in the inbox stays: the files of an agent they removed.) Links are
-removed as links; what they point to is never touched.
+anything outside ~/.ken: a person's own files are only ever copied in. (Removed chats/ in the inbox stays: the files
+of an agent they removed.) Links are removed as links; what they point to is never touched.
 """
 import logging
 import os
@@ -32,12 +33,13 @@ def in_the_cloud() -> bool:
 
 
 def roots(home: Path, cloud: bool | None = None) -> list[Path]:
-    """The folders the sweep clears. Where Ken works is only among them in the cloud (see the top)."""
+    """The folders the sweep looks in: all of Ken's workspace in the cloud, only the inbox (for the pieces of
+    unfinished uploads) on a person's own computer."""
     cloud = in_the_cloud() if cloud is None else cloud
-    found = [home / "inbox", home / "outbox"]
+    found = [home / "inbox"]
     agents = home / "agents"
     if cloud:
-        found.append(home / "work")
+        found += [home / "work", home / "outbox"]
         if agents.is_dir() and not agents.is_symlink():
             found += [a / "files" for a in agents.iterdir() if a.is_dir() and not a.is_symlink()]
     return [r for r in found if r.is_dir() and not r.is_symlink()]
@@ -50,6 +52,7 @@ def keep_days(path: Path, root: Path) -> int:
 def sweep(home: Path, now: float | None = None, cloud: bool | None = None) -> dict:
     """Delete what's past its time in Ken's workspace folders. Returns what it did, for the log."""
     now = time.time() if now is None else now
+    cloud = in_the_cloud() if cloud is None else cloud
     home = home.resolve()
     removed, freed = 0, 0
     for root in roots(home, cloud):
@@ -63,6 +66,8 @@ def sweep(home: Path, now: float | None = None, cloud: bool | None = None) -> di
             for name in filenames + [d for d in dirnames if (here / d).is_symlink()]:
                 path = here / name
                 try:
+                    if not cloud and ".uploads" not in path.relative_to(root).parts:
+                        continue  # on their own computer only the pieces of unfinished uploads ever go
                     st = path.lstat()
                     if now - st.st_mtime <= keep_days(path, root) * DAY:
                         continue
@@ -71,7 +76,7 @@ def sweep(home: Path, now: float | None = None, cloud: bool | None = None) -> di
                     removed, freed = removed + 1, freed + size
                 except (OSError, ValueError):
                     continue
-            if here != root:
+            if here != root and (cloud or ".uploads" in here.relative_to(root).parts):
                 try:
                     here.rmdir()  # only if it's now empty
                 except OSError:

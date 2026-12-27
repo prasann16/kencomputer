@@ -39,4 +39,4 @@ When they only want it vertical and captioned:
   the crop's x: `crop=ih*9/16:ih:<x>:0`. Two people: pick per clip who's talking, or stack them (top/bottom).
 - Then captions in Remotion (`graphics.md`), never burned in with ffmpeg.
 
-Big source files: say where the clips are and that videos stay 7 days.
+Big source files: say where the clips are and, on a computer in the cloud, that videos stay 7 days.

@@ -61,27 +61,28 @@ def test_sweep_never_leaves_kens_folder_through_a_linked_workspace(tmp_path):
     assert elsewhere.exists()
 
 
-def test_on_their_own_computer_where_ken_works_is_never_cleared(tmp_path, monkeypatch):
-    """Their projects, Ken's notes and its code live in work: untouched for a week, they are still theirs. (The first
-    Mac app with the sweep deleted 15,000 files from a work folder in one night.)"""
+def test_on_their_own_computer_nothing_is_deleted_on_a_timer(tmp_path, monkeypatch):
+    """Their projects, Ken's notes and its code live in work, and what they sent Ken and got back are theirs too:
+    untouched for a week, a year, all of it stays. (The first Mac app with the sweep deleted 15,000 files from a work
+    folder in one night.) Only the pieces of an upload that never finished go."""
     monkeypatch.delenv("KEN_PLATFORM", raising=False)
     home = tmp_path / ".ken"
     theirs = [make(home / "work" / "SOUL.md", 400), make(home / "work" / "todo.md", 30),
               make(home / "work" / "taxes-2026" / "README.md", 9), make(home / "work" / "site" / "src" / "index.html", 60),
-              make(home / "agents" / "helper" / "files" / "notes.md", 30)]
+              make(home / "work" / "videos" / "porto" / "raw.mov", 90), make(home / "agents" / "helper" / "files" / "notes.md", 30),
+              make(home / "inbox" / "lease.pdf", 400), make(home / "outbox" / "clip.mp4", 400)]
+    empty = home / "work" / "new-project"
+    empty.mkdir()
     link = home / "work" / "site" / "node_modules"
     target = make(tmp_path / "kit" / "pkg.js", 0)
     link.symlink_to(target.parent)
-    copies_old = [make(home / "inbox" / "old.pdf", 8), make(home / "outbox" / "clip.mp4", 8), make(home / "inbox" / ".uploads" / "abc.part", 2)]
-    copy_new = make(home / "inbox" / "lease.pdf", 6)
+    piece_old, piece_new = make(home / "inbox" / ".uploads" / "abc" / "1.part", 2), make(home / "inbox" / ".uploads" / "def" / "1.part", 0)
 
     did = sweep(home)
 
-    for p in theirs + [copy_new, target]:
+    for p in theirs + [target, piece_new]:
         assert p.exists(), p
-    assert link.is_symlink()
-    for p in copies_old:
-        assert not p.exists(), p
-    assert did["removed"] == 3
-    monkeypatch.setenv("KEN_PLATFORM", "ken-hosted")  # the same folder on a Ken in the cloud is still cleared
+    assert link.is_symlink() and empty.is_dir()  # not even an empty folder of theirs is tidied away
+    assert not piece_old.exists() and not piece_old.parent.exists() and did["removed"] == 1
+    monkeypatch.setenv("KEN_PLATFORM", "ken-hosted")  # the same folders on a Ken in the cloud are still cleared
     assert sweep(home)["removed"] >= len(theirs)
