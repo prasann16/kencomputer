@@ -55,6 +55,8 @@ case "${1:-help}" in
     grep -q '^KEN_NO_AUTOUPDATE=1' "$KEN_HOME/.env" 2>/dev/null && export KEN_HOSTED=1
     grep -q '^ANTHROPIC_API_KEY=.' "$KEN_HOME/.env" 2>/dev/null && export KEN_AUTH_MODE=api
     KEN_SETUP=1 bash "$KEN_HOME/app/install.sh" ;;
+  home-link) shift; "$KEN_HOME/venv/bin/python" "$KEN_HOME/app/bot.py" --home-queue link "$@" ;;
+  home-unlink) "$KEN_HOME/venv/bin/python" "$KEN_HOME/app/bot.py" --home-queue unlink ;;
   config) "${EDITOR:-nano}" "$KEN_HOME/.env" ;;
   memory) "${EDITOR:-nano}" "$KEN_HOME/work/SOUL.md" ;;
   uninstall)
@@ -80,6 +82,7 @@ ken — your AI's computer
   ken setup      connect Telegram and Claude again
   ken config     edit settings (.env)
   ken memory     edit your assistant's soul file (identity + memory)
+  ken home-link <code>  let your hosted Ken run X/LinkedIn/logged-in work here (code: kencomputer.dev/account/home)
   ken uninstall  remove Ken (keeps your memory & settings)
 EOF
     ;;
