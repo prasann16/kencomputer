@@ -238,6 +238,8 @@ class WebApp:
         self.token = load_token(home)
         self.previews = home / ".previews"  # small copies of videos for watching on a phone (_preview)
         self._preview_locks: dict[str, asyncio.Lock] = {}
+        self._thumb_room = asyncio.Semaphore(3)  # small copies of pictures being made at once (_thumb)
+        self._thumbs_swept = 0.0
         self._warming = asyncio.Semaphore(1)  # made ahead one at a time, so Ken's own editing keeps the computer
         self._encoding = asyncio.Semaphore(1)  # one encoder at a time, whoever asks: four at once were minutes each
         self._making: dict[str, float] = {}  # watching copies being encoded now: how far along, 0 to 1 (watching)
@@ -1573,6 +1575,95 @@ class WebApp:
             raise web.HTTPNotFound()
         return _json(self.engine.about(pid))
 
+    async def project(self, request):
+        """One of their projects (SOUL.md lists them): its page to read, or a new text for it."""
+        pid, key = self._pid(request), request.match_info["name"]
+        try:
+            if pid != HOME:
+                raise KeyError(key)
+            if request.method == "GET":
+                return _json(self.engine.read_project(key))
+            self.engine.write_project(key, str((await self._body(request)).get("text", "")))
+        except KeyError:
+            raise web.HTTPNotFound()
+        except ValueError as e:
+            return _json({"error": str(e)}, 400)
+        return _json(self.engine.about(pid))
+
+    async def project_files(self, request):
+        """What is in a project's folder, or in a folder inside it (?path=), newest first, a page at a time (?offset=)."""
+        q = request.query
+        try:
+            if self._pid(request) != HOME:
+                raise KeyError
+            offset = int(q.get("offset", "0") or 0)
+            return _json(await asyncio.to_thread(self.engine.list_project_files, request.match_info["name"], q.get("path", ""), offset))
+        except ValueError:
+            return _json({"error": "That isn't a place in the list."}, 400)
+        except KeyError:
+            raise web.HTTPNotFound()
+
+    THUMB_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"}
+    THUMB_AS_IS = 150 * 1024  # a picture this small is its own thumbnail
+    THUMB_SOURCE_MAX = 60 * 1024 * 1024  # a bigger picture gets none (the row shows a plain icon)
+    PICTURE_INLINE_MAX = 40 * 1024 * 1024  # a bigger picture is a download, not something to draw on the page
+
+    async def project_file(self, request):
+        """One file from a project's folder (?path=), read-only. ?text=1: a text file's words to read in place, a long
+        one cut. ?thumb=1: a picture's small copy for the list, made once per version of the file. Otherwise the file
+        itself: pictures, video, sound and PDFs open, everything else downloads (?download=1: always a download)."""
+        q = request.query
+        try:
+            if self._pid(request) != HOME:
+                raise KeyError
+            if "text" in q:
+                return _json(await asyncio.to_thread(self.engine.read_project_file, request.match_info["name"], q.get("path", "")))
+            path = self.engine.project_file(request.match_info["name"], q.get("path", ""))
+        except KeyError:
+            raise web.HTTPNotFound()
+        except ValueError as e:
+            return _json({"error": str(e)}, 400)
+        picture = path.suffix.lower() in self.THUMB_SUFFIXES
+        if "thumb" in q:
+            if not picture:
+                raise web.HTTPNotFound()
+            return await self._thumb(path)
+        return self._serve(path, download="download" in q or (picture and path.stat().st_size > self.PICTURE_INLINE_MAX))
+
+    async def _thumb(self, path: Path):
+        """A picture's small copy (320 px wide at most), kept with the watching copies and cleared with them."""
+        import hashlib
+        st = path.stat()
+        plain = path.suffix.lower() != ".heic"  # a picture any browser draws
+        if plain and st.st_size <= self.THUMB_AS_IS:
+            return self._serve(path)
+        if st.st_size > self.THUMB_SOURCE_MAX or not shutil.which("ffmpeg"):
+            if plain and st.st_size <= 20 * self.THUMB_AS_IS:
+                return self._serve(path)  # no ffmpeg here: a modest picture is shown as it is
+            raise web.HTTPNotFound()
+        key = hashlib.sha256(f"{path}:{st.st_mtime_ns}:{st.st_size}".encode()).hexdigest()[:20] + ".thumb.jpg"
+        out = self.previews / key
+        async with self._preview_locks.setdefault(key, asyncio.Lock()):
+            if not out.exists():
+                self.previews.mkdir(parents=True, exist_ok=True)
+                if time.time() - self._thumbs_swept > 86400:  # a week unseen: gone (remade on demand)
+                    self._thumbs_swept = time.time()
+                    for old in self.previews.glob("*.thumb.jpg"):
+                        try:
+                            if time.time() - old.stat().st_atime > 7 * 86400:
+                                old.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                part = out.with_suffix(".part.jpg")
+                async with self._thumb_room:  # a folder of pictures asks for many at once
+                    failed = await self._ffmpeg(["-i", str(path), "-frames:v", "1", "-update", "1",
+                                                 "-vf", "scale='min(320,iw)':-2", "-q:v", "5", str(part)], part, 20)
+                if failed or not part.exists():
+                    part.unlink(missing_ok=True)
+                    raise web.HTTPNotFound()
+                part.replace(out)
+        return web.FileResponse(out, headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
+
     async def put_tools(self, request):
         pid = self._pid(request)
         self.engine.set_tools_use(pid, list((await self._body(request)).get("use", [])))
@@ -1783,6 +1874,10 @@ class WebApp:
         r.add_get("/api/about/{pid}", self.about)
         r.add_put("/api/about/{pid}/context", self.put_about_context)
         r.add_route("*", "/api/about/{pid}/memory/{name}", self.note)
+        r.add_get("/api/about/{pid}/projects/{name:.+}", self.project)
+        r.add_put("/api/about/{pid}/projects/{name:.+}", self.project)
+        r.add_get("/api/about/{pid}/project-files/{name:.+}", self.project_files)
+        r.add_get("/api/about/{pid}/project-file/{name:.+}", self.project_file)
         r.add_delete("/api/skills/{sid}", self.remove_skill)
         r.add_get("/api/skills/{sid}", self.skill)
         r.add_put("/api/skills/{sid}", self.switch_skill)
