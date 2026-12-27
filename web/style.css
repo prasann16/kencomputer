@@ -457,8 +457,8 @@ textarea.about-editor { width: 100%; height: min(56vh, 520px); font: var(--text-
 .todo-tick { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--ink); cursor: pointer; }
 .todo-text { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
 .todo-text small { display: block; font-size: var(--text-sm); color: var(--faint); }
-.todo-done .todo-text { color: var(--muted); text-decoration: line-through; }
-.todo-done .todo-text small { text-decoration: none; }
+.todo-done .todo-text { color: var(--muted); }
+.todo-done .todo-words { text-decoration: line-through; }
 .todo-row .text-action { flex: none; min-height: var(--control-sm); font-size: var(--text-ui); color: var(--muted); }
 .todo-editing .np-input { flex: 1 1 220px; min-width: 0; width: auto; }
 .todo-actions { display: flex; align-items: center; gap: var(--s3); margin-left: auto; }

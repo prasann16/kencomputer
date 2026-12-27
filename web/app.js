@@ -2786,7 +2786,7 @@ function Tasks({ tasks, onTasks, openRun, openJob }) {
       </form>`
     : html`<div class=${'todo-row' + (it.done ? ' todo-done' : '')} key=${it.id}>
         <input class="todo-tick" type="checkbox" aria-label=${(it.done ? 'Not done: ' : 'Done: ') + it.text} checked=${it.done} disabled=${busy} onChange=${(e) => change(item(it.id), { method: 'PATCH', json: { done: e.target.checked } })}/>
-        <span class="todo-text">${it.text}${it.note && html`<small>${it.note}</small>`}</span>
+        <span class="todo-text"><span class="todo-words">${it.text}</span>${it.note && html`<small>${it.note}</small>`}</span>
         <button class="text-action" aria-label=${'Edit: ' + it.text} onClick=${() => setEdit({ id: it.id, text: it.text })}>Edit</button>
       </div>`;
   const runLine = (r) => [r.agent, r.status === 'paused' ? `resumes at ${resumesAt(r.resume_at)}` : r.status === 'queued' ? 'waiting to start' : `running ${elapsed(r)}`, r.status === 'running' && r.activity].filter(Boolean).join(' · ');
