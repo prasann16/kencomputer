@@ -267,6 +267,22 @@ def _pinned(home: Path) -> Path | None:
     return folder if folder.parent == versions_dir(home).resolve() and (folder / "bot.py").is_file() else None
 
 
+def here(home: Path) -> None:
+    """Say this start is alive, in the engine's lock file (bot.one_engine writes the same pid again once it's up).
+    Checking a new update takes longer than the 15 seconds the app gives an engine it can't find (desktop/main.cjs
+    engineAlive, which reads the pid here): without this it would be started over mid-check, three times, and a good
+    update dropped. Only when no engine holds the lock; never a reason not to start."""
+    try:
+        import fcntl
+        with open(home / "engine.lock", "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock.seek(0)
+            lock.truncate()
+            lock.write(str(os.getpid()))
+    except (ImportError, OSError):
+        pass
+
+
 def main() -> None:
     import runpy
 
@@ -275,6 +291,8 @@ def main() -> None:
         folder = _pinned(home)
     else:
         log = lambda m: print(f"{time.strftime('%Y-%m-%d %H:%M:%S')},000 WARNING {m}", file=sys.stderr, flush=True)
+        if not sys.argv[1:]:
+            here(home)
         try:
             folder, manifest = choose(home, bundled(), log=log, starting=not sys.argv[1:])
         except Exception as e:  # nothing about updates may ever keep Ken from starting

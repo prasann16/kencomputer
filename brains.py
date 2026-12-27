@@ -13,6 +13,7 @@ import logging
 import json
 import re
 import shlex
+import os
 import sys
 import time
 from collections import deque
@@ -251,6 +252,12 @@ def held_hooks(env: dict) -> dict | None:
     don't have it: their commands run as long as they take."""
     after, held = env.get("KEN_HOLD_AFTER"), env.get("KEN_HELD_DIR")
     if not after or not held or sys.platform == "win32":  # held.py runs commands with bash; Windows Ken is parked
+        return None
+    # Not in the Mac app, for now. held.py runs the command in a plain bash, where Claude Code's own rg, grep and find
+    # (shell functions that skip what shouldn't be searched and are many times faster) don't exist: rg isn't found
+    # at all, and a grep or find crawls the whole work folder with the system's. On a Mac with a 31 GB work folder a
+    # simple search ran 17 minutes. There a chat's commands run straight through Claude Code, as they did before.
+    if getattr(sys, "frozen", False) and not os.environ.get("KEN_HOLD_IN_APP"):
         return None
     from claude_agent_sdk import HookMatcher
 

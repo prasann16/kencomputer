@@ -81,6 +81,9 @@ async def test_in_the_mac_app_the_command_goes_through_kens_own_program(monkeypa
     Ken, which waited forever for the first one to stop, so every command in a chat hung (0.1.39-beta.3)."""
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", "/Applications/Ken.app/Contents/Resources/engine/ken-engine")
+    # For now the Mac app doesn't hold a chat's commands at all (see below): this is what it does when it's asked to.
+    assert brains.held_hooks({"KEN_HOLD_AFTER": "25", "KEN_HELD_DIR": "/tmp/held", "KEN_CHAT": "brand"}) is None
+    monkeypatch.setenv("KEN_HOLD_IN_APP", "1")
     hooks = brains.held_hooks({"KEN_HOLD_AFTER": "25", "KEN_HELD_DIR": "/tmp/held", "KEN_CHAT": "brand"})
     out = await hooks["PreToolUse"][0].hooks[0]({"tool_input": {"command": "echo hi"}}, None, None)
     parts = shlex.split(out["hookSpecificOutput"]["updatedInput"]["command"])
