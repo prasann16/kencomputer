@@ -2600,6 +2600,7 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
       html`<a class="btn sm danger" href="/account/delete">Delete…</a>`)}
   </div>`}`)}
   ${error && html`<p class="connect-error" role="alert">${error}</p>`}
+  <${EngineUpdate}/>
   ${update && html`<footer class="sp-foot"><span class="settings-version">Ken ${update.version} · ${update.ready
       ? html`<button class="text-action" onClick=${() => window.kenDesktop.installUpdate()}>Restart to update to ${update.ready}</button>`
       : html`<button class="text-action" onClick=${() => window.kenDesktop.checkForUpdates()}>Check for updates</button>`}</span></footer>`}
@@ -2824,6 +2825,25 @@ function Tasks({ tasks, onTasks, openRun, openJob }) {
 
 // Ken's Brain: who it is (SOUL.md), its memory notes, projects, keys, jobs and files. (Apps are in Settings.) A calm overview
 // of one line each; open a line to see and edit that part.
+// The Mac app's engine and pages update by themselves between app releases (engine_updates.py). Settings says when
+// one is running, what it changed, and lets them go back to the version before; it's dropped by itself if it doesn't
+// start. Nothing shows while Ken runs exactly what the app came with.
+function EngineUpdate() {
+  const [s, setS] = useState(null), [open, setOpen] = useState(false), [asked, setAsked] = useState(false), [error, setError] = useState('');
+  useEffect(() => { api('/api/engine-update').then(setS).catch(() => {}); }, []);
+  if (!s || (!s.update && !s.waiting)) return '';
+  const back = () => api('/api/engine-update/back', { method: 'POST' }).then(() => setAsked(true), (e) => setError(e.message));
+  return html`<div class="engine-update" role="status">
+    ${asked ? html`<span>Going back to the version before. Ken restarts when it's quiet.</span>`
+      : s.update ? html`<span>Updated since this app version (update ${s.serial}).</span>
+        ${s.notes?.length > 0 && html`<button class="text-action" aria-expanded=${open ? 'true' : 'false'} onClick=${() => setOpen(!open)}>${open ? 'Hide what\u2019s new' : 'What\u2019s new'}</button>`}
+        <button class="text-action" onClick=${back}>Go back to the version before</button>`
+      : html`<span>An update is ready. Ken starts it when it's quiet.</span>`}
+    ${open && s.notes?.length > 0 && html`<ul class="engine-notes">${s.notes.map((n) => html`<li>${n}</li>`)}</ul>`}
+    ${error && html`<p class="connect-error" role="alert">${error}</p>`}
+  </div>`;
+}
+
 function About({ pid, onClose, onPreview, page, onAddTool, openRun }) {
   const [a, setA] = useState(null), [jobs, setJobs] = useState([]), [section, setSection] = useState(null), [tasks, setTasks] = useState(null);
   const [edit, setEdit] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [skill, setSkill] = useState(null);
