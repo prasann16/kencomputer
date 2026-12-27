@@ -1240,7 +1240,7 @@ function RunCard({ run, project, openRun, toast, showProject = true }) {
   if (RUN_ENDED[run.status]) return html`<div class="card run ended">
     <div class="run-text">
       <div class="title ellipsis">${run.title}</div>
-      <div class="run-step ellipsis">${showProject && project ? project.name + ' · ' : ''}${RUN_ENDED[run.status]} · ${ago(run.finished || run.created)}</div>
+      <div class="run-step ellipsis">${showProject && project ? project.name + ' · ' : ''}${RUN_ENDED[run.status]} · ${ago(run.finished || run.created)}${runOn(run) ? ' · ' + runOn(run) : ''}</div>
     </div>
     <div class="run-actions"><button class="text-action" onClick=${() => openRun(run.id)}>Open</button></div>
   </div>`;
@@ -1249,7 +1249,7 @@ function RunCard({ run, project, openRun, toast, showProject = true }) {
     <span class="run-dot" aria-hidden="true"></span>
     <div class="run-text">
       <div class="title ellipsis">${run.title}</div>
-      <div class="run-step ellipsis" key=${step}>${showProject && project ? project.name + ' · ' : ''}${step} · ${elapsed(run)}</div>
+      <div class="run-step ellipsis" key=${step}>${showProject && project ? project.name + ' · ' : ''}${step} · ${elapsed(run)}${runOn(run) ? ' · ' + runOn(run) : ''}</div>
     </div>
     <div class="run-actions">
       <button class="text-action" onClick=${() => openRun(run.id)}>Watch</button>
@@ -1346,7 +1346,7 @@ function RunDrawer({ rid, projects, tick, onClose, toast }) {
     <aside class="drawer" role="dialog" aria-label="Run">
       <header>
         <div style="flex:1;min-width:0">
-          <div class="row meta"><${Chip} project=${project} /><span>${run ? (active ? 'running · ' + elapsed(run) : paused ? `paused (limit) · resumes at ${resumesAt(run.resume_at)}` : run.status) : ''}</span></div>
+          <div class="row meta"><${Chip} project=${project} /><span>${run ? (active ? 'running · ' + elapsed(run) : paused ? `paused (limit) · resumes at ${resumesAt(run.resume_at)}` : run.status) : ''}${run && runOn(run) ? ' · ' + runOn(run) : ''}</span></div>
           <h2>${run ? run.title : failed ? 'Couldn’t load this job' : 'Loading…'}</h2>
         </div>
         <button class="icon-btn" aria-label="Close" onClick=${onClose}>${Icon.close}</button>
@@ -2460,6 +2460,41 @@ function resetsWhen(w) {
   if (t - now < 6 * 86400000) return `${t.toLocaleDateString([], { weekday: 'short' })} ${clock}`;
   return t.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
+// Settings → AI: more than one Claude account. Shown under the AI rows once Claude is connected; with one account
+// it is a single quiet "Add another account". Tokens go in and never come back: the list has labels only.
+function ClaudeAccounts({ toast }) {
+  const [list, setList] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [label, setLabel] = useState('');
+  const [token, setToken] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api('/api/accounts').then((r) => setList(r.accounts || [])).catch(() => setList([])); }, []);
+  if (!list || !list.length) return '';
+  const change = (json, done) => { setError(''); setBusy(true); return api('/api/accounts', { json }).then((r) => { setList(r.accounts || []); if (done) done(); }).catch((e) => setError(e.message)).finally(() => setBusy(false)); };
+  const add = (e) => { e.preventDefault(); change({ action: 'add', label, token }, () => { setAdding(false); setLabel(''); setToken(''); toast('Account added.'); }); };
+  const rename = (a) => { const next = window.prompt('Name for this account', a.label); if (next && next.trim() && next.trim() !== a.label) change({ action: 'rename', id: a.id, label: next.trim() }); };
+  const until = (ts) => new Date(ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  return html`<div class="ai-accounts">
+    ${list.length > 1 && html`<h3>Claude accounts</h3><div class="conn-list ai-uses">${list.map((a) => html`<div key=${a.id}>
+      <span class="ai-name">${a.current ? html`<i class="ai-dot" aria-hidden="true"></i>` : ''}${a.label}</span>
+      <span class="ai-state">${a.limited_until ? `At its limit until ${until(a.limited_until)}` : a.current ? 'In use' : 'Ready'}</span>
+      <span class="ai-actions">${!a.current && html`<button class="text-action" disabled=${busy} onClick=${() => change({ action: 'use', id: a.id }, () => toast(`Ken now uses ${a.label}.`))}>Use</button>`}
+        <button class="text-action" disabled=${busy} onClick=${() => rename(a)}>Rename</button>
+        ${!a.main && html`<button class="text-action" disabled=${busy} onClick=${() => change({ action: 'remove', id: a.id }, () => toast('Account removed.'))}>Remove</button>`}</span></div>`)}</div>`}
+    ${adding ? html`<form class="ai-add" onSubmit=${add}>
+      <p class="np-help">In Terminal, run <code>claude setup-token</code>, sign in with the other account, and paste what it prints here.</p>
+      <input class="np-input" placeholder="Name, like Work" aria-label="Account name" maxlength="40" value=${label} onInput=${(e) => setLabel(e.target.value)}/>
+      <input class="np-input" type="password" placeholder="sk-ant-oat…" aria-label="Claude token" autocomplete="off" value=${token} onInput=${(e) => setToken(e.target.value)}/>
+      <div class="ai-add-actions"><button class="btn primary sm" type="submit" disabled=${busy || !token.trim()}>Add account</button><button class="text-action" type="button" onClick=${() => { setAdding(false); setError(''); }}>Cancel</button></div>
+    </form>` : html`<button class="text-action" onClick=${() => setAdding(true)}>Add another account</button>`}
+    ${error && html`<p class="np-note" role="alert">${error}</p>`}
+  </div>`;
+}
+
+// What a job runs on, for its card and drawer: the model, and the AI or account when it asked for one.
+const runOn = (run) => [run.ran_on || run.model, run.runtime && ({ codex: 'ChatGPT', claude: 'Claude' }[run.runtime] || ''), run.account].filter(Boolean).join(' · ');
+
 function PlanLimits({ windows, label }) {
   if (!windows.length) return html`<div class="ai-limits"><span class="ai-note">How much of your ${label} plan is used shows here after Ken’s next reply.</span></div>`;
   return html`<div class="ai-limits">${windows.map((w) => html`<div class=${'ai-limit' + (w.near ? ' near' : '')}>
@@ -2576,6 +2611,7 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
         <input class="job-switch" type="checkbox" role="switch" aria-label="Keep going on Ken AI credits when your plan hits its limit" checked=${auto} onChange=${(e) => keepGoing(e.target.checked)}/></div>`);
       return rows;
     })()}</div>
+    ${!HOSTED && setup?.providers?.claude?.connected && html`<${ClaudeAccounts} toast=${toast}/>`}
     ${reconnect && html`<${Modal} title=${'Connect ' + (reconnect === 'codex' ? 'ChatGPT' : 'Claude')} className="connect-modal" closeX onClose=${() => setReconnect('')}>
       <${Connect} key=${reconnect} backend=${reconnect} onDone=${(r) => { setReconnect(''); onConnected(r); toast('Account connected.'); }}/><//>`}`)}
   ${HOSTED && current === 'plan' && html`<section class="sp-section" id="set-plan"><h2>Your plan</h2>${meta.usage ? html`<${PlanUsage} usage=${meta.usage} accountUrl=${meta.account_url}/>` : meta.account_url && html`<p class="np-note"><a class="text-action" href="/account/card?back=ken">Plan and billing</a></p>`}</section>`}

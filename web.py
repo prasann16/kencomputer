@@ -24,6 +24,7 @@ from typing import Callable
 
 from aiohttp import WSMsgType, web
 
+import accounts
 import runtimes
 from engine import HOME, Engine, _library_on, settings_ai
 
@@ -1839,6 +1840,42 @@ class WebApp:
         except ValueError as e:
             return _json({"error": str(e)}, 400)
 
+    async def accounts_list(self, request):
+        """The Claude accounts signed in (Settings → AI): labels, which is in use, any known limit. Never a token."""
+        return _json({"accounts": self.engine.accounts.list()})
+
+    async def accounts_change(self, request):
+        """Add another Claude account (a label and a token made with `claude setup-token`), or rename, use or remove one."""
+        from onboarding import check_claude
+
+        b = await self._body(request)
+        acc, action, aid = self.engine.accounts, str(b.get("action", "")), str(b.get("id", ""))
+        try:
+            if action == "add":
+                if not acc.has_main():
+                    raise ValueError("Connect Claude first, then add another account.")
+                found = accounts.TOKEN_RE.search(str(b.get("token", "")))
+                if found and (problem := await check_claude(token=found.group(0))):
+                    raise ValueError(problem)
+                acc.add(str(b.get("label", "")), str(b.get("token", "")))
+            elif action == "rename":
+                acc.rename(aid, str(b.get("label", "")))
+            elif action == "use":
+                acc.use(aid)
+                acc.clear_limit(aid)  # their own pick: tried again even if it was at its limit
+                self.engine._drop_sessions()
+            elif action == "remove":
+                was = acc.current()
+                acc.remove(aid)
+                if was == aid:
+                    self.engine._drop_sessions()
+            else:
+                raise ValueError("Nothing to do.")
+        except ValueError as e:
+            return _json({"error": str(e)}, 400)
+        self.engine.broadcast("accounts.changed", HOME)
+        return _json({"accounts": acc.list()})
+
     async def run_log(self, request):
         """A background job's full log and last known state (joblogs), to read in the app."""
         rid = request.match_info["rid"]
@@ -2022,6 +2059,8 @@ class WebApp:
         r.add_post("/api/runs/{rid}/stop", self.stop_run)
         r.add_post("/api/runs/{rid}/resume", self.resume_run)
         r.add_get("/api/runs/{rid}/log", self.run_log)
+        r.add_get("/api/accounts", self.accounts_list)
+        r.add_post("/api/accounts", self.accounts_change)
         r.add_post("/api/approvals/{aid}", self.resolve)
         r.add_post("/api/voice", self.voice)
         r.add_post("/api/onboarding", self.onboarding_facts)

@@ -180,7 +180,7 @@ async def test_chats_and_jobs_run_on_the_account_in_use_or_the_one_named(engine)
     assert (by["do named"], by["do usual"], by["do typo"]) == (SECOND, MAIN_TOKEN, MAIN_TOKEN)
     named = next(r for r in engine.list_runs(project=HOME) if r["title"] == "Named")
     started = next(ev for ev in engine.get_run(named["id"])["events"] if ev["type"] == "run.started")
-    assert started["account"] == "Work" and named["account"] == "work"
+    assert started["account"] == "Work" and named["account"] == "Work"
     typo = next(r for r in engine.list_runs(project=HOME) if r["title"] == "Typo")
     assert 'No account called "Wrok"' in engine.job_logs.read(typo["id"])
     assert engine.accounts.current() == MAIN  # naming an account for a job doesn't move the chat
@@ -318,3 +318,44 @@ def test_jobs_json_fields_reach_the_engine():
         "model": "claude-small-1", "runtime": "codex"}
     assert bot.job_runs_on({"name": "x", "prompt": "p"}) == {}
     assert '"runtime"' in bot.SYSTEM_PROMPT and "cheaper model" in bot.SYSTEM_PROMPT
+
+
+# ---- Settings: the accounts API, and the model on the jobs screen
+
+async def test_the_app_adds_names_uses_and_removes_accounts_without_ever_seeing_a_token(engine, aiohttp_client, monkeypatch):
+    import onboarding
+    from web import WebApp
+
+    checked = []
+
+    async def check(token="", api_key=""):
+        checked.append(token)
+        return "Claude didn’t accept that. Check you copied all of it and try again." if token == THIRD else ""
+    monkeypatch.setattr(onboarding, "check_claude", check)
+    app = WebApp(engine, engine.home)
+    client = await aiohttp_client(app.build())
+    await client.get(f"/login?token={app.token}", allow_redirects=False)
+    assert [a["label"] for a in (await (await client.get("/api/accounts")).json())["accounts"]] == ["Main"]
+    r = await client.post("/api/accounts", json={"action": "add", "label": "Work", "token": SECOND})
+    body = await r.text()
+    assert r.status == 200 and "sk-ant" not in body
+    work = next(a for a in (await r.json())["accounts"] if a["label"] == "Work")
+    r = await client.post("/api/accounts", json={"action": "add", "label": "Bad", "token": THIRD})  # Anthropic says no
+    assert r.status == 400 and "sk-ant" not in await r.text() and len(engine.accounts.ids()) == 2
+    assert (await client.post("/api/accounts", json={"action": "add", "label": "x", "token": "nope"})).status == 400
+    assert (await client.post("/api/accounts", json={"action": "rename", "id": work["id"], "label": "Side"})).status == 200
+    engine.accounts.mark_limited(work["id"], time.time() + 600)
+    r = await client.post("/api/accounts", json={"action": "use", "id": work["id"]})
+    listed = {a["label"]: a for a in (await r.json())["accounts"]}
+    assert listed["Side"]["current"] and not listed["Side"]["limited_until"] and not listed["Main"]["current"]
+    assert (await client.post("/api/accounts", json={"action": "remove", "id": "main"})).status == 400
+    r = await client.post("/api/accounts", json={"action": "remove", "id": work["id"]})
+    assert [a["label"] for a in (await r.json())["accounts"]] == ["Main"] and engine.accounts.current() == MAIN
+
+
+async def test_a_job_row_says_what_it_ran_on(engine):
+    (engine.home / "model").write_text("claude-big-1\n")
+    engine.handle_request({"type": "run", "title": "Cheap", "prompt": "do cheap", "model": "claude-small-1"})
+    engine.handle_request({"type": "run", "title": "Usual", "prompt": "do usual"})
+    await all_done(engine)
+    assert {r["title"]: r["ran_on"] for r in engine.list_runs(project=HOME)} == {"Cheap": "claude-small-1", "Usual": "claude-big-1"}

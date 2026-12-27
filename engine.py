@@ -763,7 +763,8 @@ class Engine:
         have = {r[1] for r in self.db.execute("PRAGMA table_info(runs)").fetchall()}
         for col, kind in (("resume_at", "REAL"), ("pauses", "INTEGER NOT NULL DEFAULT 0"), ("model", "TEXT"),
                           ("for_project", "TEXT"),
-                          ("runtime", "TEXT"), ("account", "TEXT")):  # what a job asked to run on (start_run)
+                          ("runtime", "TEXT"), ("account", "TEXT"),  # what a job asked to run on (start_run)
+                          ("ran_on", "TEXT")):  # and the model it did run on, for the jobs screen
             if col not in have:  # paused jobs (PAUSE_*): when one resumes, how often it paused, the model it asked for
                 self.db.execute(f"ALTER TABLE runs ADD COLUMN {col} {kind}")
         self.job_logs = joblogs.JobLogs(self.home / "logs" / "jobs")
@@ -3652,6 +3653,9 @@ class Engine:
             self.emit("run.started", project=pid, run=rid, model=model(), **({"asked": asked} if fell_back else {}),
                       **({"runtime": rt} if other else {}),
                       **({"account": self.accounts.label(account)} if account else {}))
+            # What it does run on, for the jobs screen (and a resume): not what it asked for and couldn't have.
+            self._set_run(rid, ran_on=model() or None, runtime=rt if other else None,
+                          account=self.accounts.label(account) if account else None)
             for note in (fell_back, no_runtime, no_account):
                 if note:
                     log.info("run %s: %s", rid, note)
