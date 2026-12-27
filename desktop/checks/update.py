@@ -56,6 +56,11 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run(["-c", where], KEN_ENGINE_SRC=str(root))
     assert r.returncode == 0 and str(root / "engine.py") not in r.stdout, (r.stdout, r.stderr[-400:])
 
+    # The built program can reach where updates are published (its own certificates, GitHub's redirect to the file).
+    r = run(["-c", "import engine_updates; print(len(engine_updates._get('https://github.com/prasann16/kencomputer/releases/latest/download/latest-mac.yml', 1 << 20)) > 0)"],
+            KEN_ENGINE_SRC=str(folder))
+    assert r.returncode == 0 and r.stdout.strip() == "True", (r.stdout, r.stderr[-400:])
+
     # And the try-out the app gives an update before it first runs passes for this one.
     os.environ.update(env)
     launch.check(folder, launch.read_manifest(folder, (key.public_key().public_bytes(

@@ -95,10 +95,21 @@ def install(package: bytes, pointer: dict, home: Path, launch) -> int:
             raise ValueError("it isn't the version that was published")
         final = versions / str(serial)
         if final.exists():
-            shutil.rmtree(final)
+            _remove(final)
+        # Read-only, so nothing (Finder's .DS_Store, a tool run in the folder) adds a file to it: one extra file and
+        # the launcher wouldn't run it again.
         folder.rename(final)
+        for path in [*final.rglob("*"), final]:
+            path.chmod(0o555 if path.is_dir() else 0o444)
     launch.activate(home, serial)
     return serial
+
+
+def _remove(folder: Path) -> None:
+    for path in [folder, *folder.rglob("*")]:
+        if path.is_dir() and not path.is_symlink():
+            path.chmod(0o755)
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 def tidy(home: Path, launch) -> None:
@@ -108,7 +119,7 @@ def tidy(home: Path, launch) -> None:
     current = Path(os.environ.get("KEN_ENGINE_SRC") or "/nonexistent").name
     for folder in launch.versions_dir(home).glob("*"):
         if folder.name not in keep and folder.name != current and folder.is_dir():
-            shutil.rmtree(folder, ignore_errors=True)
+            _remove(folder)
 
 
 def look(home: Path, launch) -> int | None:

@@ -258,3 +258,37 @@ def test_from_source_and_in_an_app_without_the_launcher_there_are_no_updates(tmp
     monkeypatch.delenv("KEN_ENGINE_SRC", raising=False)
     assert engine_updates.launcher() is None and engine_updates.status(tmp_path) is None
     assert engine_updates.go_back(tmp_path) is None
+
+
+def test_a_command_run_by_hand_never_counts_as_a_start(tmp_path, checked):
+    folder = update(tmp_path, 101)
+    launch.activate(tmp_path, 101)
+    by_hand = lambda: launch.choose(tmp_path, SHIPPED, PUBLIC, program=["ken-engine"], starting=False)
+    assert by_hand() == (None, None) and checked == []  # not tried out yet: the app's own engine answers
+    assert choose(tmp_path)[0] == folder  # the engine starts on it
+    for _ in range(launch.TRIES + 2):
+        assert by_hand()[0] == folder
+    assert launch.load_state(tmp_path)["unproven"]["starts"] == 1
+
+
+def test_an_update_in_place_cant_be_written_to(tmp_path, monkeypatch, checked):
+    updates, pointer, _served, _fetched = published(tmp_path, monkeypatch)
+    home = tmp_path / "ken"
+    updates.look(home, launch)
+    folder = launch.versions_dir(home) / str(pointer["serial"])
+    with pytest.raises(PermissionError):
+        (folder / ".DS_Store").write_text("x")
+    with pytest.raises(PermissionError):
+        (folder / "web" / "extra.js").write_text("x")
+    launch.save_state(home, {})
+    updates.tidy(home, launch)  # and it can still be cleared away when it's no longer kept
+    assert not folder.exists()
+
+
+def test_an_update_that_imports_something_new_is_for_a_newer_app(monkeypatch):
+    sys.path.insert(0, str(ROOT / "desktop"))
+    import engine_package
+    before = engine_package.fingerprint()
+    assert "aiohttp" in engine_package.imports() and "engine" not in engine_package.imports()
+    monkeypatch.setattr(engine_package, "imports", lambda: ["aiohttp", "a_library_the_app_never_bundled"])
+    assert engine_package.fingerprint() != before

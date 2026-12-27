@@ -163,9 +163,11 @@ def check(folder: Path, manifest: dict, program: list[str]) -> None:
 
 
 def choose(home: Path, shipped: dict, keys: tuple[str, ...] | None = None, program: list[str] | None = None,
-           log=lambda _m: None) -> tuple[Path | None, dict | None]:
+           log=lambda _m: None, starting: bool = True) -> tuple[Path | None, dict | None]:
     """The update to run and its manifest, or (None, None) for the engine the app shipped with. Counts this start
-    against an update that hasn't proven itself yet, and gives up on one that used up its tries or fails a check."""
+    against an update that hasn't proven itself yet, and gives up on one that used up its tries or fails a check.
+    Only the engine starting counts (`starting`): a one-off command run by hand (ken-engine --usage) uses an update
+    that has already been tried out, and otherwise the app's own, without touching the count."""
     keys = TRUSTED_KEYS if keys is None else keys
     if not keys or not isinstance(shipped.get("serial"), int) or not shipped.get("fingerprint"):
         return None, None
@@ -200,7 +202,10 @@ def choose(home: Path, shipped: dict, keys: tuple[str, ...] | None = None, progr
         if manifest.get("fingerprint") != shipped["fingerprint"]:
             continue  # built for another app version's libraries: it waits for that app, it isn't bad
         unproven = state.get("unproven") or {}
-        if unproven.get("serial") == serial:
+        if unproven.get("serial") == serial and not starting:
+            if not unproven.get("checked"):
+                continue
+        elif unproven.get("serial") == serial:
             if unproven.get("starts", 0) >= TRIES:
                 drop(serial, f"it didn't stay up in {TRIES} starts")
                 continue
@@ -270,11 +275,11 @@ def main() -> None:
     else:
         log = lambda m: print(f"{time.strftime('%Y-%m-%d %H:%M:%S')},000 WARNING {m}", file=sys.stderr, flush=True)
         try:
-            folder, manifest = choose(home, bundled(), log=log)
+            folder, manifest = choose(home, bundled(), log=log, starting=not sys.argv[1:])
         except Exception as e:  # nothing about updates may ever keep Ken from starting
             log(f"engine updates skipped: {e!r}")
             folder, manifest = None, None
-        if folder is not None and (load_state(home).get("unproven") or {}).get("serial") == manifest["serial"]:
+        if folder is not None and not sys.argv[1:] and (load_state(home).get("unproven") or {}).get("serial") == manifest["serial"]:
             timer = threading.Timer(PROVEN_AFTER, proven, (home, manifest["serial"]))
             timer.daemon = True
             timer.start()

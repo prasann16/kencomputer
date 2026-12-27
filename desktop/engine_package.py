@@ -29,7 +29,8 @@ FILES = ("SOUL.template.md", "jobs.default.json")
 NOT_MODULES = {"launch.py", "winrun.py"}
 # What an update must have been built against to run on an app: the libraries and how they were bundled. An update
 # made after any of these changed waits for the app build that has them.
-BUILT_FROM = ("requirements.txt", "desktop/gpu-voice.txt", "desktop/build_engine.py", "launch.py")
+BUILT_FROM = ("requirements.txt", "desktop/gpu-voice.txt", "desktop/build_engine.py", "launch.py",
+              "desktop/main.cjs", "desktop/preload.cjs")  # and the app around it, which the pages talk to
 
 
 def _git(*args: str) -> str:
@@ -41,10 +42,29 @@ def serial() -> int:
     return int(_git("rev-list", "--count", "HEAD"))
 
 
+def imports() -> list[str]:
+    """Every module from outside Ken that its code imports, anywhere (many are imported inside functions). The app
+    only has the ones its build saw, so an update that imports one more can't run on it."""
+    import ast
+
+    own = {Path(n).stem for n in files() if n.endswith(".py") and "/" not in n} | {"launch"}
+    found = set()
+    for name in files():
+        if not name.endswith(".py") or "/" in name:
+            continue
+        for node in ast.walk(ast.parse((root / name).read_bytes())):
+            if isinstance(node, ast.Import):
+                found |= {a.name for a in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                found.add(node.module)
+    return sorted(m for m in found if m.split(".")[0] not in own)
+
+
 def fingerprint() -> str:
     h = hashlib.sha256()
     for name in BUILT_FROM:
         h.update(name.encode() + b"\0" + (root / name).read_bytes() + b"\0")
+    h.update("\n".join(imports()).encode())
     return h.hexdigest()
 
 
