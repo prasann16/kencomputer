@@ -1207,7 +1207,25 @@ const stopRun = async (id, toast) => { try { await api(`/api/runs/${id}/stop`, {
 // A background job in the chat, where it was started. It stays there after it ends, saying how it ended; Open shows
 // what it did. Only a running one has Stop.
 const RUN_ENDED = { done: '✓ Done', stopped: '■ Stopped', failed: '✕ Didn’t finish' };
+// A job stopped by the AI plan's usage limit is paused, not failed: it picks up by itself after the reset.
+const resumesAt = (ts) => {
+  if (!(ts > 0)) return 'soon';
+  const d = new Date(ts * 1000), hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? hm : `${d.toLocaleDateString([], { weekday: 'short' })} ${hm}`;
+};
+const resumeRun = async (id, toast) => { try { await api(`/api/runs/${id}/resume`, { json: {} }); toast('Resuming…'); } catch (e) { toast(e.message); } };
 function RunCard({ run, project, openRun, toast, showProject = true }) {
+  if (run.status === 'paused') return html`<div class="card run paused">
+    <div class="run-text">
+      <div class="title ellipsis">${run.title}</div>
+      <div class="run-step ellipsis">${showProject && project ? project.name + ' · ' : ''}⏸ Paused (limit), resumes at ${resumesAt(run.resume_at)}</div>
+    </div>
+    <div class="run-actions">
+      <button class="text-action" onClick=${() => openRun(run.id)}>Open</button>
+      <button class="text-action" onClick=${() => resumeRun(run.id, toast)}>Resume now</button>
+      <button class="text-action" onClick=${() => stopRun(run.id, toast)}>Cancel</button>
+    </div>
+  </div>`;
   if (RUN_ENDED[run.status]) return html`<div class="card run ended">
     <div class="run-text">
       <div class="title ellipsis">${run.title}</div>
@@ -1272,7 +1290,7 @@ function RunningPill({ runs, toast, onOpen }) {
 }
 
 function DoneItem({ run, project, openRun }) {
-  const mark = run.status === 'done' ? html`<span class="ok">✓</span>` : run.status === 'stopped' ? html`<span class="meta">■</span>` : html`<span class="bad">✕</span>`;
+  const mark = run.status === 'done' ? html`<span class="ok">✓</span>` : run.status === 'stopped' ? html`<span class="meta">■</span>` : run.status === 'paused' ? html`<span class="meta">⏸</span>` : html`<span class="bad">✕</span>`;
   return html`<button class="done-item" onClick=${() => openRun(run.id)}>
     ${mark}
     <span class="t"><span>${run.title}</span><span class="s ellipsis">${project ? project.name + ' · ' : ''}${firstLine(run.summary)}</span></span>
@@ -1280,8 +1298,27 @@ function DoneItem({ run, project, openRun }) {
   </button>`;
 }
 
+// A job's full log (every step with its time, errors and the report) and where it got to, readable at phone width.
+function JobLog({ url, tick }) {
+  const [data, setData] = useState(null), [error, setError] = useState('');
+  useEffect(() => { api(url).then((d) => { setData(d); setError(''); }).catch((e) => setError(e.message)); }, [url, tick]);
+  if (error) return html`<p class="np-help">${error}</p>`;
+  if (!data) return html`<p class="np-help">Loading…</p>`;
+  if (!data.log) return html`<p class="np-help">No log yet. Jobs keep one from now on.</p>`;
+  const st = data.state || {}, files = st.files_changed || [];
+  return html`<div class="joblog-wrap">
+    <div class="joblog-state">
+      ${st.status && html`<div><b>Status</b> ${st.status === 'paused' ? `paused (limit), resumes at ${resumesAt(st.resume_at)}` : st.status}</div>`}
+      ${st.last_progress && html`<div><b>Last progress note</b> ${st.last_progress}</div>`}
+      ${files.length > 0 && html`<div><b>Files changed</b> ${files.slice(-8).map((f) => f.split('/').pop()).join(', ')}</div>`}
+      <div class="meta joblog-path">${data.path}</div>
+    </div>
+    <pre class="joblog">${data.log}</pre>
+  </div>`;
+}
+
 function RunDrawer({ rid, projects, tick, onClose, toast }) {
-  const [run, setRun] = useState(null), [failed, setFailed] = useState('');
+  const [run, setRun] = useState(null), [failed, setFailed] = useState(''), [showLog, setShowLog] = useState(false);
   const logRef = useRef(null);
   useEffect(() => { api(`/api/runs/${rid}`).then((r) => { setRun(r); setFailed(''); }).catch((e) => { setFailed(e.message); toast(e.message); }); }, [rid, tick]);
   useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; }, [run && run.events.length]);
@@ -1292,22 +1329,27 @@ function RunDrawer({ rid, projects, tick, onClose, toast }) {
   }, []);
   const project = run && projects.find((p) => p.id === run.project);
   const active = run && (run.status === 'running' || run.status === 'queued');
+  const paused = run && run.status === 'paused';
   const steps = run ? run.events.filter((e) => e.type === 'run.tool' || (e.type === 'run.text' && (active || e.text.trim() !== (run.summary || '').trim()))) : [];
   return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
     <aside class="drawer" role="dialog" aria-label="Run">
       <header>
         <div style="flex:1;min-width:0">
-          <div class="row meta"><${Chip} project=${project} /><span>${run ? (active ? 'running · ' + elapsed(run) : run.status) : ''}</span></div>
+          <div class="row meta"><${Chip} project=${project} /><span>${run ? (active ? 'running · ' + elapsed(run) : paused ? `paused (limit) · resumes at ${resumesAt(run.resume_at)}` : run.status) : ''}</span></div>
           <h2>${run ? run.title : failed ? 'Couldn’t load this job' : 'Loading…'}</h2>
         </div>
         <button class="icon-btn" aria-label="Close" onClick=${onClose}>${Icon.close}</button>
       </header>
-      <div class="log" ref=${logRef}>
+      ${showLog ? html`<div class="log"><${JobLog} url=${`/api/runs/${rid}/log`} tick=${tick}/></div>` : html`<div class="log" ref=${logRef}>
         ${steps.map((e) => (e.type === 'run.tool' ? html`<div class="mono">› ${e.text}</div>` : html`<div class="text">${md(e.text)}</div>`))}
         ${active && html`<${Live} activity=${run.activity} />`}
-        ${run && !active && run.summary && html`<div class="card result"><div class="meta">Result</div><div>${md(run.summary)}</div></div>`}
-      </div>
-      ${active && html`<footer><button class="btn" onClick=${() => stopRun(rid, toast)}>Stop this run</button></footer>`}
+        ${run && !active && run.summary && html`<div class="card result"><div class="meta">${paused ? 'Paused' : 'Result'}</div><div>${md(run.summary)}</div></div>`}
+      </div>`}
+      ${run && html`<footer class="row">
+        <button class="btn ghost" onClick=${() => setShowLog(!showLog)}>${showLog ? 'Steps' : 'Full log'}</button>
+        ${active && html`<button class="btn" onClick=${() => stopRun(rid, toast)}>Stop this run</button>`}
+        ${paused && html`<button class="btn primary" onClick=${() => resumeRun(rid, toast)}>Resume now</button><button class="btn" onClick=${() => stopRun(rid, toast)}>Cancel</button>`}
+      </footer>`}
     </aside>
   </div>`;
 }
@@ -2266,6 +2308,7 @@ function jobWhen(j) {
 
 // To change what a job does, tell Ken.
 function JobList({ jobs, change }) {
+  const [log, setLog] = useState(null);
   const name = (j) => (!j.agent && JOB_NAMES[j.name]) || j.name.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
   const about = (j) => (j.agent_name ? j.agent_name + ' · ' : '') + ((!j.agent && JOB_HELP[j.name]) || j.summary || '');
   return html`<div class="job-list">${jobs.map((j) => html`<div class="job" key=${(j.agent || '') + ':' + j.name}>
@@ -2275,7 +2318,9 @@ function JobList({ jobs, change }) {
       <input class="job-time" type="time" aria-label="Time" value=${j.time} disabled=${!j.on} onChange=${(e) => e.target.value && change(j, { time: e.target.value })}/>
       <input class="job-switch" type="checkbox" role="switch" aria-label=${j.on ? 'On' : 'Off'} checked=${j.on} onChange=${(e) => change(j, { on: e.target.checked })}/>
     </div>
-  </div>`)}</div>`;
+    <button class="text-action job-log-open" onClick=${() => setLog(j)}>Last run’s log</button>
+  </div>`)}
+  ${log && html`<${Modal} wide closeX title=${`${name(log)}: last run`} onClose=${() => setLog(null)}><${JobLog} url=${`/api/jobs/${encodeURIComponent(log.name)}/log`}/><//>`}</div>`;
 }
 
 // Report a problem (the flag in the header, "Report it" on a page error, Settings → Send feedback): words, plus on
