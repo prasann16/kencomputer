@@ -3489,7 +3489,7 @@ class Engine:
                         self._ask_on_credits(brief, backend, pid, done), on_text, on_tool), meter)
                 status = "done"
                 summary, display = self._reply(pid, (final or last or "Finished.").strip())
-                if len(summary) < 400 and joblogs.is_limit(summary) and re.search(r"(?i)hit your|limit reached|usage limit", summary):
+                if joblogs.is_only_limit(summary):
                     limit = summary  # the AI's whole answer was the limit message: nothing was done after it
             except asyncio.CancelledError:
                 status, summary = "stopped", (last or "Stopped.").strip()

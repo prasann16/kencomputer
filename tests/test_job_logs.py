@@ -317,3 +317,62 @@ async def test_the_app_can_read_a_log_resume_and_cancel(engine, monkeypatch, aio
     await engine.run_job(HOME, "brief", job={"name": "nightly-review"})
     r = await (await client.get("/api/jobs/nightly-review/log")).json()
     assert r["id"].startswith("job-nightly-review-") and "finished the rest" in r["log"]
+
+
+# ---- found in review
+
+def test_only_an_answer_that_is_the_limit_message_counts_as_one():
+    for text in (REAL, "You've hit your limit.", "Claude AI usage limit reached|1767000000",
+                 "Claude usage limit reached. Your limit will reset at 3pm (Europe/Lisbon)."):
+        assert joblogs.is_only_limit(text), text
+    for text in ("Done. Fixed the usage limit banner in settings.", "Added retries for 429 and rate limit errors.",
+                 "Finished: the page now says when you've hit your limit.", "", REAL + " x" * 300):
+        assert not joblogs.is_only_limit(text), text
+
+
+async def test_a_job_whose_report_mentions_limits_still_ends_done(engine, monkeypatch):
+    said = "Done. Fixed the usage limit banner: it now says limit reached and when it resets."
+
+    async def work(session, on_text):
+        await on_text(said)
+        return said
+    job_that(monkeypatch, work)
+    run = engine.start_run(HOME, "Banner", "fix the banner", source="ken")
+    await all_done(engine)
+    row = engine._run_row(run["id"])
+    assert (row["status"], row["pauses"], row["resume_at"]) == ("done", 0, None) and not engine.paused_runs()
+
+
+def test_redaction_hides_signed_tokens_and_private_keys_and_a_secret_at_the_cut(tmp_path):
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+    pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nAAAAB3NzaC1yc2E\n-----END OPENSSH PRIVATE KEY-----"
+    out = joblogs.redact(f"token {jwt} key {pem} after")
+    assert "eyJhbGci" not in out and "b3BlbnNz" not in out and "AAAAB3Nz" not in out and out.endswith(" after")
+    record = joblogs.JobRecord(joblogs.JobLogs(tmp_path), "r1", lambda t: t.replace("hunter2secret", joblogs.HIDDEN))
+    record.on_step("Bash", {"command": "x" * 3975 + " hunter2secret"})  # the value straddles the 4,000 cut
+    assert "hunter2" not in record.logs.read("r1")
+
+
+def test_a_scheduled_jobs_last_log_is_its_own_not_a_longer_named_jobs(tmp_path):
+    logs = joblogs.JobLogs(tmp_path)
+    logs.write(joblogs.standing_id("brief", 1_800_000_000), "text", "the brief")
+    logs.write(joblogs.standing_id("brief-extra", 1_800_000_100), "text", "the other")
+    assert logs.latest("job-brief-") == joblogs.standing_id("brief", 1_800_000_000)
+    assert logs.latest("job-brief-extra-") == joblogs.standing_id("brief-extra", 1_800_000_100)
+    assert logs.latest("job-none-") is None
+
+
+async def test_a_paused_job_of_a_project_is_told_its_project_again_when_it_resumes(engine, monkeypatch):
+    limited(monkeypatch, times=1)
+    engine.home_cwd.mkdir(exist_ok=True)
+    (engine.home_cwd / "shed").mkdir()
+    (engine.home_cwd / "shed" / "README.md").write_text("# Shed\n")
+    (engine.home_cwd / "SOUL.md").write_text("## Projects\n- Garden shed: shed\n")
+    run = engine.start_run(HOME, "Build it", "the brief", source="ken", project="shed")
+    await all_done(engine)
+    assert engine._run_row(run["id"])["status"] == "paused" and 'project "Garden shed"' in engine.brain.asks[0]["system"]
+    engine.run_projects.clear()  # as after a restart: only the row remembers
+    engine.resume_run(run["id"])
+    await all_done(engine)
+    assert engine._run_row(run["id"])["status"] == "done"
+    assert 'project "Garden shed"' in [a for a in engine.brain.asks if "This is a resume" in a["prompt"]][0]["system"]

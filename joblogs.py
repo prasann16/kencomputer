@@ -41,6 +41,9 @@ TOKEN_RE = re.compile(
     r"\b(?:sk-[A-Za-z0-9_-]{8,}|sk_(?:live|test)_[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
     r"xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|\d{6,}:[A-Za-z0-9_-]{30,})"
     r"|(?i:\bbearer\s+)[A-Za-z0-9._~+/=-]{12,}"
+    r"|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"  # a signed web token (three dotted parts)
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",  # a private key block, whole
+    re.S,
 )
 ASSIGN_RE = re.compile(
     r"""(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY)[A-Z0-9_]*)(["']?\s*[:=]\s*["']?)([^\s"'&,;]{6,})""")
@@ -84,6 +87,18 @@ _AT_RE = re.compile(
 )
 _IN_RE = re.compile(r"(?i)(?:resets?|try again)\s+in\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m)\b[\s,]*(?:and\s+)?)+)")
 _PART_RE = re.compile(r"(?i)(\d+)\s*(d|h|m)")
+
+
+# The AI's whole answer when a limit cut it off: short, and it opens with the limit itself. A job's own report that
+# only mentions limits ("Fixed the usage limit banner") is not one.
+ONLY_LIMIT_RE = re.compile(r"(?i)^\W*(?:you(?:['’]ve| have)? hit your\b[^.\n]{0,40}\blimit|(?:claude(?: ai)? )?usage limit reached"
+                           r"|you(?:['’]ve| have)? reached your\b[^.\n]{0,40}\blimit|you(?:['’]re| are) out of (?:extra )?usage)")
+
+
+def is_only_limit(text: str) -> bool:
+    """Whether a job's final answer is nothing but the plan's limit message (so nothing was done after it)."""
+    text = (text or "").strip()
+    return 0 < len(text) < 400 and bool(ONLY_LIMIT_RE.match(text))
 
 
 def is_limit(text: str) -> bool:
@@ -168,7 +183,7 @@ class JobLogs:
             line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {kind:<6} {body}\n"
             p = self.path(jid)
             if jid not in self._sizes:
-                self.root.mkdir(parents=True, exist_ok=True)
+                self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
                 self._sizes[jid] = p.stat().st_size if p.exists() else 0
             if self._sizes[jid] + len(line) > LOG_MAX and kind not in ALWAYS:
                 if jid in self._capped:
@@ -189,7 +204,7 @@ class JobLogs:
             return
         self._state_at[jid] = now
         try:
-            self.root.mkdir(parents=True, exist_ok=True)
+            self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
             state = {**state, "updated": time.time(), "log": str(self.path(jid)), "progress": str(self.progress_path(jid)),
                      "last_progress": self.last_progress(jid)}
             p = self.state_path(jid)
@@ -230,7 +245,9 @@ class JobLogs:
     def latest(self, prefix: str) -> str | None:
         """The id of the newest log whose id starts with `prefix` (a scheduled job's last run)."""
         try:
-            found = [p for p in self.root.glob(f"{safe_id(prefix)}*.log")]
+            # The date and time only after the prefix: "job-brief-" must not find the job "brief-extra".
+            found = [p for p in self.root.glob(f"{safe_id(prefix)}*.log")
+                     if re.fullmatch(r"\d{8}-\d{6}", p.stem[len(safe_id(prefix)):])]
         except OSError:
             return None
         return max(found, key=lambda p: p.stat().st_mtime).stem if found else None
@@ -305,7 +322,8 @@ class JobRecord:
             shown = json.dumps(args, default=str, ensure_ascii=False)
         except (TypeError, ValueError):
             shown = repr(args)
-        self.logs.write(self.jid, "input", f"{name} {shown[:4000]}", self.redactor)
+        # Hidden before it's cut: a secret cut in half would no longer match its own value.
+        self.logs.write(self.jid, "input", f"{name} {self.redactor(shown)[:4000]}", self.redactor)
         self.save()
 
     def save(self, force: bool = False, **fields) -> None:
