@@ -104,21 +104,22 @@ def read_manifest(folder: Path, keys: tuple[str, ...] | None = None) -> dict:
 
 
 def verify(folder: Path, keys: tuple[str, ...] | None = None) -> dict:
-    """The manifest of an update whose every file is exactly what was signed; ValueError otherwise. Anything extra
-    counts too (a planted json.py or a .pyc would be imported ahead of the real one)."""
+    """The manifest of an update whose every file is exactly what was signed; ValueError otherwise. Anything that
+    isn't in the list is removed before it can matter (a planted json.py or a .pyc would be imported ahead of the
+    real one; Finder's .DS_Store is only in the way): what runs is what was signed, and nothing else."""
     manifest = read_manifest(folder, keys)
     expected = {str(name): digest for name, digest in manifest["files"].items()}
     found = set()
-    for path in folder.rglob("*"):
-        if path.is_symlink():
-            raise ValueError(f"{path.relative_to(folder)} is a link")
-        if path.is_dir():
-            continue
+    for path in sorted(folder.rglob("*")):
         name = path.relative_to(folder).as_posix()
-        if name in (MANIFEST, SIGNATURE):
+        if path.is_symlink() or (not path.is_dir() and name not in expected and name not in (MANIFEST, SIGNATURE)):
+            try:
+                path.unlink()
+            except OSError:
+                raise ValueError(f"{name} isn't part of this update and couldn't be removed") from None
             continue
-        if name not in expected:
-            raise ValueError(f"{name} isn't part of this update")
+        if path.is_dir() or name in (MANIFEST, SIGNATURE):
+            continue
         if hashlib.sha256(path.read_bytes()).hexdigest() != expected[name]:
             raise ValueError(f"{name} was changed")
         found.add(name)
