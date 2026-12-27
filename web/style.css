@@ -19,6 +19,12 @@
 .chat-list { display: flex; flex-direction: column; flex-shrink: 0; width: 300px; min-height: 0; background: var(--side); }
 .chat-list-head { display: flex; align-items: center; gap: var(--s2); flex-shrink: 0; height: 68px; padding: 0 var(--s3) 0 var(--s5); font-size: var(--text-lg); -webkit-app-region: drag; }
 .chat-list-head .icon-btn { margin-left: auto; -webkit-app-region: no-drag; }
+/* The sidebar can be hidden on a wide screen (a phone already shows the list or the chat): the chat takes the whole
+   window. The button is at the left of the chat's top bar, so it is there whether the sidebar is showing or not. */
+.side-toggle { margin-left: calc(-1 * var(--s2)); color: var(--muted); }
+.chat-top > .side-toggle ~ .clear-button { margin-left: 0; }
+@media (min-width: 761px) { .shell.side-hidden .chat-list { display: none; } }
+@media (max-width: 760px) { .chat-top > .side-toggle { display: none; } }
 .chat-rows { display: flex; flex: 1; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; padding: 0 var(--s2); }
 .chat-row { display: flex; align-items: center; gap: var(--s3); padding: var(--s3); border-radius: var(--r-md); color: var(--ink); text-decoration: none; }
 .chat-row:hover { background: var(--hover); }
