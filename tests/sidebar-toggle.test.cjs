@@ -1,5 +1,5 @@
-// The sidebar can be hidden on a wide screen and brought back: a button in its head, the same button in the chat's top
-// bar while it is hidden (so it is never lost), a shortcut, and the choice kept across restarts.
+// The sidebar can be hidden on a wide screen and brought back: one button at the left of the chat's top bar (there
+// whether the sidebar shows or not, so it is never lost), a shortcut, and the choice kept across restarts.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
@@ -14,22 +14,21 @@ const inside = (sheet, query) => sheet.split(`@media (${query}) {`).slice(1).map
   return rest.slice(0, i);
 }).join('\n');
 
-test('hidden, the sidebar is gone and the button that brings it back shows, on wide screens only', () => {
-  const wide = inside(css, 'min-width: 761px');
-  assert.match(wide, /\.shell\.side-hidden \.chat-list \{ display: none; \}/);
-  assert.match(wide, /\.shell\.side-hidden \.chat-top > \.side-toggle \{ display: grid; \}/);
-  assert.match(css, /^\.chat-top > \.side-toggle \{ display: none;/m, 'no second button while the sidebar is showing');
-  // A phone shows the list or the chat, never both: nothing to hide there.
-  assert.match(inside(css, 'max-width: 760px'), /\.chat-list-head \.side-toggle \{ display: none; \}/);
+test('hidden, the sidebar is gone, on wide screens only', () => {
+  assert.match(inside(css, 'min-width: 761px'), /\.shell\.side-hidden \.chat-list \{ display: none; \}/);
+  // A phone shows the list or the chat, never both: nothing to hide there, so no button either.
+  assert.match(inside(css, 'max-width: 760px'), /\.chat-top > \.side-toggle \{ display: none; \}/);
   assert.doesNotMatch(inside(css, 'max-width: 760px'), /side-hidden/);
 });
 
-test('the button is in the sidebar and in the chat bar, and the page takes the choice from one place', () => {
-  assert.match(app, /onHide && html`<\$\{SideToggle\} onToggle=\$\{onHide\}\/>`/);
-  assert.match(app, /onShowSide && html`<\$\{SideToggle\} hidden onToggle=\$\{onShowSide\}\/>`/);
+test('the button is in the chat bar, outside the sidebar, so a hidden sidebar can always be brought back', () => {
+  const header = app.slice(app.indexOf('function ChatHeader('), app.indexOf('function Connect('));
+  assert.match(header, /onSide && html`<\$\{SideToggle\} hidden=\$\{sideHidden\} onToggle=\$\{onSide\}\/>`/);
+  const list = app.slice(app.indexOf('function ChatList('), app.indexOf('const gbLabel'));
+  assert.doesNotMatch(list, /SideToggle/);
+  assert.match(app, /<\$\{ChatHeader\} sideHidden=\$\{sideHidden\} onSide=\$\{toggleSide\}/);
   assert.match(app, /sideHidden && !route\.library \? ' side-hidden' : ''/, 'the Library keeps its sidebar: it is how you move around there');
-  assert.match(app, /onShowSide=\$\{sideHidden \? toggleSide : null\}/);
-  assert.match(app, /aria-label=\$\{label\}/);
+  assert.match(app, /const label = hidden \? 'Show sidebar' : 'Hide sidebar'/);
 });
 
 test('the choice is remembered, and ⌘B / Ctrl+B flips it', () => {
