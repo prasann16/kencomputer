@@ -1,0 +1,12 @@
+# Voice notes on the Apple GPU (voice.py), for the Apple Silicon Mac app only: the release build installs
+# these with --no-deps after requirements.txt, because mlx-whisper also asks for torch (600 MB), which it
+# only uses to convert models. Without them Ken transcribes on the CPU as before.
+mlx-whisper==0.4.3
+mlx==0.33.0
+mlx-metal==0.33.0
+tiktoken==0.14.0
+regex==2026.12.23
+more-itertools==11.2.1
+numba==0.68.1
+llvmlite==0.50.0
+scipy==1.18.1

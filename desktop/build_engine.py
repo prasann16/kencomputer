@@ -30,6 +30,19 @@ print(".".join(map(str, runtimes._version(subprocess.run([str(program), "--versi
     return {'version': version, 'runs': runs, 'url': wheel['url'], 'sha256': wheel['digests']['sha256']}
 
 
+# Voice notes on the Apple GPU (desktop/gpu-voice.txt, Apple Silicon only): MLX's library and its compiled Metal
+# shaders, which must sit side by side, and mlx-whisper's vocabulary files. Not torch: it only converts models,
+# so the parts are installed here with --no-deps instead of through requirements.txt, which would bring it.
+if arch == 'arm64':
+    subprocess.run([python, '-m', 'pip', 'install', '-q', '--no-deps', '-r', str(root / 'desktop' / 'gpu-voice.txt')], check=True)
+site = Path(subprocess.run([python, '-c', 'import sysconfig; print(sysconfig.get_paths()["purelib"])'],
+                           check=True, capture_output=True, text=True).stdout.strip())
+gpu_voice = [] if arch != 'arm64' or not (site / 'mlx_whisper').is_dir() else [
+    '--collect-data', 'mlx_whisper', '--hidden-import', 'mlx_whisper', '--exclude-module', 'torch',
+    '--collect-submodules', 'mlx',  # its native core imports mlx._reprlib_fix by name, which PyInstaller can't see
+    '--add-binary', f"{site / 'mlx' / 'lib' / 'libmlx.dylib'}{os.pathsep}mlx/lib",
+    '--add-data', f"{site / 'mlx' / 'lib' / 'mlx.metallib'}{os.pathsep}mlx/lib"]
+
 (root / 'build').mkdir(exist_ok=True)
 (root / 'build' / 'runtimes.json').write_text(json.dumps({'claude': pin('claude', 'claude-agent-sdk'), 'codex': pin('codex', 'openai-codex-cli-bin')}, indent=1))
 subprocess.run([
@@ -41,6 +54,7 @@ subprocess.run([
     *data('build/runtimes.json'),
     # Optional extras Ken never uses: Whisper's silence filter (off in voice.py) and a download accelerator.
     '--exclude-module', 'onnxruntime', '--exclude-module', 'hf_xet',
+    *gpu_voice,
     *data('web', 'web'), *data('SOUL.template.md'), *data('jobs.default.json'),
     *data('skills', 'skills'), *data('video/kit', 'video/kit'), *data('data', 'data'),
     str(root / 'bot.py'),
