@@ -43,5 +43,10 @@ subprocess.run([
     '--exclude-module', 'onnxruntime', '--exclude-module', 'hf_xet',
     *data('web', 'web'), *data('SOUL.template.md'), *data('jobs.default.json'),
     *data('skills', 'skills'), *data('video/kit', 'video/kit'), *data('data', 'data'),
+    # The video-tools skill's scripts are data, run by this program (bot.py --video-tools): the standard library
+    # they import and Ken's own code doesn't has to be in it.
+    *[a for m in ('array', 'ast', 'bisect', 'cmath', 'concurrent.futures', 'difflib', 'fractions', 'html', 'importlib.metadata',
+                  'mmap', 'statistics', 'unicodedata', 'uuid', 'xml.etree.ElementTree', 'xml.parsers.expat', 'xml.sax.saxutils')
+      for a in ('--hidden-import', m)],
     str(root / 'bot.py'),
 ], check=True, cwd=root)

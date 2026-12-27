@@ -1,0 +1,7 @@
+{
+  "name": "ffmpeg-skill",
+  "version": "4.40.43",
+  "description": "Vendored copy of kajisho5/ffmpeg-skill for Ken. The tools read their version from here.",
+  "license": "MIT",
+  "repository": "https://github.com/kajisho5/ffmpeg-skill"
+}
