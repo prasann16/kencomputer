@@ -1573,6 +1573,21 @@ class WebApp:
             raise web.HTTPNotFound()
         return _json(self.engine.about(pid))
 
+    async def project(self, request):
+        """One of their projects (SOUL.md lists them): its page to read, or a new text for it."""
+        pid, key = self._pid(request), request.match_info["name"]
+        try:
+            if pid != HOME:
+                raise KeyError(key)
+            if request.method == "GET":
+                return _json(self.engine.read_project(key))
+            self.engine.write_project(key, str((await self._body(request)).get("text", "")))
+        except KeyError:
+            raise web.HTTPNotFound()
+        except ValueError as e:
+            return _json({"error": str(e)}, 400)
+        return _json(self.engine.about(pid))
+
     async def put_tools(self, request):
         pid = self._pid(request)
         self.engine.set_tools_use(pid, list((await self._body(request)).get("use", [])))
@@ -1783,6 +1798,8 @@ class WebApp:
         r.add_get("/api/about/{pid}", self.about)
         r.add_put("/api/about/{pid}/context", self.put_about_context)
         r.add_route("*", "/api/about/{pid}/memory/{name}", self.note)
+        r.add_get("/api/about/{pid}/projects/{name:.+}", self.project)
+        r.add_put("/api/about/{pid}/projects/{name:.+}", self.project)
         r.add_delete("/api/skills/{sid}", self.remove_skill)
         r.add_get("/api/skills/{sid}", self.skill)
         r.add_put("/api/skills/{sid}", self.switch_skill)

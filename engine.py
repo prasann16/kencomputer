@@ -620,6 +620,31 @@ def memory_listing(folder: Path) -> str:
     return "\n".join(lines) or "  (empty)"
 
 
+# A project is one piece of their ongoing work: a folder in Ken's workspace with a one-page README.md. The list is the
+# '## Projects' section of SOUL.md, one line each ("- Name: folder"): the soul is the one thing Ken reads with every
+# message, so what is listed there is what Ken actually treats as a project. (Not "every folder with a README": a
+# cloned repo or a download in the workspace has one too.)
+PROJECT_PAGE = "README.md"
+PROJECT_PAGE_SHOWN = 200_000  # characters of a page sent to the screen; a longer one is shown cut and can't be saved over
+PROJECT_PAGE_MAX = 1_000_000
+
+
+def project_lines(soul: str) -> list[tuple[str, str]]:
+    """The projects a soul file lists: (name, folder as written) for each "- Name: folder" line under its
+    Projects heading, up to the next heading."""
+    out, inside = [], False
+    for line in soul.splitlines():
+        if h := re.match(r"\s{0,3}#{1,6}\s+(.*)", line):
+            inside = bool(re.match(r"projects\b", h.group(1).strip(), re.I))
+            continue
+        m = inside and re.match(r"\s*[-*+]\s+(.+?):\s+(\S+)", line)
+        if m:
+            name, path = re.sub(r"[*_`]", "", m.group(1)).strip(), m.group(2).strip("`'\"<>()[]").rstrip(".,;")
+            if name and path:
+                out.append((name[:80], path))
+    return out
+
+
 
 # Dates without a leading zero ("March 5", "9:05 AM") on every platform: "%-d" works on Mac and Linux but not Windows.
 def _short_date(t=None) -> str:
@@ -734,6 +759,7 @@ class Engine:
         self.chat_origin: int | None = None
         self.origins: dict[str, int] = {}
         self.run_models: dict[str, str] = {}  # the model a job asked for ("model" in its request), until it starts
+        self.run_projects: dict[str, str] = {}  # the project a job belongs to ("for_project" in its request), until it starts
 
     def configure_home(self, cwd: Path, system: Callable[[], str], project_system: Callable[[], str] | None = None) -> None:
         self.home_cwd = Path(cwd)
@@ -1396,6 +1422,8 @@ class Engine:
             "the brief, so make it complete: what they want, the full paths of the files involved, and anything from this "
             'conversation that matters. For long mechanical work (searching, scraping, converting files) you may add '
             '"model" with a cheaper one from your list of available models; leave it out for anything that needs judgement. '
+            'When the job belongs to one of their projects, add "for_project" with its folder name: the job then reads that '
+            "project's page first and keeps its files there. "
             "When it finishes, its report comes back to you as a message; tell them the result "
             "then. As many run at once as this computer's memory has room for, and the rest wait their turn. A job runs as long as it keeps getting somewhere: it is stopped only when it stalls, goes in circles or uses up its budget. Running jobs are "
             f'listed in the line at the top of each message, with how long each has run and its latest steps; to stop one, write {{"type": "stop", "run": "<id>"}} there '
@@ -1569,6 +1597,8 @@ class Engine:
             notes.append({"name": f.name, "about": first[:140]})
         out = {"id": pid, "name": self.home_name() if pid == HOME else self.get_agent(pid)["name"], "context": context,
                "memory": notes, "files": self.list_files(pid)}
+        if pid == HOME:
+            out["projects"] = self.list_projects()
         out.update(tools=self.tools_config(pid), builtin=list(BUILTIN_TOOLS), keys=self.list_keys(pid),
                    path="" if pid == HOME else self.get_agent(pid).get("path", ""),
                    skills=self.list_skills())  # the same in every chat: every bot can use them all
@@ -1663,6 +1693,89 @@ class Engine:
 
     def remove_note(self, pid: str, name: str) -> None:
         self._note(pid, name).unlink(missing_ok=True)
+
+    # ------------------------------------------------------------- projects
+    def _project_dir(self, written: str) -> Path | None:
+        """The folder a listed project points at, or None when that isn't a folder inside Ken's workspace. Written
+        from the workspace ("trip") or from Ken's home ("work/trip"); wherever it leads, links followed, it must
+        end up under the workspace."""
+        try:
+            p = Path(os.path.expanduser(written))
+            root = self.home_cwd.resolve()
+            found = []
+            for c in ([p] if p.is_absolute() else [self.home_cwd / p, self.home / p]):
+                r = c.resolve()
+                if root in r.parents and not r.is_file():
+                    found.append(r)
+        except (OSError, ValueError, RuntimeError):
+            return None
+        if not found:
+            return None
+        # No folder yet: "work/trip" written from Ken's home means the workspace's trip, not its work/trip.
+        return next((r for r in found if r.is_dir()), found[-1] if p.parts[0] == self.home_cwd.name else found[0])
+
+    def _project_page(self, folder: Path) -> Path | None:
+        """Its README, never one that is a link to somewhere outside the workspace."""
+        f = folder / PROJECT_PAGE
+        try:
+            return f if self.home_cwd.resolve() in f.resolve().parents else None
+        except (OSError, RuntimeError):
+            return None
+
+    def list_projects(self) -> list[dict]:
+        """Their projects, as SOUL.md lists them: {id (the folder, from the workspace), name, path, about}."""
+        try:
+            soul = self.context_file(HOME).read_text(errors="replace")
+        except OSError:
+            return []
+        out, seen, root = [], set(), self.home_cwd.resolve()
+        for name, written in project_lines(soul):
+            folder = self._project_dir(written)
+            key = folder.relative_to(root).as_posix() if folder else ""
+            if not key or key in seen or (page := self._project_page(folder)) is None:
+                continue
+            seen.add(key)
+            about = ""
+            try:
+                with page.open(errors="replace") as fh:  # the first lines only: a page of any size costs the same
+                    lines = [ln.strip() for ln in fh.read(4000).splitlines() if ln.strip()]
+                about = next((ln for ln in lines if not ln.startswith("#")), lines[0].lstrip("#").strip() if lines else "")
+            except OSError:
+                pass
+            out.append({"id": key, "name": name, "path": str(folder), "about": re.sub(r"[*_`]", "", about)[:140]})
+        return out
+
+    def _project(self, key: str) -> tuple[dict, Path]:
+        """A listed project and its page. Only what SOUL.md lists can be opened, so no name reaches another file."""
+        p = next((p for p in self.list_projects() if p["id"] == key), None)
+        page = p and self._project_page(Path(p["path"]))
+        if not page:
+            raise KeyError(key)
+        return p, page
+
+    def find_project(self, asked: str) -> dict | None:
+        """The project a job names: by its folder, or by its name as listed."""
+        asked = asked.strip().strip("/").lower()
+        every = self.list_projects() if asked else []
+        return next((p for p in every if asked in (p["id"].lower(), Path(p["path"]).name.lower(), p["name"].lower())), None)
+
+    def read_project(self, key: str) -> dict:
+        """Its page to read. A very long one comes cut ("cut": True), so no page is too big for the screen."""
+        p, page = self._project(key)
+        try:
+            with page.open(errors="replace") as fh:
+                text = fh.read(PROJECT_PAGE_SHOWN + 1)
+        except OSError:
+            text = ""  # listed, no page yet: saving writes the first one
+        return {**p, "text": text[:PROJECT_PAGE_SHOWN], "cut": len(text) > PROJECT_PAGE_SHOWN}
+
+    def write_project(self, key: str, text: str) -> None:
+        _, page = self._project(key)
+        if len(text) > PROJECT_PAGE_MAX:
+            raise ValueError("That page is too long to save.")
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(text.rstrip() + "\n")
+        self.emit("project.updated", project=HOME)
 
     def set_tools_use(self, pid: str, use: list) -> dict:
         cfg = self.tools_config(pid)
@@ -3002,7 +3115,8 @@ class Engine:
             if pid == HOME and waiting >= 2 * (os.cpu_count() or 1):
                 raise ValueError("too many background jobs waiting already")
             return self.start_run(pid, str(req.get("title") or "Task")[:120], str(req["prompt"]),
-                                  source="ken" if pid == HOME else "agent", model=str(req.get("model") or ""))
+                                  source="ken" if pid == HOME else "agent", model=str(req.get("model") or ""),
+                                  project=str(req.get("for_project") or ""))
         elif kind == "approval":
             self.create_approval(pid, str(req.get("kind", "other")), str(req["title"]), str(req.get("body", "")), str(req.get("next", "")))
         else:
@@ -3036,9 +3150,11 @@ class Engine:
         return [dict(r) for r in self.db.execute(q, args).fetchall()]
 
     def start_run(self, pid: str, title: str, prompt: str, source: str = "you", origin: int | None = None,
-                  model: str = "") -> dict:
+                  model: str = "", project: str = "") -> dict:
         """`model`: run this one job on another of the account's models (a cheaper one for long mechanical work). The
-        chat's own model is left as it is; a model the account doesn't offer falls back to the chat's (_run_model)."""
+        chat's own model is left as it is; a model the account doesn't offer falls back to the chat's (_run_model).
+        `project`: one of their projects (its folder or name) this job of Ken's belongs to: the job is told to read
+        that project's page first and keep its files there. One that isn't listed changes nothing."""
         if pid != HOME:
             self.get_agent(pid)
         if self.is_off():
@@ -3048,6 +3164,8 @@ class Engine:
             self.origins[rid] = origin or self.chat_origin
         if model.strip():
             self.run_models[rid] = model.strip()[:500]
+        if pid == HOME and project.strip():
+            self.run_projects[rid] = project.strip()[:200]
         self.db.execute(
             "INSERT INTO runs (id, project, title, prompt, source, status, created, activity) VALUES (?,?,?,?,?,?,?,?)",
             (rid, pid, title.strip()[:120] or "Task", prompt, source, "queued", time.time(), "waiting to start"),
@@ -3112,6 +3230,7 @@ class Engine:
         run = self._run_row(rid)
         pid = run["project"]
         asked = self.run_models.pop(rid, "")
+        project = self.find_project(self.run_projects.pop(rid, "")) if pid == HOME else None
         async with self._room(rid):
             if self._run_row(rid)["status"] == "stopped":
                 return
@@ -3146,6 +3265,12 @@ class Engine:
                         f"working folder. A file they should get (the finished thing, not your working files): also copy it into "
                         f"{self.job_files_dir(rid)} (create the folder), and Ken sends it with the result. End with a short "
                         "report for Ken: what you did, what you chose, and the full path of every file you made.")
+                if project:
+                    # Told, not moved there: the job keeps Ken's own working folder (its soul, skills and history are
+                    # found from it), and nothing of Ken's is written into the person's project folder.
+                    note += (f' This job is part of their project "{project["name"]}", in {project["path"]}: read its '
+                             f"{PROJECT_PAGE} before anything else, save what you make in that folder, and when you finish "
+                             "update the page (where things stand, what is waiting), keeping it to one page.")
             if back := self.back_from_credits():
                 self.log_message(pid, "ken", back)
             new = lambda resume=None: self.brain_for(pid).session(
@@ -3220,7 +3345,7 @@ class Engine:
                 self.log_message(pid, "ken", f'■ Ken restarted, which stopped the background job "{title}". Ask me to carry on and I\'ll pick up from there.',
                                  **({"via": "background"} if pid == HOME else {"run": rid, "run_title": run["title"], "run_status": "stopped"}))
             origin = self.origins.pop(rid, None)
-            carried = status != "stopped" and out_of_time and self._carry_on(run, last, origin, picked)
+            carried = status != "stopped" and out_of_time and self._carry_on(run, last, origin, picked, project["id"] if project else "")
             # A run that carries on isn't a failure to them: screens and the phone don't show it as one.
             self.emit("run.finished", project=pid, run=rid, status=status, title=run["title"], summary=summary[:600],
                       origin=origin, **({"continued": True} if carried else {}))
@@ -3284,7 +3409,7 @@ class Engine:
         m = self._CARRIED.search(title)
         return int(m.group(1) or 1) if m else 0
 
-    def _carry_on(self, run: dict, last: str, origin: int | None, model: str = "") -> bool:
+    def _carry_on(self, run: dict, last: str, origin: int | None, model: str = "", project: str = "") -> bool:
         """Start the next run of a job that hit the time limit. False when it has carried on enough already."""
         done = self._carried(run["title"])
         if done >= self.CARRY_ONS:
@@ -3298,7 +3423,7 @@ class Engine:
                   "already there and build on it. Don't start over.)")
         try:
             self.start_run(run["project"], base + (" (continued)" if not done else f" (continued {done + 1})"), prompt,
-                           source=run["source"], origin=origin, model=model)
+                           source=run["source"], origin=origin, model=model, project=project)
         except Exception as e:
             log.warning("couldn't carry on with run %s: %s", run["id"], e)
             return False

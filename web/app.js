@@ -2660,7 +2660,7 @@ const EXAMPLES = ['Turn my video into reels', 'Find a laptop under $1,000', 'Sen
 const someExamples = () => [...EXAMPLES].sort(() => Math.random() - 0.5).slice(0, 3);
 const TOOL_NAMES = { browser: 'Chrome', email: 'Email', calendar: 'Calendar' };
 
-// Ken's Brain: who it is (SOUL.md), its memory notes, keys, jobs and files. (Apps are in Settings.) A calm overview
+// Ken's Brain: who it is (SOUL.md), its memory notes, projects, keys, jobs and files. (Apps are in Settings.) A calm overview
 // of one line each; open a line to see and edit that part.
 function About({ pid, onClose, onPreview, page, onAddTool }) {
   const [a, setA] = useState(null), [jobs, setJobs] = useState([]), [section, setSection] = useState(null);
@@ -2673,6 +2673,8 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
   const save = async (fn) => { setBusy(true); setError(''); try { setA(await fn()); setEdit(null); } catch (e) { setError(e.message); } finally { setBusy(false); } };
   // A note opens formatted to read; Edit turns it into text to change.
   const openNote = (name) => api(`/api/about/${pid}/memory/${encodeURIComponent(name)}`).then((n) => setEdit({ kind: 'note', name, text: n.text, saved: n.text, reading: true })).catch((e) => setError(e.message));
+  // A project's page (its README) opens and edits the way a note does.
+  const openProject = (p) => api(`/api/about/${pid}/projects/${encodeURIComponent(p.id)}`).then((n) => setEdit({ kind: 'project', id: p.id, name: p.name, path: n.path, cut: n.cut, text: n.text, saved: n.text, reading: true })).catch((e) => setError(e.message));
   const noteName = (n) => (n.trim().replace(/[^\w .-]/g, '').replace(/\.md$/i, '') || 'note') + '.md';
   const job = async (j, change) => { try { const all = await api(`/api/jobs/${encodeURIComponent(j.name)}`, { method: 'PATCH', json: { ...change, agent: j.agent } }); setJobs(all.filter((x) => (x.agent || 'home') === pid)); return true; } catch (e) { setError(e.message); return false; } };
   const jobName = (j) => (pid === 'home' && JOB_NAMES[j.name]) || j.name.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
@@ -2684,19 +2686,21 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
     ${skill.about && html`<p class="np-help">${skill.about}</p>`}
     <div class="about-context">${skill.text ? doc(skill.text.replace(/\[([^\]]+)\]\((?!https?:)[^)]*\)/g, '$1')) : 'This skill has no main page.'}</div>
     ${skill.parts.length > 0 && html`<p class="np-help skill-parts">Also includes: ${skill.parts.join(', ')}</p>`}</div>`);
-  if (edit?.reading) return frame(edit.name.replace(/\.md$/, ''), html`<div class="brain-section">${back(() => setEdit(null), 'Memory')}
-    <div class="brain-actions"><button class="text-action" onClick=${() => setEdit({ ...edit, reading: false })}>Edit</button></div>
-    <div class="about-context">${edit.text.trim() ? doc(edit.text) : 'Empty note.'}</div>
+  if (edit?.reading) return frame(edit.name.replace(/\.md$/, ''), html`<div class="brain-section">${back(() => setEdit(null), edit.kind === 'project' ? 'Projects' : 'Memory')}
+    ${edit.kind === 'project' && html`<p class="np-help project-path">${edit.cut ? 'This page is very long, so only the start is shown. To change it, ask Ken or open the file in ' : 'Its files are in '}${edit.path}</p>`}
+    ${!edit.cut && html`<div class="brain-actions"><button class="text-action" onClick=${() => setEdit({ ...edit, reading: false })}>Edit</button></div>`}
+    <div class="about-context">${edit.text.trim() ? doc(edit.text) : edit.kind === 'project' ? 'No page yet. Ken writes it when it next works on this.' : 'Empty note.'}</div>
     ${error && html`<p class="connect-error" role="alert">${error}</p>`}</div>`);
   if (edit) return frame(edit.kind === 'context' ? (pid === 'home' ? 'Who Ken is' : 'Goal and rules') : edit.isNew ? 'New note' : edit.name.replace(/\.md$/, ''), html`
     ${edit.isNew && html`<input class="np-input" placeholder="Note name, like people" value=${edit.name} onInput=${(e) => setEdit({ ...edit, name: e.target.value })}/>`}
-    <textarea class="np-input about-editor" aria-label=${edit.kind === 'context' ? (pid === 'home' ? 'Who Ken is' : 'Goal and rules') : 'Note text'} value=${edit.text} onInput=${(e) => setEdit({ ...edit, text: e.target.value })}></textarea>
+    <textarea class="np-input about-editor" aria-label=${edit.kind === 'context' ? (pid === 'home' ? 'Who Ken is' : 'Goal and rules') : edit.kind === 'project' ? 'Project page' : 'Note text'} value=${edit.text} onInput=${(e) => setEdit({ ...edit, text: e.target.value })}></textarea>
     ${error && html`<p class="connect-error" role="alert">${error}</p>`}
     <div class="row np-actions">
       ${edit.kind === 'note' && !edit.isNew && html`<button class="btn ghost" style="margin-right:auto" disabled=${busy} onClick=${() => save(() => api(`/api/about/${pid}/memory/${encodeURIComponent(edit.name)}`, { method: 'DELETE' }))}>Delete note</button>`}
-      <button class="btn ghost" onClick=${() => setEdit(edit.kind === 'note' && !edit.isNew ? { ...edit, text: edit.saved, reading: true } : null)}>Cancel</button>
+      <button class="btn ghost" onClick=${() => setEdit(edit.kind !== 'context' && !edit.isNew ? { ...edit, text: edit.saved, reading: true } : null)}>Cancel</button>
       <button class="btn primary" disabled=${busy || (edit.isNew && !edit.name.trim())} onClick=${() => save(() => edit.kind === 'context'
         ? api(`/api/about/${pid}/context`, { method: 'PUT', json: { text: edit.text } })
+        : edit.kind === 'project' ? api(`/api/about/${pid}/projects/${encodeURIComponent(edit.id)}`, { method: 'PUT', json: { text: edit.text } })
         : api(`/api/about/${pid}/memory/${encodeURIComponent(edit.isNew ? noteName(edit.name) : edit.name)}`, { method: 'PUT', json: { text: edit.text } }))}>Save</button>
     </div>`);
   if (!a) return frame(null, html`<p class="np-help">${error || 'Loading…'}</p>`);
@@ -2711,6 +2715,10 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
     { key: 'soul', title: pid === 'home' ? 'Who Ken is' : 'Goal and rules', summary: firstLine, action: html`<button class="text-action" onClick=${() => setEdit({ kind: 'context', text: a.context })}>Edit</button>`, body: html`<div class="about-context">${a.context.trim() ? doc(a.context) : 'Nothing yet.'}</div>` },
     { key: 'memory', title: pid === 'home' ? 'What Ken remembers' : 'Memory', summary: a.memory.length ? count(a.memory.length, 'note') : 'Nothing yet', action: html`<button class="text-action" onClick=${() => setEdit({ kind: 'note', isNew: true, name: '', text: '' })}>New note</button>`, body: html`
         ${a.memory.length ? a.memory.map((n) => html`<button class="about-item" onClick=${() => openNote(n.name)}><b>${n.name.replace(/\.md$/, '')}</b><span>${n.about}</span></button>`) : html`<p class="np-note">No notes yet. Ken writes them as it learns about you.</p>`}` },
+    // Projects: each piece of ongoing work Ken keeps a page for (SOUL.md lists them). A Ken not yet updated sends none: no card.
+    pid === 'home' && Array.isArray(a.projects) && { key: 'projects', title: 'Projects', summary: !a.projects.length ? 'None yet' : a.projects.length > 3 ? count(a.projects.length, 'project') : a.projects.map((p) => p.name).join(', '), body: html`
+        ${a.projects.length ? a.projects.map((p) => html`<button class="about-item" onClick=${() => openProject(p)}><b>${p.name}</b><span>${p.about || 'No page yet'}</span></button>`)
+          : html`<p class="np-note">No projects yet. A project is one piece of ongoing work, like a product, a client or a trip, with its own page and files: Ken starts one when something will last more than a day.</p>`}` },
     { key: 'keys', title: 'Accounts & passwords', summary: a.keys.length ? count(a.keys.length, 'key') : 'None yet', body: html`<${Keys} pid=${pid} initial=${a.keys}/>` },
     // Skills are Ken's, the same in every chat: a bot's page lists them too (it looked as if bots had none, owner
     // 2026-12-09), and they're added or removed on Ken's own page. A Ken not yet updated sends a bot none: no card.

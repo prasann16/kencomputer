@@ -408,7 +408,7 @@ a.clear-button { text-decoration: none; }
 .about-context li { margin: 3px 0; }
 .modal .about-context { max-height: 320px; overflow-y: auto; overscroll-behavior: contain; }
 .about-item { display: flex; align-items: baseline; gap: var(--s3); width: 100%; padding: 14px var(--s1); border: 0; border-bottom: 1px solid var(--line); background: none; font-size: var(--text-md); text-align: left; }
-.about-item b { font-weight: 600; max-width: 75%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.about-item b { flex: none; font-weight: 600; max-width: 75%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .about-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .about-item:hover b { text-decoration: underline; text-underline-offset: 4px; }
 textarea.about-editor { width: 100%; height: min(56vh, 520px); font: var(--text-sm)/1.6 var(--mono); }
