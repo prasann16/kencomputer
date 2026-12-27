@@ -1624,7 +1624,8 @@ class WebApp:
         prompt = str(b.get("prompt", "")).strip()
         if not pid or not prompt:
             return _json({"error": "need an agent and what to do"}, 400)
-        return _json(self.engine.start_run(pid, str(b.get("title") or prompt.splitlines()[0])[:80], prompt))
+        return _json(self.engine.start_run(pid, str(b.get("title") or prompt.splitlines()[0])[:80], prompt,
+                                           model=str(b.get("model") or "")))
 
     async def get_run(self, request):
         try:
