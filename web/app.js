@@ -1393,6 +1393,7 @@ function Glyph(name) {
     settings: 'm9 3-1 3-3 1-2 5 2 5 3 1 1 3h6l1-3 3-1 2-5-2-5-3-1-1-3H9ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
     arrow: 'M5 12h14m-6-6 6 6-6 6',
     file: 'M14 3H5v18h14V8l-5-5Zm0 0v5h5M8 12h8M8 16h6',
+    folder: 'M3 6h6l2 2h10v11H3z',
     download: 'M12 4v11m-5-5 5 5 5-5M5 20h14',
     photos: 'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15 9.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z',
     plus: 'M12 5v14M5 12h14',
@@ -2705,7 +2706,61 @@ const EXAMPLES = ['Turn my video into reels', 'Find a laptop under $1,000', 'Sen
 const someExamples = () => [...EXAMPLES].sort(() => Math.random() - 0.5).slice(0, 3);
 const TOOL_NAMES = { browser: 'Chrome', email: 'Email', calendar: 'Calendar' };
 
-// Ken's Brain: who it is (SOUL.md), its memory notes, keys, jobs and files. (Apps are in Settings.) A calm overview
+// A project's folder below its page: files and folders, newest first, a page of rows at a time. Pictures show small;
+// a folder opens in place; a picture or a text file opens to look at or read; anything else downloads.
+const projectFileUrl = (pid, project, path, how = '') => `/api/about/${pid}/project-file/${encodeURIComponent(project)}?path=${encodeURIComponent(path)}${how}`;
+const isReadable = (name) => /\.(txt|md|markdown|csv|tsv|json|log|py|js|ts|tsx|jsx|css|html|ya?ml|toml|xml|sh|srt|sql)$/i.test(name);
+const isThumbed = (name) => /\.(png|jpe?g|gif|webp|heic)$/i.test(name);
+const isViewable = (f) => /\.(png|jpe?g|gif|webp)$/i.test(f.name) && f.size <= 40 * 1024 * 1024;
+const fileDay = (ts) => { const d = new Date(ts * 1000), now = new Date(); return d.toDateString() === now.toDateString() ? clock(ts) : d.toLocaleDateString([], d.getFullYear() === now.getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' }); };
+function ProjectFiles({ pid, project, sub, onSub, onOpen }) {
+  const [list, setList] = useState(null), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const fetchPage = (offset) => api(`/api/about/${pid}/project-files/${encodeURIComponent(project)}?path=${encodeURIComponent(sub)}&offset=${offset}`);
+  useEffect(() => {
+    let alive = true;
+    setList(null); setError('');
+    fetchPage(0).then((r) => alive && setList(r)).catch((e) => alive && setError(e.message));
+    return () => { alive = false; };
+  }, [pid, project, sub]);
+  const more = () => { setBusy(true); fetchPage(list.items.length).then((r) => setList({ ...r, items: [...list.items, ...r.items.filter((x) => !list.items.some((y) => y.path === x.path))] })).catch((e) => setError(e.message)).finally(() => setBusy(false)); };
+  const crumbs = sub ? sub.split('/') : [];
+  const row = (f) => {
+    const inside = html`<span class="pf-pic">${!f.folder && isThumbed(f.name) ? html`<img src=${projectFileUrl(pid, project, f.path, '&thumb=1')} alt="" loading="lazy" onError=${(e) => { e.target.style.display = 'none'; }}/>` : null}${Glyph(f.folder ? 'folder' : 'file')}</span>
+      <span class="pf-text"><b>${f.name}</b><small>${f.folder ? 'Folder' : bytes(f.size)} · ${fileDay(f.mtime)}</small></span>
+      <span class="pf-go" aria-hidden="true">${f.folder ? '›' : isViewable(f) || isReadable(f.name) ? '' : '↓'}</span>`;
+    if (f.folder) return html`<button key=${f.path} class="pf-row" onClick=${() => onSub(f.path)}>${inside}</button>`;
+    if (isViewable(f) || isReadable(f.name)) return html`<button key=${f.path} class="pf-row" onClick=${() => onOpen(f)}>${inside}</button>`;
+    return html`<a key=${f.path} class="pf-row" href=${projectFileUrl(pid, project, f.path, '&download=1')} download=${f.name}>${inside}</a>`;
+  };
+  return html`<div class="project-files">
+    <div class="pf-head"><h2>Files</h2>${list && list.total > 0 && html`<span>${list.total}${list.capped ? '+' : ''} ${list.total === 1 ? 'item' : 'items'}, newest first</span>`}</div>
+    ${crumbs.length > 0 && html`<p class="pf-crumbs"><button class="text-action" onClick=${() => onSub('')}>All files</button>${crumbs.map((c, i) => html`<span> › </span>${i === crumbs.length - 1 ? html`<b>${c}</b>` : html`<button class="text-action" onClick=${() => onSub(crumbs.slice(0, i + 1).join('/'))}>${c}</button>`}`)}</p>`}
+    ${error ? html`<p class="connect-error" role="alert">${error}</p>` : !list ? html`<p class="np-note">Loading…</p>` : html`
+      ${list.items.length ? list.items.map(row) : html`<p class="np-note">${sub ? 'This folder is empty.' : 'No files yet. What Ken makes for this project is saved here.'}</p>`}
+      ${list.more && html`<button class="btn pf-more" disabled=${busy} onClick=${more}>${busy ? 'Loading…' : `Show more (${list.total - list.items.length} left)`}</button>`}
+      ${list.capped && !list.more && html`<p class="np-note">This folder holds more than is listed here. Ask Ken for a file by name.</p>`}
+      ${list.skipped?.length > 0 && html`<p class="np-note pf-skipped">Not shown: ${list.skipped.join(', ')}</p>`}`}
+  </div>`;
+}
+// One file of a project, opened in place: a picture to look at, a text or Markdown file to read. Read-only.
+function ProjectFile({ pid, project, file }) {
+  const picture = isViewable(file);
+  const [text, setText] = useState(null), [error, setError] = useState('');
+  useEffect(() => {
+    let alive = true;
+    if (!picture) api(projectFileUrl(pid, project, file.path, '&text=1')).then((r) => alive && setText(r)).catch((e) => alive && setError(e.message));
+    return () => { alive = false; };
+  }, [pid, project, file.path]);
+  return html`<p class="np-help project-path">${bytes(file.size)} · ${fileDay(file.mtime)}</p>
+    <div class="brain-actions"><a class="text-action" href=${projectFileUrl(pid, project, file.path, '&download=1')} download=${file.name}>Download</a></div>
+    ${picture ? html`<div class="pf-view"><img src=${projectFileUrl(pid, project, file.path)} alt=${file.name}/></div>`
+      : error ? html`<p class="connect-error" role="alert">${error}</p>`
+      : !text ? html`<p class="np-note">Loading…</p>`
+      : html`<div class=${'about-context' + (/\.(md|markdown)$/i.test(file.name) ? '' : ' pf-plain')}>${!text.text.trim() ? 'Empty file.' : /\.(md|markdown)$/i.test(file.name) ? page(text.text) : html`<pre>${text.text}</pre>`}</div>
+        ${text.cut && html`<p class="np-note">This file is long, so only the start is shown. Download it for the rest.</p>`}`}`;
+}
+
+// Ken's Brain: who it is (SOUL.md), its memory notes, projects, keys, jobs and files. (Apps are in Settings.) A calm overview
 // of one line each; open a line to see and edit that part.
 function About({ pid, onClose, onPreview, page, onAddTool }) {
   const [a, setA] = useState(null), [jobs, setJobs] = useState([]), [section, setSection] = useState(null);
@@ -2718,6 +2773,8 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
   const save = async (fn) => { setBusy(true); setError(''); try { setA(await fn()); setEdit(null); } catch (e) { setError(e.message); } finally { setBusy(false); } };
   // A note opens formatted to read; Edit turns it into text to change.
   const openNote = (name) => api(`/api/about/${pid}/memory/${encodeURIComponent(name)}`).then((n) => setEdit({ kind: 'note', name, text: n.text, saved: n.text, reading: true })).catch((e) => setError(e.message));
+  // A project's page (its README) opens and edits the way a note does.
+  const openProject = (p) => api(`/api/about/${pid}/projects/${encodeURIComponent(p.id)}`).then((n) => setEdit({ kind: 'project', id: p.id, name: p.name, path: n.path, cut: n.cut, text: n.text, saved: n.text, reading: true })).catch((e) => setError(e.message));
   const noteName = (n) => (n.trim().replace(/[^\w .-]/g, '').replace(/\.md$/i, '') || 'note') + '.md';
   const job = async (j, change) => { try { const all = await api(`/api/jobs/${encodeURIComponent(j.name)}`, { method: 'PATCH', json: { ...change, agent: j.agent } }); setJobs(all.filter((x) => (x.agent || 'home') === pid)); return true; } catch (e) { setError(e.message); return false; } };
   const jobName = (j) => (pid === 'home' && JOB_NAMES[j.name]) || j.name.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
@@ -2729,19 +2786,24 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
     ${skill.about && html`<p class="np-help">${skill.about}</p>`}
     <div class="about-context">${skill.text ? doc(skill.text.replace(/\[([^\]]+)\]\((?!https?:)[^)]*\)/g, '$1')) : 'This skill has no main page.'}</div>
     ${skill.parts.length > 0 && html`<p class="np-help skill-parts">Also includes: ${skill.parts.join(', ')}</p>`}</div>`);
-  if (edit?.reading) return frame(edit.name.replace(/\.md$/, ''), html`<div class="brain-section">${back(() => setEdit(null), 'Memory')}
-    <div class="brain-actions"><button class="text-action" onClick=${() => setEdit({ ...edit, reading: false })}>Edit</button></div>
-    <div class="about-context">${edit.text.trim() ? doc(edit.text) : 'Empty note.'}</div>
+  if (edit?.reading && edit.file) return frame(edit.file.name, html`<div class="brain-section">${back(() => setEdit({ ...edit, file: null }), edit.name)}
+    <${ProjectFile} pid=${pid} project=${edit.id} file=${edit.file}/></div>`);
+  if (edit?.reading) return frame(edit.name.replace(/\.md$/, ''), html`<div class="brain-section">${back(() => setEdit(null), edit.kind === 'project' ? 'Projects' : 'Memory')}
+    ${edit.kind === 'project' && html`<p class="np-help project-path">${edit.cut ? 'This page is very long, so only the start is shown. To change it, ask Ken or open the file in ' : 'Its files are in '}${edit.path}</p>`}
+    ${!edit.cut && html`<div class="brain-actions"><button class="text-action" onClick=${() => setEdit({ ...edit, reading: false })}>Edit</button></div>`}
+    <div class="about-context">${edit.text.trim() ? doc(edit.text) : edit.kind === 'project' ? 'No page yet. Ken writes it when it next works on this.' : 'Empty note.'}</div>
+    ${edit.kind === 'project' && html`<${ProjectFiles} key=${edit.id} pid=${pid} project=${edit.id} sub=${edit.sub || ''} onSub=${(sub) => setEdit({ ...edit, sub })} onOpen=${(file) => setEdit({ ...edit, file })}/>`}
     ${error && html`<p class="connect-error" role="alert">${error}</p>`}</div>`);
   if (edit) return frame(edit.kind === 'context' ? (pid === 'home' ? 'Who Ken is' : 'Goal and rules') : edit.isNew ? 'New note' : edit.name.replace(/\.md$/, ''), html`
     ${edit.isNew && html`<input class="np-input" placeholder="Note name, like people" value=${edit.name} onInput=${(e) => setEdit({ ...edit, name: e.target.value })}/>`}
-    <textarea class="np-input about-editor" aria-label=${edit.kind === 'context' ? (pid === 'home' ? 'Who Ken is' : 'Goal and rules') : 'Note text'} value=${edit.text} onInput=${(e) => setEdit({ ...edit, text: e.target.value })}></textarea>
+    <textarea class="np-input about-editor" aria-label=${edit.kind === 'context' ? (pid === 'home' ? 'Who Ken is' : 'Goal and rules') : edit.kind === 'project' ? 'Project page' : 'Note text'} value=${edit.text} onInput=${(e) => setEdit({ ...edit, text: e.target.value })}></textarea>
     ${error && html`<p class="connect-error" role="alert">${error}</p>`}
     <div class="row np-actions">
       ${edit.kind === 'note' && !edit.isNew && html`<button class="btn ghost" style="margin-right:auto" disabled=${busy} onClick=${() => save(() => api(`/api/about/${pid}/memory/${encodeURIComponent(edit.name)}`, { method: 'DELETE' }))}>Delete note</button>`}
-      <button class="btn ghost" onClick=${() => setEdit(edit.kind === 'note' && !edit.isNew ? { ...edit, text: edit.saved, reading: true } : null)}>Cancel</button>
+      <button class="btn ghost" onClick=${() => setEdit(edit.kind !== 'context' && !edit.isNew ? { ...edit, text: edit.saved, reading: true } : null)}>Cancel</button>
       <button class="btn primary" disabled=${busy || (edit.isNew && !edit.name.trim())} onClick=${() => save(() => edit.kind === 'context'
         ? api(`/api/about/${pid}/context`, { method: 'PUT', json: { text: edit.text } })
+        : edit.kind === 'project' ? api(`/api/about/${pid}/projects/${encodeURIComponent(edit.id)}`, { method: 'PUT', json: { text: edit.text } })
         : api(`/api/about/${pid}/memory/${encodeURIComponent(edit.isNew ? noteName(edit.name) : edit.name)}`, { method: 'PUT', json: { text: edit.text } }))}>Save</button>
     </div>`);
   if (!a) return frame(null, html`<p class="np-help">${error || 'Loading…'}</p>`);
@@ -2756,6 +2818,10 @@ function About({ pid, onClose, onPreview, page, onAddTool }) {
     { key: 'soul', title: pid === 'home' ? 'Who Ken is' : 'Goal and rules', summary: firstLine, action: html`<button class="text-action" onClick=${() => setEdit({ kind: 'context', text: a.context })}>Edit</button>`, body: html`<div class="about-context">${a.context.trim() ? doc(a.context) : 'Nothing yet.'}</div>` },
     { key: 'memory', title: pid === 'home' ? 'What Ken remembers' : 'Memory', summary: a.memory.length ? count(a.memory.length, 'note') : 'Nothing yet', action: html`<button class="text-action" onClick=${() => setEdit({ kind: 'note', isNew: true, name: '', text: '' })}>New note</button>`, body: html`
         ${a.memory.length ? a.memory.map((n) => html`<button class="about-item" onClick=${() => openNote(n.name)}><b>${n.name.replace(/\.md$/, '')}</b><span>${n.about}</span></button>`) : html`<p class="np-note">No notes yet. Ken writes them as it learns about you.</p>`}` },
+    // Projects: each piece of ongoing work Ken keeps a page for (SOUL.md lists them). A Ken not yet updated sends none: no card.
+    pid === 'home' && Array.isArray(a.projects) && { key: 'projects', title: 'Projects', summary: !a.projects.length ? 'None yet' : a.projects.length > 3 ? count(a.projects.length, 'project') : a.projects.map((p) => p.name).join(', '), body: html`
+        ${a.projects.length ? a.projects.map((p) => html`<button class="about-item" onClick=${() => openProject(p)}><b>${p.name}</b><span>${p.about || 'No page yet'}</span></button>`)
+          : html`<p class="np-note">No projects yet. A project is one piece of ongoing work, like a product, a client or a trip, with its own page and files: Ken starts one when something will last more than a day.</p>`}` },
     { key: 'keys', title: 'Accounts & passwords', summary: a.keys.length ? count(a.keys.length, 'key') : 'None yet', body: html`<${Keys} pid=${pid} initial=${a.keys}/>` },
     // Skills are Ken's, the same in every chat: a bot's page lists them too (it looked as if bots had none, owner
     // 2026-12-09), and they're added or removed on Ken's own page. A Ken not yet updated sends a bot none: no card.
