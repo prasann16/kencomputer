@@ -64,11 +64,9 @@ def test_a_signed_update_runs_and_is_tried_out_once_first(tmp_path, checked):
 
 @pytest.mark.parametrize("tamper, why", [
     (lambda f: (f / "bot.py").write_text("import os  # changed"), "was changed"),
-    (lambda f: (f / "json.py").write_text("planted"), "isn't part of this update"),
-    (lambda f: (f / "__pycache__").mkdir() or (f / "__pycache__" / "bot.cpython-313.pyc").write_bytes(b"x"), "isn't part of this update"),
     (lambda f: (f / "web" / "app.js").unlink(), "is missing"),
     (lambda f: (f / launch.SIGNATURE).write_text("00" * 64), "isn't signed by Ken"),
-    (lambda f: (f / "web" / "app.js").unlink() or (f / "web" / "app.js").symlink_to("/etc/hosts"), "is a link"),
+    (lambda f: (f / "web" / "app.js").unlink() or (f / "web" / "app.js").symlink_to("/etc/hosts"), "is missing"),
 ])
 def test_an_update_that_isnt_exactly_what_was_signed_never_runs(tmp_path, checked, tamper, why):
     folder = update(tmp_path, 101)
@@ -78,6 +76,19 @@ def test_an_update_that_isnt_exactly_what_was_signed_never_runs(tmp_path, checke
     assert launch.choose(tmp_path, SHIPPED, PUBLIC, log=said.append) == (None, None)
     assert why in said[0] and checked == []
     assert 101 in launch.load_state(tmp_path)["bad"]  # and it isn't looked at again
+
+
+def test_anything_added_to_an_update_is_removed_before_it_runs(tmp_path, checked):
+    folder = update(tmp_path, 101)
+    launch.activate(tmp_path, 101)
+    (folder / "json.py").write_text("planted, to be imported ahead of the real one")
+    (folder / "__pycache__").mkdir()
+    (folder / "__pycache__" / "bot.cpython-313.pyc").write_bytes(b"planted")
+    (folder / "web" / ".DS_Store").write_bytes(b"Finder")
+    (folder / "os.py").symlink_to("/etc/hosts")
+    assert choose(tmp_path)[0] == folder  # it's still Ken's update, and now only Ken's update
+    left = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if not p.is_dir())
+    assert left == [launch.MANIFEST, launch.SIGNATURE, "bot.py", "web/app.js"]
 
 
 def test_signed_by_someone_else_is_not_signed(tmp_path, checked):
@@ -269,20 +280,6 @@ def test_a_command_run_by_hand_never_counts_as_a_start(tmp_path, checked):
     for _ in range(launch.TRIES + 2):
         assert by_hand()[0] == folder
     assert launch.load_state(tmp_path)["unproven"]["starts"] == 1
-
-
-def test_an_update_in_place_cant_be_written_to(tmp_path, monkeypatch, checked):
-    updates, pointer, _served, _fetched = published(tmp_path, monkeypatch)
-    home = tmp_path / "ken"
-    updates.look(home, launch)
-    folder = launch.versions_dir(home) / str(pointer["serial"])
-    with pytest.raises(PermissionError):
-        (folder / ".DS_Store").write_text("x")
-    with pytest.raises(PermissionError):
-        (folder / "web" / "extra.js").write_text("x")
-    launch.save_state(home, {})
-    updates.tidy(home, launch)  # and it can still be cleared away when it's no longer kept
-    assert not folder.exists()
 
 
 def test_an_update_that_imports_something_new_is_for_a_newer_app(monkeypatch):

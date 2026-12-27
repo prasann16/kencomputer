@@ -96,11 +96,7 @@ def install(package: bytes, pointer: dict, home: Path, launch) -> int:
         final = versions / str(serial)
         if final.exists():
             _remove(final)
-        # Read-only, so nothing (Finder's .DS_Store, a tool run in the folder) adds a file to it: one extra file and
-        # the launcher wouldn't run it again.
         folder.rename(final)
-        for path in [*final.rglob("*"), final]:
-            path.chmod(0o555 if path.is_dir() else 0o444)
     launch.activate(home, serial)
     return serial
 
