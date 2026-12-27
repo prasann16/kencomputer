@@ -896,6 +896,13 @@ SYSTEM_PROMPT = (
     "what is only about the work stays in the project. They see each project's page and files in Brain, under Projects. A "
     "project is not an agent: if the work is for them, it is a project; if it is for other people or needs a "
     "different personality, suggest an agent instead. "
+    f"TO-DO LIST: {WORKSPACE / 'todo.md'} is their own to-do list (things they have to do themselves, not your "
+    "work for them). Plain Markdown: '## Open' with '- [ ] task (added Dec 27)' lines, then '## Done' with "
+    "'- [x] task (added Dec 27, done Dec 28)'. When they mention something they have to do, add it without being "
+    "asked and say so in a few words; on 'done X' move its line to the top of Done, ticked, with the date; on 'list' "
+    "show the open ones as plain lines. Never drop or reword an item on your own, and change only the lines you "
+    "mean to. When they ask what to do now or next, read the file first. They see and edit the same file in Brain, "
+    "under Tasks, and /todo shows it on their phone. "
     + WORK_RULES + SECRETS_RULE + SKILLS_RULE +
     "KNOW YOURSELF: you can inspect your own body — read your harness at ~/.ken/app/bot.py, "
     "your config at ~/.ken/.env, your schedule at ~/.ken/jobs.json, your logs, and the "
@@ -1152,7 +1159,8 @@ def where_you_are(f: dict | None = None) -> str:
         controls.append("in the app the stop button, the model menu and the coffee cup" if f["keep_awake"]
                         else "in the app the stop button and the model menu")
     if f["telegram"] or kind == "server":
-        items = ["/stop (stop the current reply)", "/new (fresh thread)", "/model (switch models)"]
+        items = ["/stop (stop the current reply)", "/new (fresh thread)", "/model (switch models)",
+                 "/todo (their to-do list)", "/jobs (background jobs running, waiting or paused)"]
         items += ["/coffee and /decaf"] if f["keep_awake"] else []
         items += ["/kill (turns you off completely, an emergency off switch; they turn you on again at the computer)"
                   ] if kind != "cloud" else []
@@ -2196,6 +2204,17 @@ def note_new_jobs(jobs: list[dict], now: time.struct_time, state: dict) -> bool:
     return noted
 
 
+def job_on_day(job: dict, now: time.struct_time) -> bool:
+    """Whether a job's schedule includes this day (whatever the time, and whether or not it is switched on)."""
+    days = str(job.get("days", "daily")).lower()
+    today = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[now.tm_wday]
+    if job.get("date"):  # a one-time job: that day only
+        return job["date"] == time.strftime("%Y-%m-%d", now)
+    if days == "weekdays":
+        return today not in ("sat", "sun")
+    return days == "daily" or today in days
+
+
 def _job_due(job: dict, now: time.struct_time, state: dict) -> bool:
     """Due once per scheduled day, at its time or up to CATCH_UP_HOURS after it (missed while asleep)."""
     if job.get("on") is False:
@@ -2204,14 +2223,7 @@ def _job_due(job: dict, now: time.struct_time, state: dict) -> bool:
         hour, minute = (int(x) for x in str(job.get("time", "")).split(":"))
     except ValueError:
         return False
-    days = str(job.get("days", "daily")).lower()
-    today = time.strftime("%a", now).lower()[:3]
-    if job.get("date"):  # a one-time job: that day only
-        if job["date"] != time.strftime("%Y-%m-%d", now):
-            return False
-    elif days == "weekdays" and today in ("sat", "sun"):
-        return False
-    elif days not in ("daily", "weekdays") and today not in days:
+    if not job_on_day(job, now):
         return False
     late = (now.tm_hour * 60 + now.tm_min) - (hour * 60 + minute)
     if not 0 <= late <= CATCH_UP_HOURS * 60:
@@ -2249,12 +2261,27 @@ def job_key(job: dict) -> str:
     return f"{job['agent']}:{name}" if job.get("agent") else name
 
 
+BRIEF_TODO_AFTER = "If a calendar or email is connected, look at today."
+BRIEF_TODO_LINE = (" If their to-do list (todo.md in your workspace) has open items, show them as plain lines, at most "
+                   "eight, and say how many more there are.")
+try:
+    DEFAULT_BRIEF = next(j["prompt"] for j in json.loads((SOURCE / "jobs.default.json").read_text())
+                         if j.get("name") == "morning-brief")
+except Exception:  # no shipped jobs file beside the code: nothing to bring up to date
+    DEFAULT_BRIEF = ""
+
+
 def refresh_default_jobs() -> None:
     """A shipped job whose prompt they never changed gets the current wording."""
     try:
         jobs = json.loads(JOBS_FILE.read_text())
         changed = False
         for j in jobs:
+            # The shipped morning brief now shows their to-do list. Only a prompt nobody reworded gets the line.
+            if j.get("name") == "morning-brief" and BRIEF_TODO_AFTER in str(j.get("prompt", "")) and "todo.md" not in j["prompt"] \
+                    and j["prompt"].replace(BRIEF_TODO_AFTER, BRIEF_TODO_AFTER + BRIEF_TODO_LINE, 1) == DEFAULT_BRIEF:
+                j["prompt"] = DEFAULT_BRIEF
+                changed = True
             if j.get("name") != "nightly-review":
                 continue
             for old in OLD_NIGHTLY_TAILS:
@@ -2347,9 +2374,10 @@ def set_privacy(share: bool) -> dict:
 def list_jobs() -> list[dict]:
     """The standing jobs, for the settings page: what runs on its own, and when, and for which agent."""
     names = {a["id"]: a["name"] for a in ENGINE.list_agents()}
+    now = time.localtime()
     return [{"name": j["name"], "time": j.get("time", ""), "days": j.get("days", "daily"), "date": j.get("date", ""), "on": j.get("on", True),
              "agent": j.get("agent", ""), "agent_name": names.get(j.get("agent", ""), ""),
-             "summary": job_summary(str(j.get("prompt", "")))}
+             "summary": job_summary(str(j.get("prompt", ""))), "today": job_on_day(j, now)}
             for j in all_jobs() if j.get("name")]
 
 
@@ -3303,6 +3331,55 @@ async def cmd_usage(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.effective_message.reply_text((await usage())["reply"])
 
 
+TODO_SHOWN = 40  # to-dos in one phone message; the rest are counted
+
+
+def todo_text() -> str:
+    """/todo: their open to-dos as plain lines (no table, no Markdown: it is read on a phone)."""
+    lines = ENGINE.todo_lines()
+    if not lines:
+        return "Nothing on your to-do list. Tell me what you have to do and I'll keep it here."
+    more = len(lines) - TODO_SHOWN
+    return "\n".join([f"To do ({len(lines)}):", *(f"• {ln}" for ln in lines[:TODO_SHOWN]),
+                      *([f"and {more} more."] if more > 0 else [])])
+
+
+def _run_for(run: dict, now: float) -> str:
+    minutes = max(0, int((now - (run.get("started") or run.get("created") or now)) / 60))
+    return "under a minute" if minutes < 1 else f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"
+
+
+def jobs_text() -> str:
+    """/jobs: background jobs running now, waiting to start and paused, as plain lines."""
+    import joblogs
+
+    now, names = time.time(), {a["id"]: a["name"] for a in ENGINE.list_agents()}
+    active = sorted(ENGINE.list_runs(active=True, limit=1000), key=lambda r: r["created"])
+
+    def title(r: dict) -> str:
+        return (f"{names[r['project']]}: " if r["project"] in names and r["project"] != HOME else "") + str(r["title"])
+
+    running = [f"• {title(r)} · {_run_for(r, now)}" + (f" · {r['activity']}" if r.get("activity") else "")
+               for r in active if r["status"] == "running"]
+    waiting = [f"• {title(r)}" for r in active if r["status"] == "queued"]
+    paused = [f"• {title(r)} · resumes at {joblogs.when(r['resume_at'] or now)}" for r in ENGINE.paused_runs()]
+    parts = [[f"{label} ({len(rows)}):", *rows] for label, rows in
+             (("Running now", running), ("Waiting to start", waiting), ("Paused at a usage limit", paused)) if rows]
+    if not parts:
+        return "Nothing is running in the background right now."
+    return "\n\n".join("\n".join(p) for p in parts)[:3900]
+
+
+async def cmd_todo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if authorized(update):
+        await update.effective_message.reply_text(todo_text())
+
+
+async def cmd_jobs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if authorized(update):
+        await update.effective_message.reply_text(jobs_text())
+
+
 async def cmd_coffee(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if authorized(update):
         await update.effective_message.reply_text(coffee())
@@ -3667,7 +3744,8 @@ class Phone:
         app = builder.build()
         app.add_handler(TypeHandler(Update, heard), group=-1)  # every message, before it's handled
         for name, fn in (("start", cmd_start), ("new", cmd_new), ("stop", cmd_stop), ("model", cmd_model),
-                         ("coffee", cmd_coffee), ("decaf", cmd_decaf), ("kill", cmd_kill), ("usage", cmd_usage)):
+                         ("coffee", cmd_coffee), ("decaf", cmd_decaf), ("kill", cmd_kill), ("usage", cmd_usage),
+                         ("todo", cmd_todo), ("jobs", cmd_jobs)):
             app.add_handler(CommandHandler(name, fn))
         app.add_handler(CallbackQueryHandler(on_model_pick, pattern=r"^model:"))
         app.add_handler(CallbackQueryHandler(on_approval_pick, pattern=r"^appr:"))
@@ -3689,6 +3767,8 @@ class Phone:
                 ("decaf", "Stop keeping it awake"),
                 ("stop", "Stop the current reply"),
                 ("new", "Fresh conversation (memory stays)"),
+                ("todo", "Your to-do list"),
+                ("jobs", "What Ken is working on in the background"),
                 ("model", "See or switch the AI model"),
                 ("usage", "How much of your AI plan and memory is used"),
                 ("kill", "Turn Ken off in an emergency"),
