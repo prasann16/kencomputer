@@ -26,7 +26,7 @@ if sys.argv[1:2] == ["--eleven"]:  # the video skill's ElevenLabs helper, run by
     import runpy
     from pathlib import Path
 
-    _script = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "skills" / "video" / "scripts" / "eleven.py"
+    _script = Path(__file__).resolve().parent / "skills" / "video" / "scripts" / "eleven.py"
     sys.argv = [str(_script), *sys.argv[2:]]
     runpy.run_path(str(_script), run_name="__main__")
     raise SystemExit(0)
@@ -35,7 +35,7 @@ if sys.argv[1:2] == ["--tools"]:  # the live-data skill's helper (treg's catalog
     import runpy
     from pathlib import Path
 
-    _script = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "skills" / "live-data" / "scripts" / "tools.py"
+    _script = Path(__file__).resolve().parent / "skills" / "live-data" / "scripts" / "tools.py"
     sys.argv = [str(_script), *sys.argv[2:]]
     runpy.run_path(str(_script), run_name="__main__")
     raise SystemExit(0)
@@ -137,6 +137,10 @@ if sys.argv[1:2] == ["--apps-file"]:  # hosted Ken: a file here, ready for an ap
     import apps
     raise SystemExit(apps.file_main(sys.argv[2:]))
 
+if sys.argv[1:2] == ["--held"]:  # a chat's command, run so that a long one carries on by itself (held.py, brains.held_hooks)
+    import held
+    raise SystemExit(held.main(sys.argv[2:]))
+
 # Bundled in the Mac app, Python's multiprocessing helpers re-launch this same
 # executable with `-c <code>`; run that code instead of starting a second Ken.
 if getattr(sys, "frozen", False) and "-c" in sys.argv[1:]:
@@ -145,7 +149,9 @@ if getattr(sys, "frozen", False) and "-c" in sys.argv[1:]:
 
 # A command this version doesn't have (Ken trying one from a newer version before it updated): say so and stop,
 # never start a second Ken. Ken itself starts with no options.
-_unknown = [a for a in sys.argv[1:] if a.startswith("--") and not a.startswith("--multiprocessing")]
+# The same for a script handed to the Mac app's program as if it were Python: it can't run one, and starting a second
+# Ken instead left every command in a chat waiting forever on "another Ken engine is running" (0.1.39-beta.3).
+_unknown = [a for a in sys.argv[1:] if (a.startswith("--") and not a.startswith("--multiprocessing")) or a.endswith(".py")]
 if _unknown and __name__ == "__main__":  # imported (the tests), the options are someone else's
     print(f"This Ken doesn't have {_unknown[0]} (yet). Nothing was started.")
     raise SystemExit(2)
@@ -162,12 +168,14 @@ import secrets
 import shutil
 import urllib.parse
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
 
 import crash
+import engine_updates
 import runtimes
 
 from brains import ClaudeBrain
@@ -214,6 +222,7 @@ use_included_ai()  # a plan's included AI, unless they've connected their own Cl
 
 ALLOWED_USER_ID = int(os.environ.get("ALLOWED_USER_ID", "0"))
 WORKSPACE = Path(os.environ.get("WORKSPACE", str(KEN_HOME / "work")))
+SCRATCH_DIR = KEN_HOME / "tmp"  # what Ken would be fine losing: clears itself after a week (workspace.py)
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
 TASK_TIMEOUT = int(os.environ.get("TASK_TIMEOUT_SECONDS", "1800"))
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
@@ -247,6 +256,23 @@ def browser_mcp() -> dict:
     return config
 
 
+def browser_folders() -> list[str]:
+    """The folders the browser server may upload from and save into (its --workspace option, once per folder).
+
+    Told none, it allows only the system temp folder (on a Mac a /var/folders/... path, not /tmp) and refuses
+    everything else with "not within any of the configured workspace roots". Ken's chats can't name folders
+    themselves: they share one server through the app server, which answers no MCP roots request. So: their home
+    folder (what people ask Ken to attach lives there, and so do Ken's workspace, inbox and outbox), Ken's own
+    folders when they've been moved out of it, and /tmp, where Ken saves screenshots and snapshots."""
+    folders = [Path.home(), KEN_HOME, WORKSPACE] + ([Path("/tmp")] if os.name != "nt" else [])
+    kept: list[Path] = []
+    for folder in folders:
+        folder = Path(os.path.abspath(folder))
+        if not any(folder == k or k in folder.parents for k in kept):
+            kept.append(folder)
+    return [str(k) for k in kept]
+
+
 def browser_command() -> dict:
     import shutil
 
@@ -263,6 +289,7 @@ def browser_command() -> dict:
         if key == "safari":
             return {"browser": external_server("safari", KEN_HOME)}
         args = ["--autoConnect", f"--userDataDir={browser_profile(key)}"]
+    args += [f"--workspace={folder}" for folder in browser_folders()]
     node, script = os.environ.get("KEN_NODE"), os.environ.get("KEN_BROWSER_MCP")
     if node and script and Path(script).exists():
         return {"browser": {"type": "stdio", "command": node, "args": [script, *args], "env": {**env, "ELECTRON_RUN_AS_NODE": "1"}}}
@@ -408,6 +435,7 @@ BRAINS["claude"].on_rate_limit = USAGE.record
 BRAINS["codex"].on_rate_limit = USAGE.record_codex
 ENGINE.plan_limits = USAGE.limits
 ENGINE.limit_resets = USAGE.resets
+ENGINE.limit_reset_at = USAGE.reset_at  # when a job paused at a limit may start again
 # Ken in the cloud: each message's note says which apps are connected (apps.connected_line), fresh after a connect.
 def _connected_apps() -> str:
     """Ken in the cloud: what's connected, from the host's apps and what this computer connects itself."""
@@ -710,12 +738,15 @@ async def flush_outbox(bot, chat_id: int, quiet: bool = False) -> None:
 
 
 FROZEN = getattr(sys, "frozen", False)  # running from the engine bundled in Ken.app
-SOURCE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))  # templates ship here
+# Templates, skills and pages ship beside this file: in the checkout, in the Mac app, and in an engine update the app
+# runs instead of the one it shipped with (launch.py), which brings its own.
+SOURCE = Path(__file__).resolve().parent
 
 
 def _current_rev() -> str:
-    if FROZEN:
-        return os.environ.get("KEN_APP_VERSION", "app")
+    if FROZEN:  # the app's version, and the engine update it's running if that's newer than the one it shipped with
+        update = os.environ.get("KEN_ENGINE_SERIAL", "") if os.environ.get("KEN_ENGINE_SRC") else ""
+        return os.environ.get("KEN_APP_VERSION", "app") + (f"+{update}" if update else "")
     try:
         import subprocess
 
@@ -874,6 +905,28 @@ SYSTEM_PROMPT = (
     "again the same afternoon. "
     f"(3) {HISTORY_DIR}/<date>.md — full verbatim transcripts, kept automatically by the "
     "harness. The receipts; open the file for a date when exact wording matters. "
+    "PROJECTS: when something they are working on will last more than a day (a product, a client, a trip, a job "
+    f"hunt), make a folder for it in {WORKSPACE} right away, with a README.md, and list it in SOUL.md under a "
+    "'## Projects' heading, one line each: '- Name: folder'. A project is that folder. The README is its front "
+    "page: what it is, where things are, where it stands, what is waiting, its rules. Everything made for the "
+    "project (images, PDFs, drafts, research, exports) is saved inside the folder, in subfolders when there is a "
+    "lot, and a job tagged for_project saves there too. Read the README before you work on that project and "
+    "update it after; keep it to one page that points to the files, not one that holds them. "
+    "What you learn about the person still goes in SOUL.md and your memory folder, so every project benefits; "
+    "what is only about the work stays in the project. They see each project's page and files in Brain, under Projects. A "
+    "project is not an agent: if the work is for them, it is a project; if it is for other people or needs a "
+    "different personality, suggest an agent instead. "
+    f"SCRATCH: {SCRATCH_DIR} is for files you would be fine losing: a test file, a step on the way to the thing "
+    "you are making, a download you needed once. It clears itself a week after a file last changed. Anything they "
+    f"might want again goes in {WORKSPACE}" + ("" if os.environ.get("KEN_PLATFORM") else ", which is never cleared by itself")
+    + "; when you are not sure which a file is, it goes there. "
+    f"TO-DO LIST: {WORKSPACE / 'todo.md'} is their own to-do list (things they have to do themselves, not your "
+    "work for them). Plain Markdown: '## Open' with '- [ ] task (added Dec 27)' lines, then '## Done' with "
+    "'- [x] task (added Dec 27, done Dec 28)'. When they mention something they have to do, add it without being "
+    "asked and say so in a few words; on 'done X' move its line to the top of Done, ticked, with the date; on 'list' "
+    "show the open ones as plain lines. Never drop or reword an item on your own, and change only the lines you "
+    "mean to. When they ask what to do now or next, read the file first. They see and edit the same file in Brain, "
+    "under Tasks, and /todo shows it on their phone. "
     + WORK_RULES + SECRETS_RULE + SKILLS_RULE +
     "KNOW YOURSELF: you can inspect your own body — read your harness at ~/.ken/app/bot.py, "
     "your config at ~/.ken/.env, your schedule at ~/.ken/jobs.json, your logs, and the "
@@ -1130,7 +1183,8 @@ def where_you_are(f: dict | None = None) -> str:
         controls.append("in the app the stop button, the model menu and the coffee cup" if f["keep_awake"]
                         else "in the app the stop button and the model menu")
     if f["telegram"] or kind == "server":
-        items = ["/stop (stop the current reply)", "/new (fresh thread)", "/model (switch models)"]
+        items = ["/stop (stop the current reply)", "/new (fresh thread)", "/model (switch models)",
+                 "/todo (their to-do list)", "/jobs (background jobs running, waiting or paused)"]
         items += ["/coffee and /decaf"] if f["keep_awake"] else []
         items += ["/kill (turns you off completely, an emergency off switch; they turn you on again at the computer)"
                   ] if kind != "cloud" else []
@@ -1344,6 +1398,64 @@ def ai_question() -> str:
 FREE_REPLY = re.compile(r"\W*((try( it| me)?\s+)?free|(use\s+)?(ken\s+)?(ai\s+)?credits)\W*", re.I)
 
 
+NOW_BUTTON = "⏭ Stop and answer this now"
+_NOTES: set[asyncio.Task] = set()  # the waiting notes being sent or taken away, kept so they aren't dropped half-way
+
+
+def waiting_note(update: Update) -> Callable[[bool], None]:
+    """Their message came while Ken was busy and waits for its next step: a short note under it, with a button that
+    makes Ken stop what it's on and read it now (ENGINE.send_now). The note goes once Ken has read the message.
+    Doing nothing changes nothing: the message is read at Ken's next step, as before."""
+    shown: list[asyncio.Task] = []
+
+    async def show():
+        try:
+            return await update.effective_message.reply_text(
+                "⏳ Ken will read this at its next step.", do_quote=True, allow_sending_without_reply=True,
+                disable_notification=True,
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(NOW_BUTTON, callback_data="now:go")]]))
+        except Exception:
+            return None
+
+    async def hide(sent: asyncio.Task):
+        note = await sent
+        try:
+            if note is not None:
+                await note.delete()
+        except Exception:
+            pass
+
+    def waiting(on: bool) -> None:
+        if on:
+            shown.append(asyncio.create_task(show()))
+        elif not shown:
+            return
+        task = shown[-1] if on else asyncio.create_task(hide(shown.pop()))
+        _NOTES.add(task)
+        task.add_done_callback(_NOTES.discard)
+
+    return waiting
+
+
+async def on_now_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stop and answer this now: Ken stops what it's doing and reads the message that was waiting."""
+    q = update.callback_query
+    if q is None or q.from_user is None or q.from_user.id != ALLOWED_USER_ID:
+        return
+    if await ENGINE.send_now(HOME):
+        await q.answer("Stopping to read it now.")
+        try:
+            await q.edit_message_text("⏭ Reading it now.")  # the button goes; the note itself goes once it's read
+        except Exception:
+            pass
+        return
+    await q.answer("Ken has already read it.")
+    try:
+        await q.message.delete()
+    except Exception:
+        pass
+
+
 async def handle_prompt(update: Update, prompt: str, context: str = "", said: str | None = None,
                         files: list[str] | None = None) -> None:
     """Telegram is one more window onto Ken's one conversation (the same one the app shows).
@@ -1382,6 +1494,7 @@ async def handle_prompt(update: Update, prompt: str, context: str = "", said: st
         await ENGINE.send_message(
             HOME, prompt if said is None else said, files, log_user=shown, via="telegram", listener=deliver,
             prompt=context + prompt, origin=update.effective_message.message_id, steer=shown,
+            waiting=waiting_note(update) if shown else None,
         )
     finally:
         stop.set()
@@ -1447,6 +1560,15 @@ def restart_would_cut_in() -> bool:
 
 QUIET_BEFORE_UPDATE = 120  # seconds with nobody using Ken; its computer sleeps after 300
 QUIET_CHECK_EVERY = 20
+
+
+def update_would_cut_in() -> bool:
+    """An engine update's restart waits for the same quiet a hosted Ken's does: no chat or job, and for two minutes no
+    page open on Ken, no file going in or out. A restart also costs their Chrome's "Allow?" box again."""
+    import web as web_module
+    if engine_updates.RESTART:  # they asked for it (going back, in Settings): the page they asked from is open
+        return restart_would_cut_in()
+    return restart_would_cut_in() or web_module.quiet_seconds() < QUIET_BEFORE_UPDATE
 
 
 async def update_when_quiet(app_dir: Path) -> None:
@@ -1818,11 +1940,8 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await msg.reply_text("🎙️ Voice notes don't work on this Ken yet. Type it to me instead?")
         return
     await update.effective_chat.send_action(ChatAction.TYPING)
-    model_cached = (
-        Path.home() / ".cache" / "huggingface" / "hub" / f"models--Systran--faster-whisper-{WHISPER_MODEL}"
-    ).exists()
-    from voice import cloud
-    if not model_cached and not cloud():
+    from voice import cloud, downloaded
+    if not cloud() and not downloaded():
         await msg.reply_text("🎙️ First voice note — downloading the transcription model (one-time, can take a minute)…")
     tg_file = await voice.get_file()
     # The recording itself is kept in their files, not only its words: a voice note is often the voiceover itself.
@@ -2125,6 +2244,17 @@ def note_new_jobs(jobs: list[dict], now: time.struct_time, state: dict) -> bool:
     return noted
 
 
+def job_on_day(job: dict, now: time.struct_time) -> bool:
+    """Whether a job's schedule includes this day (whatever the time, and whether or not it is switched on)."""
+    days = str(job.get("days", "daily")).lower()
+    today = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[now.tm_wday]
+    if job.get("date"):  # a one-time job: that day only
+        return job["date"] == time.strftime("%Y-%m-%d", now)
+    if days == "weekdays":
+        return today not in ("sat", "sun")
+    return days == "daily" or today in days
+
+
 def _job_due(job: dict, now: time.struct_time, state: dict) -> bool:
     """Due once per scheduled day, at its time or up to CATCH_UP_HOURS after it (missed while asleep)."""
     if job.get("on") is False:
@@ -2133,14 +2263,7 @@ def _job_due(job: dict, now: time.struct_time, state: dict) -> bool:
         hour, minute = (int(x) for x in str(job.get("time", "")).split(":"))
     except ValueError:
         return False
-    days = str(job.get("days", "daily")).lower()
-    today = time.strftime("%a", now).lower()[:3]
-    if job.get("date"):  # a one-time job: that day only
-        if job["date"] != time.strftime("%Y-%m-%d", now):
-            return False
-    elif days == "weekdays" and today in ("sat", "sun"):
-        return False
-    elif days not in ("daily", "weekdays") and today not in days:
+    if not job_on_day(job, now):
         return False
     late = (now.tm_hour * 60 + now.tm_min) - (hour * 60 + minute)
     if not 0 <= late <= CATCH_UP_HOURS * 60:
@@ -2178,12 +2301,27 @@ def job_key(job: dict) -> str:
     return f"{job['agent']}:{name}" if job.get("agent") else name
 
 
+BRIEF_TODO_AFTER = "If a calendar or email is connected, look at today."
+BRIEF_TODO_LINE = (" If their to-do list (todo.md in your workspace) has open items, show them as plain lines, at most "
+                   "eight, and say how many more there are.")
+try:
+    DEFAULT_BRIEF = next(j["prompt"] for j in json.loads((SOURCE / "jobs.default.json").read_text())
+                         if j.get("name") == "morning-brief")
+except Exception:  # no shipped jobs file beside the code: nothing to bring up to date
+    DEFAULT_BRIEF = ""
+
+
 def refresh_default_jobs() -> None:
     """A shipped job whose prompt they never changed gets the current wording."""
     try:
         jobs = json.loads(JOBS_FILE.read_text())
         changed = False
         for j in jobs:
+            # The shipped morning brief now shows their to-do list. Only a prompt nobody reworded gets the line.
+            if j.get("name") == "morning-brief" and BRIEF_TODO_AFTER in str(j.get("prompt", "")) and "todo.md" not in j["prompt"] \
+                    and j["prompt"].replace(BRIEF_TODO_AFTER, BRIEF_TODO_AFTER + BRIEF_TODO_LINE, 1) == DEFAULT_BRIEF:
+                j["prompt"] = DEFAULT_BRIEF
+                changed = True
             if j.get("name") != "nightly-review":
                 continue
             for old in OLD_NIGHTLY_TAILS:
@@ -2276,9 +2414,10 @@ def set_privacy(share: bool) -> dict:
 def list_jobs() -> list[dict]:
     """The standing jobs, for the settings page: what runs on its own, and when, and for which agent."""
     names = {a["id"]: a["name"] for a in ENGINE.list_agents()}
+    now = time.localtime()
     return [{"name": j["name"], "time": j.get("time", ""), "days": j.get("days", "daily"), "date": j.get("date", ""), "on": j.get("on", True),
              "agent": j.get("agent", ""), "agent_name": names.get(j.get("agent", ""), ""),
-             "summary": job_summary(str(j.get("prompt", "")))}
+             "summary": job_summary(str(j.get("prompt", ""))), "today": job_on_day(j, now)}
             for j in all_jobs() if j.get("name")]
 
 
@@ -3252,6 +3391,55 @@ async def cmd_usage(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.effective_message.reply_text((await usage())["reply"])
 
 
+TODO_SHOWN = 40  # to-dos in one phone message; the rest are counted
+
+
+def todo_text() -> str:
+    """/todo: their open to-dos as plain lines (no table, no Markdown: it is read on a phone)."""
+    lines = ENGINE.todo_lines()
+    if not lines:
+        return "Nothing on your to-do list. Tell me what you have to do and I'll keep it here."
+    more = len(lines) - TODO_SHOWN
+    return "\n".join([f"To do ({len(lines)}):", *(f"• {ln}" for ln in lines[:TODO_SHOWN]),
+                      *([f"and {more} more."] if more > 0 else [])])
+
+
+def _run_for(run: dict, now: float) -> str:
+    minutes = max(0, int((now - (run.get("started") or run.get("created") or now)) / 60))
+    return "under a minute" if minutes < 1 else f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"
+
+
+def jobs_text() -> str:
+    """/jobs: background jobs running now, waiting to start and paused, as plain lines."""
+    import joblogs
+
+    now, names = time.time(), {a["id"]: a["name"] for a in ENGINE.list_agents()}
+    active = sorted(ENGINE.list_runs(active=True, limit=1000), key=lambda r: r["created"])
+
+    def title(r: dict) -> str:
+        return (f"{names[r['project']]}: " if r["project"] in names and r["project"] != HOME else "") + str(r["title"])
+
+    running = [f"• {title(r)} · {_run_for(r, now)}" + (f" · {r['activity']}" if r.get("activity") else "")
+               for r in active if r["status"] == "running"]
+    waiting = [f"• {title(r)}" for r in active if r["status"] == "queued"]
+    paused = [f"• {title(r)} · resumes at {joblogs.when(r['resume_at'] or now)}" for r in ENGINE.paused_runs()]
+    parts = [[f"{label} ({len(rows)}):", *rows] for label, rows in
+             (("Running now", running), ("Waiting to start", waiting), ("Paused at a usage limit", paused)) if rows]
+    if not parts:
+        return "Nothing is running in the background right now."
+    return "\n\n".join("\n".join(p) for p in parts)[:3900]
+
+
+async def cmd_todo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if authorized(update):
+        await update.effective_message.reply_text(todo_text())
+
+
+async def cmd_jobs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if authorized(update):
+        await update.effective_message.reply_text(jobs_text())
+
+
 async def cmd_coffee(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if authorized(update):
         await update.effective_message.reply_text(coffee())
@@ -3371,7 +3559,7 @@ def ensure_home() -> None:
     """First run without the installer (the Mac app): the same files install.sh creates."""
     import shutil
 
-    for d in (WORKSPACE, MEMORY_DIR, KEN_HOME / "logs"):
+    for d in (WORKSPACE, SCRATCH_DIR, MEMORY_DIR, KEN_HOME / "logs"):
         d.mkdir(parents=True, exist_ok=True)
     soul, legacy = WORKSPACE / "SOUL.md", WORKSPACE / "CLAUDE.md"
     if legacy.exists() and not soul.exists():
@@ -3616,11 +3804,13 @@ class Phone:
         app = builder.build()
         app.add_handler(TypeHandler(Update, heard), group=-1)  # every message, before it's handled
         for name, fn in (("start", cmd_start), ("new", cmd_new), ("stop", cmd_stop), ("model", cmd_model),
-                         ("coffee", cmd_coffee), ("decaf", cmd_decaf), ("kill", cmd_kill), ("usage", cmd_usage)):
+                         ("coffee", cmd_coffee), ("decaf", cmd_decaf), ("kill", cmd_kill), ("usage", cmd_usage),
+                         ("todo", cmd_todo), ("jobs", cmd_jobs)):
             app.add_handler(CommandHandler(name, fn))
         app.add_handler(CallbackQueryHandler(on_model_pick, pattern=r"^model:"))
         app.add_handler(CallbackQueryHandler(on_approval_pick, pattern=r"^appr:"))
         app.add_handler(CallbackQueryHandler(on_kill_pick, pattern=r"^kill:"))
+        app.add_handler(CallbackQueryHandler(on_now_pick, pattern=r"^now:"))
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
         app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, on_voice))
         app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, on_photo))
@@ -3637,6 +3827,8 @@ class Phone:
                 ("decaf", "Stop keeping it awake"),
                 ("stop", "Stop the current reply"),
                 ("new", "Fresh conversation (memory stays)"),
+                ("todo", "Your to-do list"),
+                ("jobs", "What Ken is working on in the background"),
                 ("model", "See or switch the AI model"),
                 ("usage", "How much of your AI plan and memory is used"),
                 ("kill", "Turn Ken off in an emergency"),
@@ -3793,7 +3985,7 @@ async def run() -> None:
     web_app = await start_engine()
     # A reply cut off by the last restart carries on, in Telegram too when that's where they asked.
     ENGINE.resume_listener = lambda via: (lambda text: send_outbound(PHONE.bot, text)) if via == "telegram" else None
-    background = [asyncio.create_task(scheduler()), asyncio.create_task(self_update()), asyncio.create_task(warmup()),
+    background = [asyncio.create_task(scheduler()), asyncio.create_task(self_update()), asyncio.create_task(engine_updates.watch(KEN_HOME, update_would_cut_in, lambda: os._exit(0))), asyncio.create_task(warmup()),
                   asyncio.create_task(USAGE.watch_memory()), asyncio.create_task(USAGE.watch_disk(stop_all_work, more_space(), ask=ask_to_clear)),
                   asyncio.create_task(keep_awake()),
                   asyncio.create_task(runtimes.update(signed_in()))]

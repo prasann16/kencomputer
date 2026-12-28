@@ -232,12 +232,10 @@ class Onboarding:
             return {"state": "ready" if cloud() else "off"}
         if self.voice_ready():
             return {"state": "ready"}
-        name = os.environ.get("WHISPER_MODEL", "small")
-        from huggingface_hub.constants import HF_HUB_CACHE
+        from voice import model_folder
 
-        cache = Path(HF_HUB_CACHE) / f"models--Systran--faster-whisper-{name}"
+        cache, total = model_folder()  # the Apple GPU model on a Mac that will use it, else faster-whisper's
         got = sum(f.stat().st_size for f in cache.rglob("*") if f.is_file()) if cache.exists() else 0
-        total = WHISPER_MB.get(name)
         return {"state": "downloading", "progress": min(0.99, got / (total * 1e6)) if total else None}
 
     # ------------------------------------------------------------------ Claude

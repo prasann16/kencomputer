@@ -29,3 +29,11 @@ test('light and dark have the same colours', () => {
   const names = (b) => [...b.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]).sort();
   assert.deepEqual(names(block(":root[data-theme='dark']")), names(block(':root {')));
 });
+
+// A finished animation that keeps its end state ("both"/"forwards") on something that moves (transform) turns that
+// element into the box every position:fixed child measures from. The photo viewer opened from a chat message then
+// filled just that message instead of the window. Fade-ins here only need to hold their *start* ("backwards").
+test('a message\'s fade-in does not trap full-screen things inside it', () => {
+  const rule = screens.match(/\.conversation-thread > div\[data-key\]\s*\{([^}]*)\}/)[1];
+  assert.doesNotMatch(rule, /animation:[^;]*\b(both|forwards)\b/, 'use "backwards": "both" keeps the transform, and fixed children then size to the message');
+});

@@ -133,7 +133,8 @@ async function stayOff() {
 async function connect(onSlow = () => {}, fresh = false) {
   // When the app runs its own engine, the engine must be this app version.
   const want = app.isPackaged ? app.getVersion() : null;
-  const ready = (rev) => rev !== null && (want === null || rev === want);
+  // "0.1.40+1234" is this app version running a newer engine update (launch.py): still this app's engine.
+  const ready = (rev) => rev !== null && (want === null || rev === want || String(rev).startsWith(want + '+'));
   const rev = await running(service());
   if (ready(rev)) return service();
   if (fresh || rev !== null || !(await engineAlive())) await startService();  // an old version answering, or nothing there

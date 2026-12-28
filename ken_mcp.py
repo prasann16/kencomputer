@@ -9,6 +9,17 @@ import sys
 from pathlib import Path
 
 
+# Their own Chrome asks "Allow remote debugging?" on each new connection, and until someone clicks it the first call
+# just waits. So the first call of a server gets this long; after that Ken says what is going on instead of hanging.
+# The call itself is left waiting: the moment they click Allow it goes through, and the next one is quick.
+FIRST_CALL = 60
+ASKING = (
+    "{name} hasn't answered in a minute. It is most likely showing an \"Allow remote debugging?\" box on their "
+    "computer, which appears the first time Ken reaches {name} after Ken or {name} restarts. Tell them, in one line, "
+    "to click Allow in {name} on that computer, and try again once they say they have. Don't keep retrying before that."
+)
+
+
 class SharedServer:
     """One stdio MCP server that every chat and job shares, served over HTTP by the app server.
 
@@ -19,6 +30,7 @@ class SharedServer:
         self.browser_key = browser_key
         self.argv, self.env = [command, *args], env or {}
         self.proc = self.info = None
+        self.attached = False  # a call has come back since this server started: Chrome let it in
         self.pending: dict[int, asyncio.Future] = {}
         self.ids = 0
         self.starting = asyncio.Lock()
@@ -75,6 +87,7 @@ class SharedServer:
                     *self.argv, start_new_session=os.name == "posix",
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL, env={**os.environ, **self.env}, limit=64 * 1024 * 1024)
+                self.attached = False
                 asyncio.create_task(self._read(self.proc))
                 if self.closed:
                     await self.close()
@@ -87,6 +100,24 @@ class SharedServer:
                 self.info = hello["result"]
             return self.info
 
+    async def _call(self, params: dict) -> dict:
+        sent = self._send("tools/call", params)
+        if self.attached:
+            return await sent
+        proc = self.proc
+
+        def came_back(_):
+            if self.proc is proc and proc.returncode is None:
+                self.attached = True
+
+        sent.add_done_callback(came_back)  # whenever it does answer, even after we stopped waiting
+        try:
+            return await asyncio.wait_for(asyncio.shield(sent), FIRST_CALL)
+        except asyncio.TimeoutError:
+            from connections import BROWSERS
+            message = ASKING.format(name=BROWSERS[self.browser_key]["name"] if self.browser_key else "The browser")
+            return {"result": {"content": [{"type": "text", "text": message}], "isError": True}}
+
     async def handle(self, msg: dict) -> dict | None:
         """Answer one JSON-RPC message from a chat's MCP client; None for a notification."""
         if "id" not in msg:
@@ -97,13 +128,16 @@ class SharedServer:
                 reply = {"result": {**await self.ready(), "protocolVersion": params.get("protocolVersion", "2025-06-18")}}
             elif method == "ping":
                 reply = {"result": {}}
-            elif method in ("tools/list", "tools/call"):
+            elif method == "tools/list":
                 await self.ready()
-                if method == "tools/call" and self.browser_key:
+                reply = await self._send(method, params)
+            elif method == "tools/call":
+                await self.ready()
+                if self.browser_key:
                     from connections import browser_listening
                     if not await asyncio.to_thread(browser_listening, self.browser_key) or self.closed:
                         raise RuntimeError("The selected browser isn't available. Reconnect in Settings → Tools → Browser.")
-                reply = await self._send(method, params)
+                reply = await self._call(params)
             else:
                 reply = {"error": {"code": -32601, "message": f"Unknown method {method}"}}
         except Exception as exc:

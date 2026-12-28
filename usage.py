@@ -193,50 +193,73 @@ def physical_memory() -> int:
         return 0
 
 
+def _mac_pressure() -> int | None:
+    """macOS's own memory pressure, the graph in Activity Monitor: 1 normal (green), 2 warning (yellow), 4 critical
+    (red). None where it can't be read. Microseconds."""
+    try:
+        import ctypes
+        import ctypes.util
+
+        level, size = ctypes.c_int(), ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+        libc = ctypes.CDLL(ctypes.util.find_library("c"))
+        if libc.sysctlbyname(b"kern.memorystatus_vm_pressure_level", ctypes.byref(level), ctypes.byref(size), None, 0) == 0:
+            return level.value
+    except (OSError, AttributeError):
+        pass
+    return None
+
+
 def memory_critical() -> bool | None:
     """Is this computer out of memory right now? On a Mac, macOS's own memory pressure is red (the
     graph in Activity Monitor); elsewhere, under 5% is free. None where it can't tell. Microseconds."""
     if sys.platform == "darwin":
-        try:
-            import ctypes
-            import ctypes.util
-
-            level, size = ctypes.c_int(), ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
-            libc = ctypes.CDLL(ctypes.util.find_library("c"))
-            if libc.sysctlbyname(b"kern.memorystatus_vm_pressure_level", ctypes.byref(level), ctypes.byref(size), None, 0) == 0:
-                return level.value >= 4  # 1 normal, 2 warning, 4 critical
-        except (OSError, AttributeError):
-            pass
-        return None
+        level = _mac_pressure()
+        return None if level is None else level >= 4
     mem = memory()
     return 100 * mem["available"] / mem["total"] < 5 if mem.get("total") else None
 
 
+# Work only counts as too much for the processors when twice as much is waiting as there are cores. Background jobs
+# mostly wait on the AI, so a busy processor alone is no reason to hold one back: memory decides.
+LOAD_PER_CORE = 2
+# The least RAM a job is taken to need. Under pressure macOS compresses what Ken's processes hold, so their measured
+# size reads small just when it matters.
+JOB_FLOOR = 512 * 2**20
+
+
 def room_for_more(running: int) -> bool:
-    """Can this computer take on one more background job right now? Read now, not a set number:
-    the processors aren't already all busy, and on a Mac macOS's own memory pressure is normal (green); elsewhere
+    """Can this computer take on one more background job right now? Read now, never a set number, and memory first:
     the free RAM holds another job the size of the work running now (Ken's RAM per piece of work, the chat counted),
-    with as much again to spare. A few milliseconds."""
+    with as much again to spare. On a Mac, macOS's own memory pressure settles the clear cases without measuring:
+    green is room, red is none. Yellow is measured like everywhere else: a 16 GB Mac sits in yellow for hours with
+    gigabytes still free, and treating it as full kept it at two jobs (owner, 2026-12-27). Last, the processors aren't
+    swamped (LOAD_PER_CORE). A few milliseconds."""
+    if sys.platform == "darwin" and (level := _mac_pressure()) is not None:
+        if level >= 4:
+            return False
+        roomy = level == 1
+    else:
+        roomy = None
+    if not roomy:
+        mem, per = memory(), ken_memory() / (running + 1)
+        if not mem.get("total") or not per:  # can't tell (Windows has no ps): only stop when memory is nearly gone
+            if memory_critical():
+                return False
+        elif mem["available"] < 2 * max(per, JOB_FLOOR):
+            return False
     try:
-        if hasattr(os, "getloadavg") and os.getloadavg()[0] >= (os.cpu_count() or 1):
+        if hasattr(os, "getloadavg") and os.getloadavg()[0] >= LOAD_PER_CORE * (os.cpu_count() or 1):
             return False
     except OSError:
         pass
-    if sys.platform == "darwin":
-        try:
-            import ctypes
-            import ctypes.util
+    return True
 
-            level, size = ctypes.c_int(), ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
-            libc = ctypes.CDLL(ctypes.util.find_library("c"))
-            if libc.sysctlbyname(b"kern.memorystatus_vm_pressure_level", ctypes.byref(level), ctypes.byref(size), None, 0) == 0:
-                return level.value == 1
-        except (OSError, AttributeError):
-            pass
-    mem, per = memory(), ken_memory() / (running + 1)
-    if not mem.get("total") or not per:  # can't tell (Windows has no ps): only stop when memory is nearly gone
-        return not memory_critical()
-    return mem["available"] >= 2 * per
+
+def weighed(input: float = 0, output: float = 0, cache_read: float = 0, cache_write: float = 0) -> float:
+    """Tokens weighed by what they cost, in plain input tokens: text the AI writes costs about five times what it
+    reads, and re-reading what it has already seen (the cache) about a tenth. A job's budget counts these, so a long
+    conversation re-read at every step doesn't look fifty times dearer than it is."""
+    return input + 5 * output + 0.1 * cache_read + 1.25 * cache_write
 
 
 def app_name(command: str) -> str:
@@ -352,6 +375,13 @@ class Usage:
         full = [w["resets_at"] for w in self.load().get(plan, {}).values() if w.get("resets_at") and w["resets_at"] > now
                 and (w.get("status") == "rejected" or (w.get("pct") or 0) >= 100)]
         return when(max(full), now) if full else ""
+
+    def reset_at(self, plan: str, now: float | None = None) -> float | None:
+        """resets, as epoch seconds (None when no window of the plan is at its limit): when a paused job may resume."""
+        now = time.time() if now is None else now
+        full = [w["resets_at"] for w in self.load().get(plan, {}).values() if w.get("resets_at") and w["resets_at"] > now
+                and (w.get("status") == "rejected" or (w.get("pct") or 0) >= 100)]
+        return max(full) if full else None
 
     def report(self, backend: str, now: float | None = None, mem: dict | None = None, ken: int | None = None) -> str:
         """/usage: each window's meter and when it resets, then this computer's memory."""

@@ -194,7 +194,7 @@ async def test_removed_chats_are_never_swept(engine):
     (engine.files_dir(HOME) / "old.txt").write_text("y")
     for f in (kept / "old.pdf", engine.files_dir(HOME) / "old.txt"):
         os.utime(f, (0, 0))
-    sweep(engine.home)
+    sweep(engine.home, cloud=True)  # where the inbox is cleared at all: a Ken in the cloud
     assert (kept / "old.pdf").exists() and not (engine.files_dir(HOME) / "old.txt").exists()
 
 

@@ -3,7 +3,7 @@
   "name": "morning-brief",
   "time": "07:00",
   "days": "daily",
-  "prompt": "Morning brief \u2014 the first thing they read today, so make it worth opening. Check your memory folder and SOUL.md for open loops: things they asked for, follow-ups you owe, anything you said you'd watch. If a calendar or email is connected, look at today. If you know their city, include the weather in one line. Then send it: 3-6 short lines, phone-sized, lead with what matters most, no greeting or preamble. Always send something, even if it's just one concrete offer for the day \u2014 never NOTHING_TO_SAY. If you don't know them well yet, say so in one line and ask one useful question."
+  "prompt": "Morning brief \u2014 the first thing they read today, so make it worth opening. Check your memory folder and SOUL.md for open loops: things they asked for, follow-ups you owe, anything you said you'd watch. If a calendar or email is connected, look at today. If their to-do list (todo.md in your workspace) has open items, show them as plain lines, at most eight, and say how many more there are. If you know their city, include the weather in one line. Then send it: 3-6 short lines, phone-sized, lead with what matters most, no greeting or preamble. Always send something, even if it's just one concrete offer for the day \u2014 never NOTHING_TO_SAY. If you don't know them well yet, say so in one line and ask one useful question."
  },
  {
   "name": "nightly-review",

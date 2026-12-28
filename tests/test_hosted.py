@@ -542,6 +542,41 @@ def test_browser_only_when_the_plan_has_one(monkeypatch, hosted, tmp_path):
     assert "--headless" in args and f"--executablePath={chromium}" in args and "--autoConnect" not in args
 
 
+def test_browser_can_use_files_in_their_folders(monkeypatch, tmp_path):
+    """Told no folder, the browser server refuses every upload and save outside the system temp folder: a CV in
+    Documents, a file in Ken's workspace or outbox, a snapshot saved to /tmp ("not within any of the configured
+    workspace roots")."""
+    import bot
+    from pathlib import Path
+    script = tmp_path / "mcp.js"
+    script.write_text("")
+    monkeypatch.setenv("KEN_NODE", "/usr/bin/node")
+    monkeypatch.setenv("KEN_BROWSER_MCP", str(script))
+    for platform in ("", "agent37"):
+        monkeypatch.setenv("KEN_PLATFORM", platform)
+        monkeypatch.setenv("KEN_BROWSER", "1")
+        monkeypatch.setenv("KEN_CHROMIUM", str(script))
+        args = bot.browser_command()["browser"]["args"]
+        assert f"--workspace={Path.home()}" in args
+        if os.name != "nt":
+            assert "--workspace=/tmp" in args
+
+
+def test_browser_folders_cover_a_ken_folder_outside_home(monkeypatch, tmp_path):
+    """Ken's folder and workspace can live outside the home folder (KEN_HOME, WORKSPACE): they're named too, and a
+    folder inside one already named isn't repeated."""
+    import bot
+    from pathlib import Path
+    home, ken, work = tmp_path / "home", tmp_path / "elsewhere" / "ken", tmp_path / "disk" / "work"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(bot, "KEN_HOME", ken)
+    monkeypatch.setattr(bot, "WORKSPACE", work)
+    assert bot.browser_folders()[:3] == [str(home), str(ken), str(work)]
+    monkeypatch.setattr(bot, "KEN_HOME", home / ".ken")
+    monkeypatch.setattr(bot, "WORKSPACE", home / ".ken" / "work")
+    assert bot.browser_folders() == [str(home)] + (["/tmp"] if os.name != "nt" else [])
+
+
 def test_apps_server_from_the_host(monkeypatch):
     import bot
     monkeypatch.delenv("KEN_APPS_MCP_URL", raising=False)

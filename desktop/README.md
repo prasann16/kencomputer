@@ -78,7 +78,7 @@ home that already has a terminal install (`~/.ken/app/bot.py`) keeps using that 
 
 The release checks keep a change from breaking Ken somewhere else:
 
-1. **Locked parts.** `requirements.txt` pins the exact version of every package (generated from `requirements.in`). Dev, terminal installs and release builds all install the same versions.
+1. **Locked parts.** `requirements.txt` pins the exact version of every package (generated from `requirements.in`). Dev, terminal installs and release builds all install the same versions. The Apple Silicon app also gets `desktop/gpu-voice.txt` (voice notes on the Apple GPU, about 4x faster), which `desktop/build_engine.py` installs with `--no-deps`; to try it in a checkout: `uv pip install --python .venv/bin/python --no-deps -r desktop/gpu-voice.txt`. `KEN_VOICE_MLX=0` turns it off.
 2. **Every change is tested.** Pull requests and `main` run `tests/check.sh`: the unit tests, plus a check that Ken's native parts load and can decode a voice note.
 3. **A tag builds a draft.** `.github/workflows/release.yml` builds the engine on an Apple Silicon and an Intel runner, runs the same native-parts check inside each bundled engine, then signs, notarizes and uploads Ken to a **draft** GitHub Release.
 4. **Stable publishing includes a local check.** One command downloads the draft like a user would, checks macOS accepts it, sends a real chat message and a real voice note to its engine, and publishes only if all of that passes:

@@ -1,0 +1,90 @@
+# Ken's engine and pages reach the Mac app between app releases (launch.py, engine_updates.py): a small signed
+# package an installed app fetches by itself. Every change that reaches main and passes its tests goes to beta
+# apps; a released app only gets what is promoted to stable here, by hand, once the beta has been lived with.
+# An update made after the app's libraries changed is ignored by older apps (they wait for the next app release).
+name: Engine update
+on:
+  workflow_run:
+    workflows: [Test]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      promote:
+        description: "Give released apps the engine update beta apps have now"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: engine-update
+  cancel-in-progress: false
+
+jobs:
+  beta:
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+      || (github.event_name == 'workflow_dispatch' && !inputs.promote && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0  # the update's serial is main's commit count
+      - uses: astral-sh/setup-uv@v6
+      - name: Build, sign and publish
+        env:
+          KEN_ENGINE_SIGNING_KEY: ${{ secrets.KEN_ENGINE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          gh release view engine-beta >/dev/null 2>&1 || gh release create engine-beta --prerelease --latest=false \
+            --title "Engine updates (beta)" --notes "Ken's engine and pages for beta Mac apps. The app fetches these by itself; nothing here is for downloading by hand."
+          rm -rf was && mkdir was
+          gh release download engine-beta --pattern beta.json --dir was 2>/dev/null || echo '{}' > was/beta.json
+          had="$(python3 -c "import json; print(json.load(open('was/beta.json')).get('serial', 0))")"
+          since="$(python3 -c "import json; print(json.load(open('was/beta.json')).get('rev', ''))")"
+          serial="$(git rev-list --count HEAD)"
+          if [ "$serial" -le "$had" ]; then echo "engine-beta already has $had; this is $serial. Nothing to publish."; exit 0; fi
+          # What changed, for Settings: the titles of what was merged since the update before this one.
+          notes=()
+          if [ -n "$since" ] && git cat-file -e "$since^{commit}" 2>/dev/null; then
+            while IFS= read -r title; do notes+=(--note "$title"); done < <(git log --format=%s "$since..HEAD" | sed -E 's/ \(#[0-9]+\)$//' | head -12)
+          fi
+          uv run -q --no-project --with cryptography==48.0.1 python desktop/engine_package.py out --channel beta "${notes[@]}"
+          # The package first, the small file that names it last, so an app never reads of one that isn't there yet.
+          gh release upload engine-beta "out/$serial.tar.gz" --clobber
+          gh release upload engine-beta out/beta.json --clobber
+          # Keep this one and the one before; older packages go.
+          gh release view engine-beta --json assets --jq '.assets[].name' | grep -E '^[0-9]+\.tar\.gz$' | sort -n | head -n -2 | while read -r old; do
+            gh release delete-asset engine-beta "$old" --yes
+          done
+          echo "### Engine update $serial (beta)" >> "$GITHUB_STEP_SUMMARY"
+
+  stable:
+    if: github.event_name == 'workflow_dispatch' && inputs.promote
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Promote the beta engine update to stable
+        run: |
+          set -euo pipefail
+          gh release view engine-stable >/dev/null 2>&1 || gh release create engine-stable --prerelease --latest=false \
+            --title "Engine updates" --notes "Ken's engine and pages for released Mac apps. The app fetches these by itself; nothing here is for downloading by hand."
+          mkdir beta && gh release download engine-beta --pattern beta.json --dir beta
+          file="$(python3 -c "import json; print(json.load(open('beta/beta.json'))['file'])")"
+          gh release download engine-beta --pattern "$file" --dir beta
+          echo "$(python3 -c "import json; print(json.load(open('beta/beta.json'))['sha256'])")  beta/$file" | shasum -a 256 -c -
+          cp beta/beta.json beta/stable.json
+          gh release upload engine-stable "beta/$file" --clobber
+          gh release upload engine-stable beta/stable.json --clobber
+          gh release view engine-stable --json assets --jq '.assets[].name' | grep -E '^[0-9]+\.tar\.gz$' | sort -n | head -n -2 | while read -r old; do
+            gh release delete-asset engine-stable "$old" --yes
+          done
+          echo "### Engine update ${file%.tar.gz} is now stable" >> "$GITHUB_STEP_SUMMARY"
