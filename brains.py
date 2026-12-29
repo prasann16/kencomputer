@@ -13,6 +13,7 @@ import logging
 import json
 import re
 import shlex
+import os
 import sys
 import time
 from collections import deque
@@ -20,6 +21,8 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 import runtimes
+import usage
+from joblogs import changed_path
 
 log = logging.getLogger("ken")
 # Claude Code's error when a model is newer than it supports ("...does not support this model;
@@ -62,6 +65,40 @@ class Session:
     # What the last ask used, one row per model: model, cost_usd (None when the brain can't price it)
     # and token counts. Empty when the brain didn't say.
     usage: list[dict] = []
+    # What a background job's safety net reads (engine.guarded), kept up to date while the brain works:
+    # tokens used since this session opened, weighed by what they cost (usage.weighed), and how many times in a row
+    # the brain has just done the very same step (the same tool with the same input).
+    work_tokens: float = 0.0
+    same_steps: int = 0
+    _last_step: str = ""
+
+    files_changed: tuple = ()  # the files this session's steps wrote, newest last (a job's state shows them)
+    on_step = None  # (name, args) -> None: each step as it's taken, with its input (a job's log)
+
+    def _step(self, name: str, args) -> None:
+        """Note a step the brain took, to tell a loop (the same one over and over) from work, the files it writes, and
+        pass it to on_step."""
+        self._changed(changed_path(name, args))
+        if self.on_step is not None:
+            try:
+                self.on_step(name, args)
+            except Exception as e:
+                log.warning("job log step: %s", e)
+        try:
+            step = name + json.dumps(args, sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            step = name + repr(args)
+        self.same_steps = self.same_steps + 1 if step == self._last_step else 1
+        self._last_step = step
+
+    def _changed(self, path: str) -> None:
+        if not path:
+            return
+        files = self.__dict__.setdefault("files_changed", [])
+        if path in files:
+            files.remove(path)
+        files.append(path)
+        del files[:-50]
 
     async def ask(
         self, prompt: str, on_text: OnText, on_tool: OnTool | None = None, on_delta: OnText | None = None
@@ -216,16 +253,24 @@ def held_hooks(env: dict) -> dict | None:
     after, held = env.get("KEN_HOLD_AFTER"), env.get("KEN_HELD_DIR")
     if not after or not held or sys.platform == "win32":  # held.py runs commands with bash; Windows Ken is parked
         return None
+    # Not in the Mac app, for now. held.py runs the command in a plain bash, where Claude Code's own rg, grep and find
+    # (shell functions that skip what shouldn't be searched and are many times faster) don't exist: rg isn't found
+    # at all, and a grep or find crawls the whole work folder with the system's. On a Mac with a 31 GB work folder a
+    # simple search ran 17 minutes. There a chat's commands run straight through Claude Code, as they did before.
+    if getattr(sys, "frozen", False) and not os.environ.get("KEN_HOLD_IN_APP"):
+        return None
     from claude_agent_sdk import HookMatcher
 
-    script = Path(__file__).with_name("held.py")
+    # In the Mac app sys.executable is Ken's own program, not Python: handed a script it started a second Ken, which
+    # waited forever for the first to stop, so every command in a chat hung. It runs held.py itself with --held.
+    runner = (sys.executable, "--held") if getattr(sys, "frozen", False) else (sys.executable, str(Path(__file__).with_name("held.py")))
 
     async def hold(data, _tool_use_id, _context):
         tool = data.get("tool_input") or {}
         command = tool.get("command")
         if not isinstance(command, str) or not command.strip():
             return {}
-        wrapped = " ".join(shlex.quote(p) for p in (sys.executable, str(script), held, env.get("KEN_CHAT", "home"), after,
+        wrapped = " ".join(shlex.quote(p) for p in (*runner, held, env.get("KEN_CHAT", "home"), after,
                                                     base64.b64encode(command.encode()).decode()))
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                        "updatedInput": {**tool, "command": wrapped}}}
@@ -369,6 +414,7 @@ class ClaudeSession(Session):
         last_text = ""
         final = None
         partial = ""
+        call_out, helpers = 0, {}  # output tokens counted for the AI call under way; each helper's tokens so far
         starting = {"name": "", "json": "", "said": set()}  # a step the AI is still writing (a 30-second page)
         try:
             await self.client.query(prompt)
@@ -401,12 +447,28 @@ class ClaudeSession(Session):
                         self.brain.on_rate_limit(info.raw or {"status": info.status, "resetsAt": info.resets_at,
                                                               "rateLimitType": info.rate_limit_type, "utilization": info.utilization})
                     continue
+                if isinstance(msg, SystemMessage) and msg.subtype in ("task_progress", "task_notification"):
+                    # A helper's own AI calls aren't in this stream: only its running total is, here.
+                    total = ((msg.data or {}).get("usage") or {}).get("total_tokens") or 0
+                    task = (msg.data or {}).get("task_id") or ""
+                    if isinstance(total, (int, float)) and total > helpers.get(task, 0):
+                        self.work_tokens += total - helpers.get(task, 0)
+                        helpers[task] = total
                 if isinstance(msg, StreamEvent):
                     ev = msg.event or {}
                     if ev.get("type") == "message_start":
                         partial = ""
                         u = (ev.get("message") or {}).get("usage") or {}
                         self.context_tokens = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                        # Each AI call is counted as it's made (the totals in ResultMessage come only when the whole
+                        # turn ends, hours later for a job): what it read here, what it wrote in message_delta.
+                        call_out = u.get("output_tokens") or 0
+                        self.work_tokens += usage.weighed(u.get("input_tokens") or 0, call_out, u.get("cache_read_input_tokens") or 0,
+                                                          u.get("cache_creation_input_tokens") or 0)
+                    elif ev.get("type") == "message_delta":
+                        out = (ev.get("usage") or {}).get("output_tokens") or 0
+                        self.work_tokens += usage.weighed(output=max(0, out - call_out))
+                        call_out = max(call_out, out)
                     elif ev.get("type") == "content_block_delta" and (ev.get("delta") or {}).get("type") == "text_delta":
                         partial += ev["delta"].get("text", "")
                         if on_delta is not None and msg.parent_tool_use_id is None:
@@ -437,6 +499,8 @@ class ClaudeSession(Session):
                     if getattr(msg, "error", None):
                         continue  # Claude Code's own "API Error: …" line: the turn fails and Ken says it in plain words
                     for block in msg.content:
+                        if isinstance(block, ToolUseBlock) and getattr(msg, "parent_tool_use_id", None) is None:
+                            self._step(block.name, block.input)
                         if isinstance(block, ToolUseBlock) and on_tool is not None:
                             said = describe_tool(block.name, block.input)
                             if said not in starting["said"]:  # not already shown when it started

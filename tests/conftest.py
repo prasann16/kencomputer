@@ -11,6 +11,7 @@ for name in ("WORKSPACE", "TELEGRAM_BOT_TOKEN", "ALLOWED_USER_ID", "TELEGRAM_OWN
              "KEN_OWN_LOGIN_ONLY", "KEN_POSTHOG_KEY", "KEN_ANALYTICS_ID", "CLAUDE_MODEL", "KEN_BRAIN", "CODEX_MODEL", "KEN_CODEX_HOME", "CODEX_BIN"):
     os.environ.pop(name, None)
 os.environ["KEN_CRASH_REPORTS"] = os.environ["KEN_USAGE_STATS"] = "0"  # tests never send anything to the real PostHog project
+os.environ["KEN_VOICE_MLX"] = "0"  # nor load a real model onto this Mac's GPU; the tests that cover it fake one
 
 # Tests never read the macOS Keychain. bot.get_oauth_token falls back to `security find-generic-password` for Claude
 # Code's login, and each new test Python asked the owner's Mac for keychain access (a pop-up per run).

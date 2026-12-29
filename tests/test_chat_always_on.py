@@ -151,25 +151,47 @@ class Ken:
 class Chrome:
     """Headless Chrome over its DevTools protocol: just what the cases need."""
 
-    def __init__(self):
+    startup_failure = None
+    proc = None
+
+    async def open(self, session: aiohttp.ClientSession):
+        # A blocked launch can raise a macOS crash dialog for every test. Fail the
+        # first case, then leave the browser alone for the rest of this run.
+        if Chrome.startup_failure:
+            pytest.skip(Chrome.startup_failure)
+        if sys.platform == "darwin" and os.environ.get("CODEX_SANDBOX") == "seatbelt":
+            Chrome.startup_failure = "Run the Chrome tests outside the macOS command sandbox. It blocks app registration."
+            pytest.fail(Chrome.startup_failure)
+        try:
+            await self._start(session)
+        except Exception as exc:
+            Chrome.startup_failure = f"Chrome startup failed: {exc!r}"
+            raise
+
+    async def _start(self, session: aiohttp.ClientSession):
         self.profile = tempfile.mkdtemp(prefix="ken-check-chrome-")
         self.proc = subprocess.Popen([CHROME, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
                                       "--window-size=1200,800", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", f"--user-data-dir={self.profile}", "--remote-debugging-port=0", "about:blank"],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.next_id, self.waiting, self.errors = 0, {}, []
 
-    async def open(self, session: aiohttp.ClientSession):
         port_file = Path(self.profile) / "DevToolsActivePort"
         for _ in range(100):
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"Chrome exited during startup (status {self.proc.returncode})")
             if port_file.exists() and port_file.read_text().strip():
                 break
             await asyncio.sleep(0.1)
+        else:
+            raise TimeoutError("Chrome did not start its debugging port within 10 seconds")
         port = port_file.read_text().split()[0]
         for _ in range(50):
             pages = [t for t in await (await session.get(f"http://127.0.0.1:{port}/json/list")).json() if t["type"] == "page"]
             if pages:
                 break
             await asyncio.sleep(0.1)
+        else:
+            raise TimeoutError("Chrome started without a debuggable page")
         self.ws = await session.ws_connect(pages[0]["webSocketDebuggerUrl"], max_msg_size=0)
         self.reader = asyncio.ensure_future(self.read())
         await self.call("Runtime.enable")
@@ -204,11 +226,14 @@ class Chrome:
         return False
 
     async def close(self):
-        self.reader.cancel()
-        await self.ws.close()
-        self.proc.kill()  # this Chrome only, never the person's own
-        self.proc.wait(timeout=10)
-        shutil.rmtree(self.profile, ignore_errors=True)
+        if hasattr(self, "ws"):
+            self.reader.cancel()
+            await self.ws.close()
+        if self.proc:
+            self.proc.kill()  # this Chrome only, never the person's own
+            self.proc.wait(timeout=10)
+        if hasattr(self, "profile"):
+            shutil.rmtree(self.profile, ignore_errors=True)
 
 
 MESSAGES = "document.querySelectorAll('.conversation-body .msg').length"
@@ -234,13 +259,17 @@ async def open_chat(case: str, tmp_path: Path):
     port = site._server.sockets[0].getsockname()[1]
     session = aiohttp.ClientSession()
     chrome = Chrome()
-    await chrome.open(session)
-    await chrome.call("Page.navigate", url=f"http://127.0.0.1:{port}/login?token={ken.app.token}")
 
     async def close():
         await chrome.close()
         await session.close()
         await runner.cleanup()
+    try:
+        await chrome.open(session)
+        await chrome.call("Page.navigate", url=f"http://127.0.0.1:{port}/login?token={ken.app.token}")
+    except BaseException:
+        await close()
+        raise
     return ken, chrome, close
 
 
@@ -250,6 +279,33 @@ async def sends_and_gets_a_reply(chrome: Chrome):
     assert await chrome.until(REPLIED, 10), "sent, but no reply showed"
 
 
+async def test_chrome_handshake_failure_stops_relaunches(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    monkeypatch.delenv("CODEX_SANDBOX", raising=False)
+    monkeypatch.setattr(Chrome, "startup_failure", None)
+    process = Mock()
+    process.poll.return_value = None
+
+    def launch(args, **kwargs):
+        profile = next(arg.split("=", 1)[1] for arg in args if arg.startswith("--user-data-dir="))
+        (Path(profile) / "DevToolsActivePort").write_text("12345")
+        return process
+
+    start = Mock(side_effect=launch)
+    monkeypatch.setattr(subprocess, "Popen", start)
+    session = Mock(get=AsyncMock(side_effect=ConnectionRefusedError("handshake failed")))
+    chrome = Chrome()
+    try:
+        with pytest.raises(ConnectionRefusedError):
+            await chrome.open(session)
+        with pytest.raises(pytest.skip.Exception, match="handshake failed"):
+            await Chrome().open(session)
+        start.assert_called_once()
+    finally:
+        await chrome.close()
+
+
 async def test_normal(tmp_path):
     ken, chrome, close = await open_chat("normal", tmp_path)
     try:
@@ -257,6 +313,116 @@ async def test_normal(tmp_path):
         await sends_and_gets_a_reply(chrome)
         assert not chrome.errors, chrome.errors
         assert not await chrome.eval(ERROR_BAR)
+    finally:
+        await close()
+
+
+async def test_settings_keeps_the_whole_back_button_clickable(tmp_path):
+    """Electron's drag regions ignore z-index. Check the CSS as well as dispatching real pointer clicks."""
+    ken, chrome, close = await open_chat("normal", tmp_path)
+    try:
+        assert await chrome.until(f"{MESSAGES} >= 12", 10)
+        await chrome.eval("document.documentElement.dataset.desktop = 'darwin'")
+        for width, x, y in [(1440, .5, .5), (900, .1, .5), (900, .9, .5), (900, .5, .15), (900, .5, .85)]:
+            await chrome.call("Emulation.setDeviceMetricsOverride", width=width, height=600, deviceScaleFactor=1, mobile=False)
+            await chrome.eval("document.querySelector('.side-settings').click()")
+            assert await chrome.until("!!document.querySelector('.sp-tabs')", 5)
+            assert await chrome.eval("""['.chat-top', '.chat-list-head'].every(s =>
+                getComputedStyle(document.querySelector(s)).webkitAppRegion !== 'drag') &&
+                [...document.querySelectorAll('.sp-top button')].every(b => getComputedStyle(b).webkitAppRegion === 'no-drag')""")
+            assert await chrome.eval("document.querySelector('.main').inert && document.querySelector('.chat-list').inert")
+            left, top, w, h = await chrome.eval("""(() => {
+                const b = document.querySelector('.sp-top .btn').getBoundingClientRect();
+                return [b.left, b.top, b.width, b.height];
+            })()""")
+            assert h >= 38
+            for event in ("mousePressed", "mouseReleased"):
+                await chrome.call("Input.dispatchMouseEvent", type=event, x=left + w*x, y=top + h*y, button="left", clickCount=1)
+            assert await chrome.until("!document.querySelector('.settings-page') && !document.querySelector('.main').inert", 3)
+            assert await chrome.eval("getComputedStyle(document.querySelector('.chat-top')).webkitAppRegion === 'drag'")
+        assert not chrome.errors, chrome.errors
+    finally:
+        await close()
+
+
+async def test_settings_keyboard_and_narrow_layout(tmp_path):
+    ken, chrome, close = await open_chat("normal", tmp_path)
+    try:
+        assert await chrome.until(f"{MESSAGES} >= 12", 10)
+        await chrome.call("Emulation.setDeviceMetricsOverride", width=320, height=640, deviceScaleFactor=1, mobile=True)
+        await chrome.eval("location.hash = '#/settings'")
+        assert await chrome.until("!!document.querySelector('.sp-tabs')", 5)
+        await chrome.eval("document.querySelector('.sp-tabs .on').focus()")
+        assert await chrome.eval("""document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+            {key: 'ArrowLeft', altKey: true, cancelable: true, bubbles: true}))""")
+        for key, tab in [('End', 'Account'), ('ArrowLeft', 'Tools'), ('Home', 'AI')]:
+            await chrome.call("Input.dispatchKeyEvent", type="keyDown", key=key)
+            assert await chrome.until(f"document.activeElement.matches('.sp-tabs .on') && document.activeElement.textContent === '{tab}'", 3)
+            assert await chrome.eval("['.sp-tabs', '.settings-page'].every(s => { const el = document.querySelector(s); return el.scrollWidth <= el.clientWidth; })")
+            if tab == 'Tools':  # This server doesn't have connections. The rest of Settings still works.
+                assert await chrome.until("document.querySelector('#set-tools')?.textContent.includes('unavailable')", 3)
+        await chrome.call("Input.dispatchKeyEvent", type="keyDown", key="Escape")
+        assert await chrome.until("!document.querySelector('.settings-page')", 3)
+        assert not chrome.errors and not ken.reports
+    finally:
+        await close()
+
+
+async def test_ask_ken_from_agent_settings_stays_on_the_home_reply(tmp_path):
+    from types import SimpleNamespace
+
+    ken, chrome, close = await open_chat("normal", tmp_path)
+    try:
+        ken.app.connections = SimpleNamespace(status=lambda: {"emails": [], "calendars": []})
+        assert await chrome.until(f"{MESSAGES} >= 12", 10)
+        agent = ken.engine.create_agent("Travel planning")
+        await chrome.eval(f"location.hash = '#/p/{agent['id']}'")
+        assert await chrome.until("document.querySelector('.chat-empty')?.textContent.includes('Travel planning')", 5)
+        await chrome.eval("document.querySelector('.side-settings').click()")
+        assert await chrome.until("!!document.querySelector('.sp-tabs')", 5)
+        await chrome.eval("[...document.querySelectorAll('.sp-tabs button')].find(b => b.textContent === 'Tools').click()")
+        assert await chrome.until("!!document.querySelector('.tool-add-btn')", 5)
+        await chrome.eval("document.querySelector('.tool-add-btn').click()")
+        assert await chrome.until("!!document.querySelector('.tool-add input')", 3)
+        await chrome.eval("document.querySelector('.tool-add input').focus()")
+        await chrome.call("Input.insertText", text="DemoTool")
+        assert await chrome.until("!!document.querySelector('.tool-add .primary:enabled')", 3)
+        await chrome.eval("document.querySelector('.tool-add .primary').click()")
+        assert await chrome.until("""['Add DemoTool as a tool', 'did it'].every(text =>
+            document.querySelector('.conversation-body')?.textContent.includes(text))""", 10)
+        assert await chrome.eval("location.hash") == "#/"
+        assert not chrome.errors, chrome.errors
+    finally:
+        await close()
+
+
+async def test_new_agent_draft_and_command_menu(tmp_path):
+    ken, chrome, close = await open_chat("normal", tmp_path)
+    try:
+        assert await chrome.until(f"{MESSAGES} >= 12", 10)
+        agent = ken.engine.create_agent("Travel planning")
+        ken.engine.ai_warning = lambda pid: "Near the limit"
+        await chrome.eval(f"location.hash = '#/p/{agent['id']}'")
+        assert await chrome.until("document.querySelector('.chat-empty')?.textContent.includes('Travel planning')", 5)
+        await chrome.eval("document.querySelector('.composer textarea').focus()")
+        await chrome.call("Input.insertText", text="/mo")
+        assert await chrome.until("!!document.querySelector('.command-list')", 3)
+        await chrome.call("Input.dispatchKeyEvent", type="keyDown", key="Escape")
+        assert await chrome.until("!document.querySelector('.command-list')", 3)
+        assert await chrome.until("!!document.querySelector('.chat-top .ai-warn')", 5)
+        await chrome.eval("document.querySelector('.chat-top .ai-warn').click()")
+        assert await chrome.until("!!document.querySelector('.sp-tabs')", 5)
+        assert await chrome.eval("document.querySelector('.composer textarea').value === '/mo'")
+        await chrome.eval("document.querySelector('.sp-tabs button:last-child').click()")
+        for visit in range(2):
+            if visit:
+                await chrome.eval("history.forward()")
+                assert await chrome.until("!!document.querySelector('#set-account')", 3)
+            await chrome.eval("document.querySelector('.sp-top .btn').click()")
+            assert await chrome.until("!document.querySelector('.settings-page')", 3)
+            assert await chrome.eval("location.hash") == f"#/p/{agent['id']}"
+            assert await chrome.eval("document.querySelector('.composer textarea').value === '/mo'")
+        assert not chrome.errors, chrome.errors
     finally:
         await close()
 
@@ -532,9 +698,8 @@ async def test_a_big_photo_or_video_fits_the_library_viewer(tmp_path):
         await close()
 
 
-async def test_the_top_bar_says_which_ai_ken_is_on_and_switches(tmp_path, monkeypatch):
-    """On Ken AI credits the top bar showed nothing at all, so people stayed on them for weeks after their own Claude
-    was back (owner, 2026-12-10). It names the AI in use and switches to their own Claude and back, in one menu."""
+@pytest.fixture
+def credits_accounts(monkeypatch):
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "KEN_CREDITS_FOR_NOW", "KEN_AUTO_CREDITS"):
         monkeypatch.setenv(name, "x")  # so whatever Ken sets is undone after the test
         monkeypatch.delenv(name)
@@ -542,6 +707,37 @@ async def test_the_top_bar_says_which_ai_ken_is_on_and_switches(tmp_path, monkey
     monkeypatch.setenv("KEN_INCLUDED_AI_TOKEN", "included-key")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "their-own-token")
     monkeypatch.setenv("KEN_USE_CREDITS", "1")  # they picked Ken AI credits a while ago
+
+
+async def test_settings_in_an_agent_shows_and_switches_home_ai(tmp_path, monkeypatch, credits_accounts):
+    from web import use_ai
+
+    monkeypatch.setenv("KEN_PLATFORM", "test")
+    ken, chrome, close = await open_chat("credits", tmp_path)
+    try:
+        assert await chrome.until(f"{MESSAGES} >= 12", 10)
+        agent = ken.engine.create_agent("Travel planning")
+        await ken.engine.set_runtime(agent["id"], backend="codex", model="gpt-test")
+        await chrome.eval(f"location.hash = '#/p/{agent['id']}'")
+        assert await chrome.until("document.querySelector('.chat-top .model-select')?.selectedOptions[0]?.textContent === 'gpt-test'", 5)
+        await use_ai(ken.engine, ken.app.setup, "claude")  # Home changed while the agent was open.
+        await chrome.eval("document.querySelector('.side-settings').click()")
+        active = "document.querySelector('.ai-name .ai-dot')?.parentElement.textContent"
+        assert await chrome.until(f"{active} === 'Claude'", 5)
+        await chrome.eval("""[...document.querySelectorAll('.ai-actions button')].find(b => b.textContent === 'Use my own ChatGPT').click()""")
+        assert await chrome.until(f"{active} === 'ChatGPT'", 5)
+        assert ken.engine.backend("home") == "codex"
+        await chrome.eval("""[...document.querySelectorAll('.ai-actions button')].find(b => b.textContent === 'Use my own Claude').click()""")
+        assert await chrome.until(f"{active} === 'Claude'", 5)
+        assert ken.engine.backend("home") == "claude" and ken.engine.backend(agent["id"]) == "codex"
+        assert not chrome.errors, chrome.errors
+    finally:
+        await close()
+
+
+async def test_the_top_bar_says_which_ai_ken_is_on_and_switches(tmp_path, credits_accounts):
+    """On Ken AI credits the top bar showed nothing at all, so people stayed on them for weeks after their own Claude
+    was back (owner, 2026-12-10). It names the AI in use and switches to their own Claude and back, in one menu."""
     ken, chrome, close = await open_chat("credits", tmp_path)
     try:
         assert await chrome.until(f"{MESSAGES} >= 12", 10), "the chat didn't show"

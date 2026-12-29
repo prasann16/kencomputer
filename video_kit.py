@@ -39,7 +39,7 @@ NODE_SHA256 = {  # from https://nodejs.org/dist/v22.20.0/SHASUMS256.txt
     "linux-arm64": "4181609e03dcb9880e7e5bf956061ecc0503c77a480c6631d868cb1f65a2c7dd",
     "linux-x64": "eeaccb0378b79406f2208e8b37a62479c70595e20be6b659125eb77dd1ab2a29",
 }
-SOURCE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "video" / "kit"
+SOURCE = Path(__file__).resolve().parent / "video" / "kit"
 
 
 def node_dir(home: Path) -> Path:

@@ -1,0 +1,308 @@
+"""Engine updates for the Mac app (launch.py): which version runs is decided by the part of the app an update can't
+change. Only a signed, untouched update built for this app runs; one that doesn't start is dropped by itself."""
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import launch  # noqa: E402
+
+KEY = Ed25519PrivateKey.generate()
+PUBLIC = (KEY.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex(),)
+SHIPPED = {"serial": 100, "fingerprint": "libs-a"}
+BOT = "import sys\nprint('update engine', sys.argv[1:])\n"
+
+
+def update(home: Path, serial: int, fingerprint: str = "libs-a", key=KEY, files: dict | None = None) -> Path:
+    folder = launch.versions_dir(home) / str(serial)
+    files = {"bot.py": BOT, "web/app.js": "// pages", **(files or {})}
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text)
+    manifest = json.dumps({"serial": serial, "fingerprint": fingerprint,
+                           "files": {n: hashlib.sha256(t.encode()).hexdigest() for n, t in files.items()}}).encode()
+    (folder / launch.MANIFEST).write_bytes(manifest)
+    (folder / launch.SIGNATURE).write_text(key.sign(manifest).hex())
+    return folder
+
+
+@pytest.fixture
+def checked(monkeypatch):
+    """The try-out before an update first runs (launch.check), recorded instead of run: it needs the built app."""
+    seen = []
+    monkeypatch.setattr(launch, "check", lambda folder, manifest, program: seen.append(manifest["serial"]))
+    return seen
+
+
+def choose(home):
+    return launch.choose(home, SHIPPED, PUBLIC, program=["ken-engine"])
+
+
+def test_no_update_and_no_key_mean_the_engine_the_app_shipped_with(tmp_path, checked):
+    assert choose(tmp_path) == (None, None)
+    update(tmp_path, 101)
+    launch.activate(tmp_path, 101)
+    assert launch.choose(tmp_path, SHIPPED, ()) == (None, None)  # a build that trusts no key runs no update
+    assert launch.choose(tmp_path, {}, PUBLIC) == (None, None)  # nor one that doesn't know what it is
+
+
+def test_a_signed_update_runs_and_is_tried_out_once_first(tmp_path, checked):
+    folder = update(tmp_path, 101)
+    launch.activate(tmp_path, 101)
+    got, manifest = choose(tmp_path)
+    assert got == folder and manifest["serial"] == 101 and checked == [101]
+    choose(tmp_path)
+    assert checked == [101]
+
+
+@pytest.mark.parametrize("tamper, why", [
+    (lambda f: (f / "bot.py").write_text("import os  # changed"), "was changed"),
+    (lambda f: (f / "web" / "app.js").unlink(), "is missing"),
+    (lambda f: (f / launch.SIGNATURE).write_text("00" * 64), "isn't signed by Ken"),
+    (lambda f: (f / "web" / "app.js").unlink() or (f / "web" / "app.js").symlink_to("/etc/hosts"), "is missing"),
+])
+def test_an_update_that_isnt_exactly_what_was_signed_never_runs(tmp_path, checked, tamper, why):
+    folder = update(tmp_path, 101)
+    launch.activate(tmp_path, 101)
+    tamper(folder)
+    said = []
+    assert launch.choose(tmp_path, SHIPPED, PUBLIC, log=said.append) == (None, None)
+    assert why in said[0] and checked == []
+    assert 101 in launch.load_state(tmp_path)["bad"]  # and it isn't looked at again
+
+
+def test_anything_added_to_an_update_is_removed_before_it_runs(tmp_path, checked):
+    folder = update(tmp_path, 101)
+    launch.activate(tmp_path, 101)
+    (folder / "json.py").write_text("planted, to be imported ahead of the real one")
+    (folder / "__pycache__").mkdir()
+    (folder / "__pycache__" / "bot.cpython-313.pyc").write_bytes(b"planted")
+    (folder / "web" / ".DS_Store").write_bytes(b"Finder")
+    (folder / "os.py").symlink_to("/etc/hosts")
+    assert choose(tmp_path)[0] == folder  # it's still Ken's update, and now only Ken's update
+    left = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if not p.is_dir())
+    assert left == [launch.MANIFEST, launch.SIGNATURE, "bot.py", "web/app.js"]
+
+
+def test_signed_by_someone_else_is_not_signed(tmp_path, checked):
+    update(tmp_path, 101, key=Ed25519PrivateKey.generate())
+    launch.activate(tmp_path, 101)
+    assert choose(tmp_path) == (None, None)
+
+
+def test_an_update_for_other_libraries_waits_and_an_older_one_is_passed_over(tmp_path, checked):
+    update(tmp_path, 101, fingerprint="libs-b")
+    launch.activate(tmp_path, 101)
+    assert choose(tmp_path) == (None, None)
+    assert 101 not in launch.load_state(tmp_path).get("bad", [])  # not bad: the app that has those libraries runs it
+    update(tmp_path, 90)
+    launch.activate(tmp_path, 90)
+    assert choose(tmp_path) == (None, None)  # the app is already newer than it
+
+
+def test_an_update_that_doesnt_stay_up_is_dropped_for_the_one_before(tmp_path, checked):
+    first = update(tmp_path, 101)
+    launch.activate(tmp_path, 101)
+    assert choose(tmp_path)[0] == first
+    launch.proven(tmp_path, 101)  # it stayed up
+    second = update(tmp_path, 102)
+    launch.activate(tmp_path, 102)
+    for _ in range(launch.TRIES):  # it starts, and is gone again before it's proven, each time
+        assert choose(tmp_path)[0] == second
+    said = []
+    got, manifest = launch.choose(tmp_path, SHIPPED, PUBLIC, log=said.append)
+    assert got == first and manifest["serial"] == 101 and "didn't stay up" in said[0]
+    assert launch.load_state(tmp_path)["bad"] == [102]
+    assert choose(tmp_path)[0] == first  # and stays dropped
+
+
+def test_an_update_that_fails_its_try_out_never_becomes_the_engine(tmp_path, monkeypatch):
+    update(tmp_path, 101)
+    launch.activate(tmp_path, 101)
+
+    def fails(folder, manifest, program):
+        raise RuntimeError("--held failed: another Ken engine is running")
+    monkeypatch.setattr(launch, "check", fails)
+    said = []
+    assert launch.choose(tmp_path, SHIPPED, PUBLIC, log=said.append) == (None, None)
+    assert "--held failed" in said[0] and launch.load_state(tmp_path)["bad"] == [101]
+
+
+def test_an_update_that_stays_up_is_proven_and_stops_counting(tmp_path, checked):
+    update(tmp_path, 101)
+    launch.activate(tmp_path, 101)
+    choose(tmp_path)
+    launch.proven(tmp_path, 101)
+    for _ in range(launch.TRIES + 2):
+        assert choose(tmp_path)[0] is not None
+    assert "unproven" not in launch.load_state(tmp_path)
+
+
+def test_going_back_sets_the_current_one_aside_until_something_newer(tmp_path, checked):
+    first = update(tmp_path, 101)
+    launch.activate(tmp_path, 101)
+    choose(tmp_path)
+    launch.proven(tmp_path, 101)
+    update(tmp_path, 102)
+    launch.activate(tmp_path, 102)
+    choose(tmp_path)
+    launch.proven(tmp_path, 102)
+    assert launch.go_back(tmp_path) == 101
+    assert choose(tmp_path)[0] == first and launch.load_state(tmp_path)["held_back"] == 102
+    assert launch.go_back(tmp_path) is None  # and from the first one, back to the engine the app shipped with
+    assert choose(tmp_path) == (None, None)
+    third = update(tmp_path, 103)
+    launch.activate(tmp_path, 103)
+    assert choose(tmp_path)[0] == third and "held_back" not in launch.load_state(tmp_path)
+
+
+def test_what_the_engine_starts_as_itself_runs_the_same_version(tmp_path, monkeypatch):
+    folder = update(tmp_path, 101)
+    monkeypatch.setenv(launch.PIN, str(folder))
+    assert launch._pinned(tmp_path) == folder.resolve()
+    monkeypatch.setenv(launch.PIN, "")
+    assert launch._pinned(tmp_path) is None  # the engine the app shipped with
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "bot.py").write_text("print('not Ken')")
+    monkeypatch.setenv(launch.PIN, str(elsewhere))
+    assert launch._pinned(tmp_path) is None  # only ever one of the update folders
+
+
+def test_the_package_the_release_makes_is_one_the_app_accepts(tmp_path):
+    import tarfile
+
+    sys.path.insert(0, str(ROOT / "desktop"))
+    import engine_package
+
+    seed = KEY.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()).hex()
+    package = engine_package.build(tmp_path / "out", "beta", ["Commands in a chat no longer hang"], seed)
+    pointer = json.loads((tmp_path / "out" / "beta.json").read_text())
+    assert pointer["file"] == package.name and pointer["sha256"] == hashlib.sha256(package.read_bytes()).hexdigest()
+    folder = launch.versions_dir(tmp_path) / str(pointer["serial"])
+    folder.mkdir(parents=True)
+    with tarfile.open(package) as tar:
+        tar.extractall(folder, filter="data")
+    manifest = launch.verify(folder, PUBLIC)
+    assert manifest["serial"] == pointer["serial"] and manifest["fingerprint"] == engine_package.fingerprint()
+    names = set(manifest["files"])
+    assert {"bot.py", "engine.py", "held.py", "web/app.js", "SOUL.template.md", "jobs.default.json"} <= names
+    assert "launch.py" not in names and not any(n.startswith(("tests/", "desktop/")) for n in names)
+    launch._compiles(folder, manifest)
+
+
+# ------------------------------------------------------------------ fetching one (engine_updates.py)
+
+def published(tmp_path, monkeypatch, shipped_serial_below=1):
+    """A real package from this checkout, signed with the test key, and an app that shipped just before it."""
+    sys.path.insert(0, str(ROOT / "desktop"))
+    import engine_package
+    import engine_updates
+
+    seed = KEY.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()).hex()
+    package = engine_package.build(tmp_path / "out", "beta", ["Hide the sidebar"], seed)
+    pointer = json.loads((tmp_path / "out" / "beta.json").read_text())
+    monkeypatch.setattr(launch, "TRUSTED_KEYS", PUBLIC)
+    monkeypatch.setattr(launch, "bundled", lambda: {"serial": pointer["serial"] - shipped_serial_below, "fingerprint": pointer["fingerprint"]})
+    monkeypatch.setenv("KEN_ENGINE_SRC", "")
+    monkeypatch.setenv("KEN_APP_VERSION", "0.1.39-beta.5")
+    served = {"beta.json": json.dumps(pointer).encode(), package.name: package.read_bytes()}
+    fetched = []
+    monkeypatch.setattr(engine_updates, "_get", lambda url, limit: fetched.append(url) or served[url.rsplit("/", 1)[1]])
+    return engine_updates, pointer, served, fetched
+
+
+def test_a_newer_update_is_fetched_put_in_place_and_set_to_run_next(tmp_path, monkeypatch, checked):
+    updates, pointer, _served, fetched = published(tmp_path, monkeypatch)
+    home = tmp_path / "ken"
+    assert updates.channel() == "beta" and fetched == []
+    assert updates.look(home, launch) == pointer["serial"]
+    assert fetched[0].endswith("/engine-beta/beta.json")
+    folder, manifest = launch.choose(home, launch.bundled(), PUBLIC, program=["ken-engine"])
+    assert folder == launch.versions_dir(home) / str(pointer["serial"]) and manifest["notes"] == ["Hide the sidebar"]
+    assert updates.status(home)["waiting"] == pointer["serial"]
+    assert updates.look(home, launch) is None  # already in place: not fetched twice
+    assert not list(launch.versions_dir(home).glob(".new-*"))
+
+
+def test_nothing_is_fetched_that_this_app_shouldnt_run(tmp_path, monkeypatch, checked):
+    updates, pointer, served, fetched = published(tmp_path, monkeypatch, shipped_serial_below=0)
+    home = tmp_path / "ken"
+    assert updates.look(home, launch) is None and len(fetched) == 1  # the app already has it: only the small file was read
+    monkeypatch.setattr(launch, "bundled", lambda: {"serial": pointer["serial"] - 1, "fingerprint": "other libraries"})
+    assert updates.look(home, launch) is None  # made for an app with other libraries
+    monkeypatch.setattr(launch, "bundled", lambda: {"serial": pointer["serial"] - 1, "fingerprint": pointer["fingerprint"]})
+    launch.save_state(home, {"bad": [pointer["serial"]]})
+    assert updates.look(home, launch) is None  # failed here before
+    launch.save_state(home, {"held_back": pointer["serial"]})
+    assert updates.look(home, launch) is None  # they went back from it
+    assert len(fetched) == 4 and not launch.versions_dir(home).exists()
+
+
+def test_a_download_that_isnt_what_was_published_is_never_put_in_place(tmp_path, monkeypatch, checked):
+    updates, pointer, served, _fetched = published(tmp_path, monkeypatch)
+    home = tmp_path / "ken"
+    name = pointer["file"]
+    served[name] = served[name] + b"x"
+    with pytest.raises(ValueError, match="doesn't match"):
+        updates.look(home, launch)
+    # The right bytes for the small file's checksum, but not signed by Ken: the launcher's check refuses it.
+    import engine_package
+    other = Ed25519PrivateKey.generate().private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()).hex()
+    forged = engine_package.build(tmp_path / "forged", "beta", [], other)
+    served[name] = forged.read_bytes()
+    served["beta.json"] = (tmp_path / "forged" / "beta.json").read_bytes()
+    with pytest.raises(ValueError, match="isn't signed by Ken"):
+        updates.look(home, launch)
+    assert launch.load_state(home) == {} and not [p for p in launch.versions_dir(home).glob("*")]
+
+
+def test_from_source_and_in_an_app_without_the_launcher_there_are_no_updates(tmp_path, monkeypatch):
+    import engine_updates
+    monkeypatch.delenv("KEN_ENGINE_SRC", raising=False)
+    assert engine_updates.launcher() is None and engine_updates.status(tmp_path) is None
+    assert engine_updates.go_back(tmp_path) is None
+
+
+def test_a_command_run_by_hand_never_counts_as_a_start(tmp_path, checked):
+    folder = update(tmp_path, 101)
+    launch.activate(tmp_path, 101)
+    by_hand = lambda: launch.choose(tmp_path, SHIPPED, PUBLIC, program=["ken-engine"], starting=False)
+    assert by_hand() == (None, None) and checked == []  # not tried out yet: the app's own engine answers
+    assert choose(tmp_path)[0] == folder  # the engine starts on it
+    for _ in range(launch.TRIES + 2):
+        assert by_hand()[0] == folder
+    assert launch.load_state(tmp_path)["unproven"]["starts"] == 1
+
+
+def test_an_update_that_imports_something_new_is_for_a_newer_app(monkeypatch):
+    sys.path.insert(0, str(ROOT / "desktop"))
+    import engine_package
+    before = engine_package.fingerprint()
+    assert "aiohttp" in engine_package.imports() and "engine" not in engine_package.imports()
+    monkeypatch.setattr(engine_package, "imports", lambda: ["aiohttp", "a_library_the_app_never_bundled"])
+    assert engine_package.fingerprint() != before
+
+
+def test_a_start_says_it_is_alive_before_checking_an_update(tmp_path):
+    """The app starts over an engine it can't find after 15 seconds, by the pid in engine.lock: the launcher writes
+    its own there first, so a check of a new update isn't cut off. Never over a running engine's."""
+    import fcntl
+    home = tmp_path / ".ken"
+    home.mkdir()
+    launch.here(home)
+    assert (home / "engine.lock").read_text() == str(os.getpid())
+    (home / "engine.lock").write_text("4242")
+    with open(home / "engine.lock", "a+") as running:  # an engine holds it
+        fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        launch.here(home)
+        assert (home / "engine.lock").read_text() == "4242"
+    launch.here(tmp_path / "nowhere")  # no home yet: nothing, and no error

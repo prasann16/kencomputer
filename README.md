@@ -41,13 +41,23 @@ curl -fsSL https://kencomputer.dev/install | bash
 - **Memory.** Tell Ken something once and it remembers. Everything it knows is in
   **Brain**: who Ken is, what it remembers, and the accounts and passwords you've given it,
   all readable and editable.
+- **Projects.** Anything that lasts more than a day (a product, a client, a trip) gets its
+  own folder in Ken's workspace. Its `README.md` is the front page: what it is, where things
+  are, where it stands, what's waiting. Everything Ken makes for the project (images, PDFs,
+  drafts, research, exports) is saved in that folder. Ken reads the page before working on
+  the project and updates it after, so it picks up where it left off. It is still the same
+  Ken with the same memory of you; only the work is kept apart. Your projects are listed in
+  `SOUL.md` under `## Projects` and shown in Brain, where you can read and edit each page
+  and open the files beside it.
 - **Your tools.** Chrome (your signed-in browser), email and calendar connect in
   Settings → Tools. Anything with a CLI, an API or an MCP server, Ken can set up itself;
   [recipes](recipes/) cover the fiddly sign-ins.
 - **Claude and ChatGPT, side by side.** Connect either or both, and pick the AI and model
   for each chat from the menu at the top.
 - **Agents.** Ask Ken to give an ongoing job its own agent ("run my newsletter"), with its
-  own chat, memory, schedule and tools. Ken, the chief of staff, sees all of them.
+  own chat, memory, schedule and tools. Ken, the chief of staff, sees all of them. Rule of
+  thumb: work that is for you is a project; something that talks to other people or needs
+  its own personality is an agent.
 - **Asks first.** Ken checks with you before sending email, posting publicly, merging or
   spending money.
 - **Light and dark**, and an optional "keep this Mac awake" so Ken works while you're away.

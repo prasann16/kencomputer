@@ -157,7 +157,8 @@ async def test_scheduled_and_background_jobs_at_the_limit_are_not_run_on_credits
     run = ken.start_run("reader", "Read", "read it")
     await ken.run_tasks[run["id"]]
     row = ken._run_row(run["id"])
-    assert row["status"] == "failed" and not ken.brain.asks[-1]["credits"] and not onboarding.included_ai_in_use()
+    # Not run on credits: paused until the plan resets (it used to fail), test_job_logs.py
+    assert row["status"] == "paused" and not ken.brain.asks[-1]["credits"] and not onboarding.included_ai_in_use()
 
 
 @pytest.mark.parametrize("via, told", [

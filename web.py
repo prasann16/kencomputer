@@ -33,6 +33,8 @@ FIRST_TASK = "onboarding-first-task"  # the client_id the site's welcome sends i
 WEB_DIR = Path(__file__).parent / "web"
 COOKIE = "ken_token"
 MAX_UPLOAD = 200 * 1024 * 1024
+TODO_BODY_MAX = 8 * 1024  # bytes of a request that changes one to-do (the to-do itself is capped in todo.py)
+TASKS_ROWS = 50  # rows of each read-only list on the Tasks card
 # Big files (a phone's raw video) come in pieces: a proxy in front of a Ken in the cloud refuses any one request over
 # 100 MB. Each piece is appended to <chat files>/.uploads/<id>.part, and the last one moves it into place.
 MAX_PIECED = 4 * 1024 ** 3
@@ -238,6 +240,8 @@ class WebApp:
         self.token = load_token(home)
         self.previews = home / ".previews"  # small copies of videos for watching on a phone (_preview)
         self._preview_locks: dict[str, asyncio.Lock] = {}
+        self._thumb_room = asyncio.Semaphore(3)  # small copies of pictures being made at once (_thumb)
+        self._thumbs_swept = 0.0
         self._warming = asyncio.Semaphore(1)  # made ahead one at a time, so Ken's own editing keeps the computer
         self._encoding = asyncio.Semaphore(1)  # one encoder at a time, whoever asks: four at once were minutes each
         self._making: dict[str, float] = {}  # watching copies being encoded now: how far along, 0 to 1 (watching)
@@ -355,6 +359,17 @@ class WebApp:
                       "logout_url": logout_url(), "off": self.engine.is_off(),
                       # Agents (a chat per part of their life) in the sidebar: on for everyone
                       "agents": True})
+
+    async def engine_update(self, request):
+        """The Mac app: which engine update is running and what it changed (engine_updates.py). {} where there are none."""
+        import engine_updates
+        return _json(engine_updates.status(self.engine.home) or {})
+
+    async def engine_update_back(self, request):
+        """Go back to the version before; it starts at the next quiet moment."""
+        import engine_updates
+        status = engine_updates.go_back(self.engine.home)
+        return _json(status) if status else _json({"error": "There's no earlier version to go back to."}, 400)
 
     async def power(self, request):
         """The off switch: {on: false} stops everything Ken is doing now and keeps it off; {on: true} turns it back on."""
@@ -1573,6 +1588,143 @@ class WebApp:
             raise web.HTTPNotFound()
         return _json(self.engine.about(pid))
 
+    async def project(self, request):
+        """One of their projects (SOUL.md lists them): its page to read, or a new text for it."""
+        pid, key = self._pid(request), request.match_info["name"]
+        try:
+            if pid != HOME:
+                raise KeyError(key)
+            if request.method == "GET":
+                return _json(self.engine.read_project(key))
+            self.engine.write_project(key, str((await self._body(request)).get("text", "")))
+        except KeyError:
+            raise web.HTTPNotFound()
+        except ValueError as e:
+            return _json({"error": str(e)}, 400)
+        return _json(self.engine.about(pid))
+
+    # ---- Tasks: their own to-do list (todo.md in Ken's workspace), and what Ken is doing
+    def _tasks(self, todos: dict | None = None) -> dict:
+        """What the Tasks card shows: their to-dos, then three read-only lists made from data Ken already keeps:
+        background jobs running or waiting to start, jobs paused at a usage limit, and scheduled jobs due today."""
+        try:
+            out = dict(todos if todos is not None else self.engine.todos())
+        except ValueError as e:  # a list that can't be opened here: say why, and still show what is running
+            out = {"open": [], "done": [], "open_count": 0, "done_count": 0, "error": str(e)}
+        names = {a["id"]: a["name"] for a in self.engine.list_agents()}
+
+        def row(r: dict) -> dict:
+            return {"id": r["id"], "title": r["title"], "status": r["status"], "created": r["created"], "started": r["started"],
+                    "activity": r["activity"] or "", "resume_at": r.get("resume_at") or 0,
+                    "agent": "" if r["project"] == HOME else names.get(r["project"], "")}
+
+        out["running"] = [row(r) for r in sorted(self.engine.list_runs(active=True, limit=TASKS_ROWS), key=lambda r: (r["status"] != "running", r["created"]))]
+        out["paused"] = [row(r) for r in self.engine.paused_runs()[:TASKS_ROWS]]
+        today = [j for j in (self.jobs[0]() if self.jobs else []) if j.get("on") and j.get("today")]
+        out["scheduled"] = sorted(today, key=lambda j: j.get("time", ""))[:TASKS_ROWS]
+        return out
+
+    async def tasks(self, request):
+        return _json(self._tasks())
+
+    async def todo_change(self, request):
+        """One change to the to-do list. POST {text}: add. PATCH <id> {done} or {text}: tick, untick or reword.
+        DELETE <id>. Answers with the whole card again, so the screen shows the file as it now is."""
+        item = request.match_info.get("item", "")
+        if (request.content_length or 0) > TODO_BODY_MAX:
+            return _json({"error": "That is too long for one to-do."}, 413)
+        b = await self._body(request) if request.method != "DELETE" else {}
+        try:
+            if request.method == "POST":
+                todos = self.engine.change_todo("add", text=str(b.get("text", ""))[:TODO_BODY_MAX])
+            elif request.method == "DELETE":
+                todos = self.engine.change_todo("remove", item)
+            elif "text" in b:
+                todos = self.engine.change_todo("edit", item, text=str(b.get("text", ""))[:TODO_BODY_MAX])
+            elif "done" in b:
+                todos = self.engine.change_todo("tick", item, done=bool(b.get("done")))
+            else:
+                return _json({"error": "Nothing to change."}, 400)
+        except KeyError:
+            return _json({"error": "That to-do changed since this page loaded.", **self._tasks()}, 404)
+        except ValueError as e:
+            return _json({"error": str(e)}, 400)
+        return _json(self._tasks(todos))
+
+    async def project_files(self, request):
+        """What is in a project's folder, or in a folder inside it (?path=), newest first, a page at a time (?offset=)."""
+        q = request.query
+        try:
+            if self._pid(request) != HOME:
+                raise KeyError
+            offset = int(q.get("offset", "0") or 0)
+            return _json(await asyncio.to_thread(self.engine.list_project_files, request.match_info["name"], q.get("path", ""), offset))
+        except ValueError:
+            return _json({"error": "That isn't a place in the list."}, 400)
+        except KeyError:
+            raise web.HTTPNotFound()
+
+    THUMB_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"}
+    THUMB_AS_IS = 150 * 1024  # a picture this small is its own thumbnail
+    THUMB_SOURCE_MAX = 60 * 1024 * 1024  # a bigger picture gets none (the row shows a plain icon)
+    PICTURE_INLINE_MAX = 40 * 1024 * 1024  # a bigger picture is a download, not something to draw on the page
+
+    async def project_file(self, request):
+        """One file from a project's folder (?path=), read-only. ?text=1: a text file's words to read in place, a long
+        one cut. ?thumb=1: a picture's small copy for the list, made once per version of the file. Otherwise the file
+        itself: pictures, video, sound and PDFs open, everything else downloads (?download=1: always a download)."""
+        q = request.query
+        try:
+            if self._pid(request) != HOME:
+                raise KeyError
+            if "text" in q:
+                return _json(await asyncio.to_thread(self.engine.read_project_file, request.match_info["name"], q.get("path", "")))
+            path = self.engine.project_file(request.match_info["name"], q.get("path", ""))
+        except KeyError:
+            raise web.HTTPNotFound()
+        except ValueError as e:
+            return _json({"error": str(e)}, 400)
+        picture = path.suffix.lower() in self.THUMB_SUFFIXES
+        if "thumb" in q:
+            if not picture:
+                raise web.HTTPNotFound()
+            return await self._thumb(path)
+        return self._serve(path, download="download" in q or (picture and path.stat().st_size > self.PICTURE_INLINE_MAX))
+
+    async def _thumb(self, path: Path):
+        """A picture's small copy (320 px wide at most), kept with the watching copies and cleared with them."""
+        import hashlib
+        st = path.stat()
+        plain = path.suffix.lower() != ".heic"  # a picture any browser draws
+        if plain and st.st_size <= self.THUMB_AS_IS:
+            return self._serve(path)
+        if st.st_size > self.THUMB_SOURCE_MAX or not shutil.which("ffmpeg"):
+            if plain and st.st_size <= 20 * self.THUMB_AS_IS:
+                return self._serve(path)  # no ffmpeg here: a modest picture is shown as it is
+            raise web.HTTPNotFound()
+        key = hashlib.sha256(f"{path}:{st.st_mtime_ns}:{st.st_size}".encode()).hexdigest()[:20] + ".thumb.jpg"
+        out = self.previews / key
+        async with self._preview_locks.setdefault(key, asyncio.Lock()):
+            if not out.exists():
+                self.previews.mkdir(parents=True, exist_ok=True)
+                if time.time() - self._thumbs_swept > 86400:  # a week unseen: gone (remade on demand)
+                    self._thumbs_swept = time.time()
+                    for old in self.previews.glob("*.thumb.jpg"):
+                        try:
+                            if time.time() - old.stat().st_atime > 7 * 86400:
+                                old.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                part = out.with_suffix(".part.jpg")
+                async with self._thumb_room:  # a folder of pictures asks for many at once
+                    failed = await self._ffmpeg(["-i", str(path), "-frames:v", "1", "-update", "1",
+                                                 "-vf", "scale='min(320,iw)':-2", "-q:v", "5", str(part)], part, 20)
+                if failed or not part.exists():
+                    part.unlink(missing_ok=True)
+                    raise web.HTTPNotFound()
+                part.replace(out)
+        return web.FileResponse(out, headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
+
     async def put_tools(self, request):
         pid = self._pid(request)
         self.engine.set_tools_use(pid, list((await self._body(request)).get("use", [])))
@@ -1624,7 +1776,8 @@ class WebApp:
         prompt = str(b.get("prompt", "")).strip()
         if not pid or not prompt:
             return _json({"error": "need an agent and what to do"}, 400)
-        return _json(self.engine.start_run(pid, str(b.get("title") or prompt.splitlines()[0])[:80], prompt))
+        return _json(self.engine.start_run(pid, str(b.get("title") or prompt.splitlines()[0])[:80], prompt,
+                                           model=str(b.get("model") or "")))
 
     async def get_run(self, request):
         try:
@@ -1638,6 +1791,34 @@ class WebApp:
         except KeyError:
             raise web.HTTPNotFound()
         return _json({"ok": True})
+
+    async def resume_run(self, request):
+        """A job paused at a usage limit: start it again now."""
+        try:
+            return _json(self.engine.resume_run(request.match_info["rid"], by="you"))
+        except KeyError:
+            raise web.HTTPNotFound()
+        except ValueError as e:
+            return _json({"error": str(e)}, 400)
+
+    async def run_log(self, request):
+        """A background job's full log and last known state (joblogs), to read in the app."""
+        rid = request.match_info["rid"]
+        try:
+            run = self.engine._run_row(rid)
+        except KeyError:
+            raise web.HTTPNotFound()
+        logs = self.engine.job_logs
+        return _json({"id": rid, "title": run["title"], "status": run["status"], "log": logs.read(rid),
+                      "state": logs.state(rid), "path": str(logs.path(rid))})
+
+    async def job_log(self, request):
+        """A scheduled job's last run: its log and state."""
+        logs = self.engine.job_logs
+        jid = logs.latest("job-" + request.match_info["name"] + "-")
+        if not jid:
+            return _json({"id": "", "log": "", "state": {}, "path": ""})
+        return _json({"id": jid, "log": logs.read(jid), "state": logs.state(jid), "path": str(logs.path(jid))})
 
     async def resolve(self, request):
         b = await self._body(request)
@@ -1739,6 +1920,8 @@ class WebApp:
         r.add_post("/api/power", self.power)
         r.add_get("/api/models", self.model_catalog)
         r.add_get("/api/limits", self.plan_limits)
+        r.add_get("/api/engine-update", self.engine_update)
+        r.add_post("/api/engine-update/back", self.engine_update_back)
         r.add_get("/api/chats", self.chats)
         r.add_get("/api/library", self.library)
         r.add_post("/api/chats", self.new_chat)
@@ -1782,6 +1965,14 @@ class WebApp:
         r.add_get("/api/about/{pid}", self.about)
         r.add_put("/api/about/{pid}/context", self.put_about_context)
         r.add_route("*", "/api/about/{pid}/memory/{name}", self.note)
+        r.add_get("/api/about/{pid}/projects/{name:.+}", self.project)
+        r.add_put("/api/about/{pid}/projects/{name:.+}", self.project)
+        r.add_get("/api/tasks", self.tasks)
+        r.add_post("/api/tasks/todos", self.todo_change)
+        r.add_patch("/api/tasks/todos/{item}", self.todo_change)
+        r.add_delete("/api/tasks/todos/{item}", self.todo_change)
+        r.add_get("/api/about/{pid}/project-files/{name:.+}", self.project_files)
+        r.add_get("/api/about/{pid}/project-file/{name:.+}", self.project_file)
         r.add_delete("/api/skills/{sid}", self.remove_skill)
         r.add_get("/api/skills/{sid}", self.skill)
         r.add_put("/api/skills/{sid}", self.switch_skill)
@@ -1790,6 +1981,8 @@ class WebApp:
         r.add_post("/api/runs", self.start_run)
         r.add_get("/api/runs/{rid}", self.get_run)
         r.add_post("/api/runs/{rid}/stop", self.stop_run)
+        r.add_post("/api/runs/{rid}/resume", self.resume_run)
+        r.add_get("/api/runs/{rid}/log", self.run_log)
         r.add_post("/api/approvals/{aid}", self.resolve)
         r.add_post("/api/voice", self.voice)
         r.add_post("/api/onboarding", self.onboarding_facts)
@@ -1802,6 +1995,7 @@ class WebApp:
         r.add_get("/api/connections", self.connections_status)
         r.add_get("/api/jobs", self.jobs_list)
         r.add_patch("/api/jobs/{name}", self.jobs_change)
+        r.add_get("/api/jobs/{name}/log", self.job_log)
         r.add_post("/api/feedback", self.send_feedback)
         r.add_post("/api/ui-error", self.ui_error)
         r.add_get("/api/privacy", self.privacy_settings)
