@@ -23,7 +23,7 @@ from typing import Callable
 log = logging.getLogger("ken")
 
 WINDOW_NAMES = {"five_hour": "5 hour", "seven_day": "weekly", "monthly": "monthly", "seven_day_opus": "weekly Opus",
-                "seven_day_sonnet": "weekly Sonnet", "overage": "extra usage", "seven_day_overage_included": "weekly extra usage"}
+                "seven_day_sonnet": "weekly Sonnet", "overage": "extra usage", "seven_day_overage_included": "weekly Fable"}
 
 
 def window_name(name: str) -> str:
