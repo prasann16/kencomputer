@@ -221,6 +221,7 @@ use_included_ai()  # a plan's included AI, unless they've connected their own Cl
 
 ALLOWED_USER_ID = int(os.environ.get("ALLOWED_USER_ID", "0"))
 WORKSPACE = Path(os.environ.get("WORKSPACE", str(KEN_HOME / "work")))
+SCRATCH_DIR = KEN_HOME / "tmp"  # what Ken would be fine losing: clears itself after a week (workspace.py)
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
 TASK_TIMEOUT = int(os.environ.get("TASK_TIMEOUT_SECONDS", "1800"))
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
@@ -905,6 +906,10 @@ SYSTEM_PROMPT = (
     "what is only about the work stays in the project. They see each project's page and files in Brain, under Projects. A "
     "project is not an agent: if the work is for them, it is a project; if it is for other people or needs a "
     "different personality, suggest an agent instead. "
+    f"SCRATCH: {SCRATCH_DIR} is for files you would be fine losing: a test file, a step on the way to the thing "
+    "you are making, a download you needed once. It clears itself a week after a file last changed. Anything they "
+    f"might want again goes in {WORKSPACE}" + ("" if os.environ.get("KEN_PLATFORM") else ", which is never cleared by itself")
+    + "; when you are not sure which a file is, it goes there. "
     f"TO-DO LIST: {WORKSPACE / 'todo.md'} is their own to-do list (things they have to do themselves, not your "
     "work for them). Plain Markdown: '## Open' with '- [ ] task (added Dec 27)' lines, then '## Done' with "
     "'- [x] task (added Dec 27, done Dec 28)'. When they mention something they have to do, add it without being "
@@ -1481,6 +1486,15 @@ def restart_would_cut_in() -> bool:
 
 QUIET_BEFORE_UPDATE = 120  # seconds with nobody using Ken; its computer sleeps after 300
 QUIET_CHECK_EVERY = 20
+
+
+def update_would_cut_in() -> bool:
+    """An engine update's restart waits for the same quiet a hosted Ken's does: no chat or job, and for two minutes no
+    page open on Ken, no file going in or out. A restart also costs their Chrome's "Allow?" box again."""
+    import web as web_module
+    if engine_updates.RESTART:  # they asked for it (going back, in Settings): the page they asked from is open
+        return restart_would_cut_in()
+    return restart_would_cut_in() or web_module.quiet_seconds() < QUIET_BEFORE_UPDATE
 
 
 async def update_when_quiet(app_dir: Path) -> None:
@@ -3451,7 +3465,7 @@ def ensure_home() -> None:
     """First run without the installer (the Mac app): the same files install.sh creates."""
     import shutil
 
-    for d in (WORKSPACE, MEMORY_DIR, KEN_HOME / "logs"):
+    for d in (WORKSPACE, SCRATCH_DIR, MEMORY_DIR, KEN_HOME / "logs"):
         d.mkdir(parents=True, exist_ok=True)
     soul, legacy = WORKSPACE / "SOUL.md", WORKSPACE / "CLAUDE.md"
     if legacy.exists() and not soul.exists():
@@ -3876,7 +3890,7 @@ async def run() -> None:
     web_app = await start_engine()
     # A reply cut off by the last restart carries on, in Telegram too when that's where they asked.
     ENGINE.resume_listener = lambda via: (lambda text: send_outbound(PHONE.bot, text)) if via == "telegram" else None
-    background = [asyncio.create_task(scheduler()), asyncio.create_task(self_update()), asyncio.create_task(engine_updates.watch(KEN_HOME, restart_would_cut_in, lambda: os._exit(0))), asyncio.create_task(warmup()),
+    background = [asyncio.create_task(scheduler()), asyncio.create_task(self_update()), asyncio.create_task(engine_updates.watch(KEN_HOME, update_would_cut_in, lambda: os._exit(0))), asyncio.create_task(warmup()),
                   asyncio.create_task(USAGE.watch_memory()), asyncio.create_task(USAGE.watch_disk(stop_all_work, more_space(), ask=ask_to_clear)),
                   asyncio.create_task(keep_awake()),
                   asyncio.create_task(runtimes.update(signed_in()))]

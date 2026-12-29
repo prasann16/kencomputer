@@ -2,6 +2,7 @@
 change. Only a signed, untouched update built for this app runs; one that doesn't start is dropped by itself."""
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -289,3 +290,19 @@ def test_an_update_that_imports_something_new_is_for_a_newer_app(monkeypatch):
     assert "aiohttp" in engine_package.imports() and "engine" not in engine_package.imports()
     monkeypatch.setattr(engine_package, "imports", lambda: ["aiohttp", "a_library_the_app_never_bundled"])
     assert engine_package.fingerprint() != before
+
+
+def test_a_start_says_it_is_alive_before_checking_an_update(tmp_path):
+    """The app starts over an engine it can't find after 15 seconds, by the pid in engine.lock: the launcher writes
+    its own there first, so a check of a new update isn't cut off. Never over a running engine's."""
+    import fcntl
+    home = tmp_path / ".ken"
+    home.mkdir()
+    launch.here(home)
+    assert (home / "engine.lock").read_text() == str(os.getpid())
+    (home / "engine.lock").write_text("4242")
+    with open(home / "engine.lock", "a+") as running:  # an engine holds it
+        fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        launch.here(home)
+        assert (home / "engine.lock").read_text() == "4242"
+    launch.here(tmp_path / "nowhere")  # no home yet: nothing, and no error
