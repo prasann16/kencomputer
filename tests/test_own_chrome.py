@@ -30,6 +30,14 @@ def mcp(monkeypatch, tmp_path):
     monkeypatch.setenv("KEN_BROWSER_MCP", str(script))
 
 
+def reach():
+    """How the browser tool is told to reach Chrome: its arguments without the script and the folders it may read."""
+    import bot
+    args = bot.browser_command()["browser"]["args"][1:]
+    assert any(a.startswith("--workspace=") for a in args)  # either Chrome, Ken can still attach and save files
+    return [a for a in args if not a.startswith("--workspace=")]
+
+
 def fake_chrome(body=b'{"Browser": "Chrome/150.0.0.0"}'):
     """Something answering /json/version on a loopback port, as a debuggable Chrome does."""
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -56,35 +64,32 @@ def free_port() -> int:
 # ------------------------------------------------------------------ the switch
 
 def test_off_unless_asked_for(monkeypatch, tmp_path):
-    import bot
     mcp(monkeypatch, tmp_path)
     monkeypatch.setattr(own_chrome, "launch", lambda port: pytest.fail("started Chrome with the setting off"))
     assert own_chrome.setting() == ("", False) and not own_chrome.ensure()
-    assert bot.browser_command()["browser"]["args"][1:] == ["--autoConnect"]
+    assert reach() == ["--autoConnect"]
 
 
 def test_own_profile_connects_by_address(monkeypatch, tmp_path):
-    import bot
     mcp(monkeypatch, tmp_path)
     monkeypatch.setenv("KEN_BROWSER_PROFILE", "own")
     assert own_chrome.setting() == ("http://127.0.0.1:9333", True)
-    assert bot.browser_command()["browser"]["args"][1:] == ["--browserUrl=http://127.0.0.1:9333"]
+    assert reach() == ["--browserUrl=http://127.0.0.1:9333"]
     monkeypatch.setenv("KEN_CHROME_PORT", "9444")
-    assert bot.browser_command()["browser"]["args"][1:] == ["--browserUrl=http://127.0.0.1:9444"]
+    assert reach() == ["--browserUrl=http://127.0.0.1:9444"]
 
 
 def test_a_chrome_they_start_themselves(monkeypatch, tmp_path):
-    import bot
     mcp(monkeypatch, tmp_path)
     server, url = fake_chrome()
     monkeypatch.setenv("KEN_BROWSER_URL", url + "/")
     monkeypatch.setattr(own_chrome, "launch", lambda port: pytest.fail("Ken only connects to a Chrome named by address"))
     assert own_chrome.setting() == (url, False) and own_chrome.ensure()
-    assert bot.browser_command()["browser"]["args"][1:] == [f"--browserUrl={url}"]
+    assert reach() == [f"--browserUrl={url}"]
     server.shutdown()
     server.server_close()
     assert not own_chrome.ensure()  # it's gone: their everyday Chrome, and Ken still doesn't start one
-    assert bot.browser_command()["browser"]["args"][1:] == ["--autoConnect"]
+    assert reach() == ["--autoConnect"]
 
 
 @pytest.mark.parametrize("url", ["http://192.168.1.20:9333", "http://0.0.0.0:9333", "https://example.com:9222",
