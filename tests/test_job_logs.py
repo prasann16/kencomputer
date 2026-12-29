@@ -9,7 +9,7 @@ import asyncio
 import json
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -186,13 +186,16 @@ def limited(monkeypatch, times: int | None = None, message: str = REAL):
 
 
 async def test_a_job_that_hits_the_limit_is_paused_until_the_reset_not_failed(engine, monkeypatch):
-    limited(monkeypatch)
+    day = datetime.now(LISBON) + timedelta(days=2)  # a reset still ahead whenever this runs: REAL's date has passed
+    words = REAL.replace("Dec 29", f"{day:%b} {day.day}")
+    limited(monkeypatch, message=words)
     events = engine.subscribe()
     run = engine.start_run(HOME, "Build it", "the brief", source="ken")
     await all_done(engine)
     row = engine._run_row(run["id"])
     assert row["status"] == "paused" and row["pauses"] == 1
-    assert row["resume_at"] == joblogs.reset_time(REAL) + engine_mod.PAUSE_AFTER_RESET
+    assert row["resume_at"] == joblogs.reset_time(words) + engine_mod.PAUSE_AFTER_RESET
+    assert row["resume_at"] > time.time() + 86400
     assert row["prompt"] == "the brief" and "paused (limit), resumes at" in row["activity"]
     assert not any("(Your background job" in p for p in asks(engine))  # no "didn't finish" report
     said = engine.messages(HOME)[-1]["text"]
