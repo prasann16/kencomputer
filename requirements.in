@@ -22,3 +22,6 @@ icalendar
 recurring-ical-events
 # Ken on your phone: the QR code the phone scans to send the BotFather code to this computer.
 segno
+# The Ken stick: talking to it over USB, and the tool that puts its program on it (stick_setup.py).
+pyserial>=3.5
+esptool>=5.1
