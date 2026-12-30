@@ -137,6 +137,10 @@ if sys.argv[1:2] == ["--apps-file"]:  # hosted Ken: a file here, ready for an ap
     import apps
     raise SystemExit(apps.file_main(sys.argv[2:]))
 
+if sys.argv[1:2] == ["--esptool"]:  # the tool that puts the Ken stick's program on it, run by Ken's own Python (stick_setup.py)
+    import esptool
+    raise SystemExit(esptool.main(sys.argv[2:]))
+
 if sys.argv[1:2] == ["--held"]:  # a chat's command, run so that a long one carries on by itself (held.py, brains.held_hooks)
     import held
     raise SystemExit(held.main(sys.argv[2:]))
@@ -2904,6 +2908,12 @@ async def start_engine() -> WebApp | None:
     if os.environ.get("KEN_NOTIFY_URL"):
         task = asyncio.create_task(notify_app(web_app))
         APP_TASKS.add(task)
+    if sys.platform == "darwin":  # the Ken stick: set up over this Mac's USB, then it talks to this Mac over Wi-Fi
+        import stick
+        import stick_setup
+        door = stick.Stick(ENGINE, KEN_HOME, transcribe if voice_available() else None, lambda: web_app._brain_connected(HOME))
+        web_app.stick = stick_setup.Setup(door, lambda: ENGINE.broadcast("stick", None, **web_app.stick.view()))
+        APP_TASKS.add(asyncio.create_task(web_app.stick.watch()))
     host, port = os.environ.get("KEN_WEB_HOST", "127.0.0.1"), int(os.environ.get("KEN_WEB_PORT", "7777"))
     # After a restart the old process may hold the port for a moment; wait for it.
     for attempt in range(15):

@@ -27,3 +27,6 @@ def _no_keychain(args, *a, **k):
 
 
 subprocess.run = _no_keychain
+
+# Tests never look at this computer's USB: a real Ken stick plugged in must not be found, opened or written to.
+os.environ["KEN_STICK_USB"] = "off"
