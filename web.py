@@ -255,6 +255,7 @@ class WebApp:
         self.transcribe = transcribe
         self.commands = commands or {}
         self.setup = setup
+        self._another_claude = None  # a sign-in for one more Claude account, while one is under way (_another)
         self.connections = connections
         self.jobs = jobs  # (list, set): the engine's standing jobs
         self.phone = phone  # Ken on your phone (bot.py's Phone)
@@ -353,7 +354,7 @@ class WebApp:
     async def meta(self, request):
         return _json({"rev": self.rev, "voice": self.transcribe is not None, "commands": sorted(self.commands),
                       # busy: don't restart the engine (e.g. to update) now
-                      "busy": self.engine.busy() or bool(self.setup and self.setup.active),
+                      "busy": self.engine.busy() or bool(self.setup and self.setup.active) or bool(self._another_claude and self._another_claude.active),
                       # In the cloud: no Mac features, and the plan's usage when the hosting service passes it.
                       "hosted": hosted_web(), "usage": plan_usage(request),
                       "browser": hosted_web() and os.environ.get("KEN_BROWSER") == "1",
@@ -1840,24 +1841,78 @@ class WebApp:
         except ValueError as e:
             return _json({"error": str(e)}, 400)
 
+    def _another(self):
+        """The sign-in for one more Claude account (onboarding.AnotherClaude), made when first needed."""
+        if self._another_claude is None:
+            from onboarding import AnotherClaude
+
+            async def added(account: dict, windows: dict) -> None:
+                if self.engine.usage and windows:
+                    self.engine.usage.record_windows(account["id"], windows)
+                self.engine.broadcast("accounts.changed", HOME)
+
+            self._another_claude = AnotherClaude(self.engine.home, self.engine.accounts, added)
+        return self._another_claude
+
+    def _accounts(self) -> dict:
+        acc, usage = self.engine.accounts, self.engine.usage
+        rows = acc.list()
+        for a in rows:
+            a["limits"] = usage.account_limits(a["id"]) if usage else []
+        signin = self._another_claude.status() if self._another_claude else {"active": False}
+        return {"accounts": rows, "signin": signin}
+
+    async def _read_limits(self) -> None:
+        """With several accounts, ask Claude for the limits of each one Ken hasn't heard about lately (accounts.probe:
+        one word, the cheapest model), so every account's numbers are there in Settings, not only the one in use."""
+        acc, usage = self.engine.accounts, self.engine.usage
+        if not usage or not acc.several():
+            return
+        now = time.time()
+        stale = [a for a in acc.ids() if acc.token(a) and now - usage.read_at(a) > accounts.PROBE_EVERY]
+        for a, got in zip(stale, await asyncio.gather(*(accounts.probe(acc.token(a)) for a in stale))):
+            acc.set_refused(a, bool(got.get("refused")))
+            acc.set_org(a, got.get("org") or "")
+            if windows := got.get("windows"):
+                usage.record_windows(a, windows)
+                full = [w["resets_at"] for w in windows.values() if w.get("status") == "rejected" and w.get("resets_at")]
+                if full and max(full) > now:
+                    acc.mark_limited(a, max(full))
+
     async def accounts_list(self, request):
-        """The Claude accounts signed in (Settings → AI): labels, which is in use, any known limit. Never a token."""
-        return _json({"accounts": self.engine.accounts.list()})
+        """The Claude accounts signed in (Settings → AI): labels, which is in use, each one's limits, and how a
+        sign-in under way is going. Never a token. ?fresh=1 (Settings opening) reads the limits that have gone stale."""
+        if request.query.get("fresh"):
+            try:
+                await self._read_limits()
+            except Exception:
+                log.exception("reading the accounts' limits")
+        return _json(self._accounts())
 
     async def accounts_change(self, request):
-        """Add another Claude account (a label and a token made with `claude setup-token`), or rename, use or remove one."""
-        from onboarding import check_claude
-
+        """Add another Claude account (signing in with the browser, like the first one, or a token made with
+        `claude setup-token`), or rename, use or remove one."""
         b = await self._body(request)
         acc, action, aid = self.engine.accounts, str(b.get("action", "")), str(b.get("id", ""))
+        extra = {}
         try:
-            if action == "add":
-                if not acc.has_main():
-                    raise ValueError("Connect Claude first, then add another account.")
-                found = accounts.TOKEN_RE.search(str(b.get("token", "")))
-                if found and (problem := await check_claude(token=found.group(0))):
-                    raise ValueError(problem)
-                acc.add(str(b.get("label", "")), str(b.get("token", "")))
+            if action in ("signin", "code", "add") and not acc.has_main():
+                raise ValueError("Connect Claude first, then add another account.")
+            if action == "signin":  # opens the browser; the account appears by itself once they approve there
+                label = accounts.clean_label(b.get("label", ""))
+                if label and acc.find(label):
+                    raise ValueError("Another account already has that name.")
+                extra = await self._another().begin(label)
+            elif action == "code":  # Claude showed a code instead of finishing by itself
+                await self._another().submit(str(b.get("code", "")))
+            elif action == "cancel":
+                if self._another_claude:
+                    self._another_claude.stop()
+                    self._another_claude.error = ""
+            elif action == "add":
+                account, windows = await acc.add_checked(str(b.get("label", "")), str(b.get("token", "")))
+                if self.engine.usage and windows:
+                    self.engine.usage.record_windows(account["id"], windows)
             elif action == "rename":
                 acc.rename(aid, str(b.get("label", "")))
             elif action == "use":
@@ -1867,14 +1922,16 @@ class WebApp:
             elif action == "remove":
                 was = acc.current()
                 acc.remove(aid)
+                if self.engine.usage:
+                    self.engine.usage.forget(aid)
                 if was == aid:
                     self.engine._drop_sessions()
             else:
                 raise ValueError("Nothing to do.")
-        except ValueError as e:
+        except (ValueError, RuntimeError) as e:
             return _json({"error": str(e)}, 400)
         self.engine.broadcast("accounts.changed", HOME)
-        return _json({"accounts": acc.list()})
+        return _json({**self._accounts(), **extra})
 
     async def run_log(self, request):
         """A background job's full log and last known state (joblogs), to read in the app."""

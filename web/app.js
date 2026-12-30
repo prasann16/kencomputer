@@ -2460,34 +2460,64 @@ function resetsWhen(w) {
   if (t - now < 6 * 86400000) return `${t.toLocaleDateString([], { weekday: 'short' })} ${clock}`;
   return t.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
-// Settings → AI: more than one Claude account. Shown under the AI rows once Claude is connected; with one account
-// it is a single quiet "Add another account". Tokens go in and never come back: the list has labels only.
-function ClaudeAccounts({ toast }) {
+// Settings → AI: more than one Claude account. Under the AI rows once Claude is connected: with one account a single
+// quiet "Add another Claude account"; with several, each account with its name, whether it is in use, and its limits.
+// Adding one signs in with the browser like the first account (a token from `claude setup-token` works too).
+// Sign-ins go in and never come back: the list has names and numbers only.
+function ClaudeAccounts({ toast, onSeveral }) {
   const [list, setList] = useState(null);
-  const [adding, setAdding] = useState(false);
-  const [label, setLabel] = useState('');
-  const [token, setToken] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { api('/api/accounts').then((r) => setList(r.accounts || [])).catch(() => setList([])); }, []);
+  const [adding, setAdding] = useState('');  // '' | 'name' | 'browser' | 'token'
+  const [label, setLabel] = useState(''), [token, setToken] = useState(''), [code, setCode] = useState(''), [url, setUrl] = useState('');
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false), [codeOpen, setCodeOpen] = useState(!window.kenDesktop);
+  const got = (r) => { setList(r.accounts || []); onSeveral?.((r.accounts || []).length > 1); return r; };
+  // Opening Settings reads the limits of the accounts Ken hasn't used lately; what it already knows shows at once.
+  useEffect(() => { api('/api/accounts').then(got).catch(() => setList([])); api('/api/accounts?fresh=1').then(got).catch(() => {}); }, []);
+  const close = () => { setAdding(''); setLabel(''); setToken(''); setCode(''); setUrl(''); setError(''); };
+  // While a browser sign-in is under way, the new account appears by itself once they approve there.
+  useEffect(() => {
+    if (adding !== 'browser') return;
+    const timer = setInterval(() => api('/api/accounts').then((r) => {
+      if (r.signin?.added) { got(r); close(); toast('Account added.'); } else if (r.signin?.error) setError(r.signin.error);
+    }).catch(() => {}), 2000);
+    return () => clearInterval(timer);
+  }, [adding]);
   if (!list || !list.length) return '';
-  const change = (json, done) => { setError(''); setBusy(true); return api('/api/accounts', { json }).then((r) => { setList(r.accounts || []); if (done) done(); }).catch((e) => setError(e.message)).finally(() => setBusy(false)); };
-  const add = (e) => { e.preventDefault(); change({ action: 'add', label, token }, () => { setAdding(false); setLabel(''); setToken(''); toast('Account added.'); }); };
+  const change = (json, done) => { setError(''); setBusy(true); return api('/api/accounts', { json, timeout: 600000 }).then((r) => { got(r); if (done) done(r); }).catch((e) => setError(e.message)).finally(() => setBusy(false)); };
+  const signIn = () => change({ action: 'signin', label }, (r) => { setUrl((window.kenDesktop && r.browser_url) || r.url || ''); setAdding('browser'); });
+  const sendCode = () => change({ action: 'code', code }, (r) => { if (r.signin?.added) { close(); toast('Account added.'); } });
+  const cancel = () => { if (adding === 'browser') api('/api/accounts', { json: { action: 'cancel' } }).catch(() => {}); close(); };
+  const addToken = (e) => { e.preventDefault(); change({ action: 'add', label, token }, () => { close(); toast('Account added.'); }); };
   const rename = (a) => { const next = window.prompt('Name for this account', a.label); if (next && next.trim() && next.trim() !== a.label) change({ action: 'rename', id: a.id, label: next.trim() }); };
   const until = (ts) => new Date(ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  const state = (a) => a.refused ? 'Signed out by Claude. Remove it and add it again.' : a.limited_until ? `At its limit until ${until(a.limited_until)}` : a.current ? 'In use' : 'Ready';
   return html`<div class="ai-accounts">
     ${list.length > 1 && html`<h3>Claude accounts</h3><div class="conn-list ai-uses">${list.map((a) => html`<div key=${a.id}>
       <span class="ai-name">${a.current ? html`<i class="ai-dot" aria-hidden="true"></i>` : ''}${a.label}</span>
-      <span class="ai-state">${a.limited_until ? `At its limit until ${until(a.limited_until)}` : a.current ? 'In use' : 'Ready'}</span>
-      <span class="ai-actions">${!a.current && html`<button class="text-action" disabled=${busy} onClick=${() => change({ action: 'use', id: a.id }, () => toast(`Ken now uses ${a.label}.`))}>Use</button>`}
+      <span class="ai-state">${state(a)}</span>
+      <span class="ai-actions">${!a.current && !a.refused && html`<button class="text-action" disabled=${busy} onClick=${() => change({ action: 'use', id: a.id }, () => toast(`Ken now uses ${a.label}.`))}>Use</button>`}
         <button class="text-action" disabled=${busy} onClick=${() => rename(a)}>Rename</button>
-        ${!a.main && html`<button class="text-action" disabled=${busy} onClick=${() => change({ action: 'remove', id: a.id }, () => toast('Account removed.'))}>Remove</button>`}</span></div>`)}</div>`}
-    ${adding ? html`<form class="ai-add" onSubmit=${add}>
+        ${!a.main && html`<button class="text-action" disabled=${busy} onClick=${() => change({ action: 'remove', id: a.id }, () => toast('Account removed.'))}>Remove</button>`}</span>
+      ${!a.refused && html`<${PlanLimits} windows=${a.limits || []} label=${a.label} account/>`}</div>`)}</div>
+      <p class="np-help">When the account in use hits its limit, Ken moves to the next one that has room.</p>`}
+    ${adding === 'name' && html`<form class="ai-add" onSubmit=${(e) => { e.preventDefault(); signIn(); }}>
+      <input class="np-input" autofocus placeholder="Name, like Work (optional)" aria-label="Account name" maxlength="40" value=${label} onInput=${(e) => setLabel(e.target.value)}/>
+      <p class="np-help">Your browser opens Claude’s sign-in. If it shows an account that’s already here, switch accounts on that page first.</p>
+      <div class="ai-add-actions"><button class="btn primary sm" type="submit" disabled=${busy}>${busy ? 'Opening Claude…' : 'Sign in with Claude'}</button><button class="text-action" type="button" onClick=${() => { setError(''); setAdding('token'); }}>Use a token instead</button><button class="text-action" type="button" onClick=${cancel}>Cancel</button></div>
+    </form>`}
+    ${adding === 'browser' && html`<div class="ai-add">
+      <p class="np-help">Finish signing in in your browser, with the account you want to add. It shows up here by itself.</p>
+      ${url && html`<a class="text-action" href=${url} target="_blank" rel="noopener">Page didn’t open? Open the sign-in page</a>`}
+      ${codeOpen ? html`<input class="np-input" placeholder="If Claude shows a code, paste it here" aria-label="Code from Claude" value=${code} onInput=${(e) => setCode(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && code.trim() && !busy && sendCode()}/>`
+        : html`<button class="text-action" type="button" onClick=${() => setCodeOpen(true)}>Claude gave you a code?</button>`}
+      <div class="ai-add-actions">${codeOpen && html`<button class="btn primary sm" disabled=${busy || !code.trim()} onClick=${sendCode}>${busy ? 'Adding…' : 'Add account'}</button>`}${error && html`<button class="text-action" type="button" disabled=${busy} onClick=${signIn}>Try again</button>`}<button class="text-action" type="button" onClick=${cancel}>Cancel</button></div>
+    </div>`}
+    ${adding === 'token' && html`<form class="ai-add" onSubmit=${addToken}>
       <p class="np-help">In Terminal, run <code>claude setup-token</code>, sign in with the other account, and paste what it prints here.</p>
-      <input class="np-input" placeholder="Name, like Work" aria-label="Account name" maxlength="40" value=${label} onInput=${(e) => setLabel(e.target.value)}/>
+      <input class="np-input" placeholder="Name, like Work (optional)" aria-label="Account name" maxlength="40" value=${label} onInput=${(e) => setLabel(e.target.value)}/>
       <input class="np-input" type="password" placeholder="sk-ant-oat…" aria-label="Claude token" autocomplete="off" value=${token} onInput=${(e) => setToken(e.target.value)}/>
-      <div class="ai-add-actions"><button class="btn primary sm" type="submit" disabled=${busy || !token.trim()}>Add account</button><button class="text-action" type="button" onClick=${() => { setAdding(false); setError(''); }}>Cancel</button></div>
-    </form>` : html`<button class="text-action" onClick=${() => setAdding(true)}>Add another account</button>`}
+      <div class="ai-add-actions"><button class="btn primary sm" type="submit" disabled=${busy || !token.trim()}>Add account</button><button class="text-action" type="button" onClick=${cancel}>Cancel</button></div>
+    </form>`}
+    ${!adding && html`<button class="text-action" onClick=${() => setAdding('name')}>Add another Claude account</button>`}
     ${error && html`<p class="np-note" role="alert">${error}</p>`}
   </div>`;
 }
@@ -2495,8 +2525,8 @@ function ClaudeAccounts({ toast }) {
 // What a job runs on, for its card and drawer: the model, and the AI or account when it asked for one.
 const runOn = (run) => [run.ran_on || run.model, run.runtime && ({ codex: 'ChatGPT', claude: 'Claude' }[run.runtime] || ''), run.account].filter(Boolean).join(' · ');
 
-function PlanLimits({ windows, label }) {
-  if (!windows.length) return html`<div class="ai-limits"><span class="ai-note">How much of your ${label} plan is used shows here after Ken’s next reply.</span></div>`;
+function PlanLimits({ windows, label, account = false }) {
+  if (!windows.length) return html`<div class="ai-limits"><span class="ai-note">${account ? 'How much of this account is used shows here once Claude says.' : `How much of your ${label} plan is used shows here after Ken’s next reply.`}</span></div>`;
   return html`<div class="ai-limits">${windows.map((w) => html`<div class=${'ai-limit' + (w.near ? ' near' : '')}>
     <span class="ai-limit-name">${w.label}</span>
     <span class="ai-bar" role="meter" aria-label=${`${w.label} limit used`} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${Math.round(w.pct ?? 0)}><i style=${`width:${Math.min(100, Math.round(w.pct ?? 0))}%`}></i></span>
@@ -2540,7 +2570,7 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
   const setTab = onTab;
   useEffect(() => { const esc = (e) => { if (e.key === 'Escape' && !document.querySelector('.modal')) onClose(); }; addEventListener('keydown', esc); return () => removeEventListener('keydown', esc); }, [onClose]);
   const [tools, setTools] = useState(null);
-  const [privacy, setPrivacy] = useState(null), [limits, setLimits] = useState(null);
+  const [privacy, setPrivacy] = useState(null), [limits, setLimits] = useState(null), [severalClaude, setSeveralClaude] = useState(false);  // several: each account shows its own limits
   useEffect(() => { api('/api/limits').then(setLimits).catch(() => {}); }, []);  // their plans' limits, from replies (no AI call)
   useEffect(() => { api('/api/privacy').then(setPrivacy).catch(() => {}); if (!HOSTED) api('/api/about/home').then((a) => setTools(a.tools)).catch((e) => setTools(e)); }, []);
   const share = async (on) => { setError(''); try { setPrivacy(await api('/api/privacy', { method: 'PUT', json: { share: on } })); } catch (e) { setError(e.message); } };
@@ -2598,7 +2628,7 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
       const name = (id, label) => html`<span class="ai-name">${inUse === id ? html`<i class="ai-dot" aria-hidden="true"></i>` : ''}${label}</span>`;
       const rows = [['claude', 'Claude'], ['codex', 'ChatGPT']].map(([id, label]) => html`<div>${name(id, label)}<span class="ai-state">${own[id] ? `Connected${inUse === id ? ' · in use' : ''}` : 'Not connected'}</span>
         <span class="ai-actions">${HOSTED && own[id] && inUse !== id && use(id, label)}<button class="text-action" onClick=${() => setReconnect(id)}>${own[id] ? 'Reconnect' : `Connect ${label}`}</button>${HOSTED && own[id] && html`<button class="text-action" onClick=${() => api('/api/setup', { json: { action: 'disconnect', backend: id } }).then((r) => { onConnected(r); toast(`${label} disconnected.`); }).catch((e) => setError(e.message))}>Disconnect</button>`}</span>
-        ${own[id] && limits && html`<${PlanLimits} windows=${limits[id] || []} label=${label}/>`}</div>`);
+        ${own[id] && limits && !(id === 'claude' && severalClaude) && html`<${PlanLimits} windows=${limits[id] || []} label=${label}/>`}</div>`);
       const usage = meta.usage || {};
       if (HOSTED && (usage.credits_left || usage.free)) rows.push(html`<div>${name('credits', 'Ken AI credits')}<span class="ai-state">${usage.credits_left ? `${usage.credits_left} left` : ''}${inUse === 'credits' ? `${usage.credits_left ? ' · ' : ''}in use${setup?.providers?.claude?.credits_until ? ` until ${setup.providers.claude.credits_until}` : ''}` : ''}</span>
         <span class="ai-actions">${inUse !== 'credits' && use('credits', 'Ken AI credits')}${usage.topup_url ? html`<a class="text-action" href=${usage.topup_url}>Add credits</a>` : usage.free && html`<a class="text-action" href="/account/plans">Get more</a>`}</span></div>`);
@@ -2611,7 +2641,7 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
         <input class="job-switch" type="checkbox" role="switch" aria-label="Keep going on Ken AI credits when your plan hits its limit" checked=${auto} onChange=${(e) => keepGoing(e.target.checked)}/></div>`);
       return rows;
     })()}</div>
-    ${!HOSTED && setup?.providers?.claude?.connected && html`<${ClaudeAccounts} toast=${toast}/>`}
+    ${!HOSTED && setup?.providers?.claude?.connected && html`<${ClaudeAccounts} toast=${toast} onSeveral=${setSeveralClaude}/>`}
     ${reconnect && html`<${Modal} title=${'Connect ' + (reconnect === 'codex' ? 'ChatGPT' : 'Claude')} className="connect-modal" closeX onClose=${() => setReconnect('')}>
       <${Connect} key=${reconnect} backend=${reconnect} onDone=${(r) => { setReconnect(''); onConnected(r); toast('Account connected.'); }}/><//>`}`)}
   ${HOSTED && current === 'plan' && html`<section class="sp-section" id="set-plan"><h2>Your plan</h2>${meta.usage ? html`<${PlanUsage} usage=${meta.usage} accountUrl=${meta.account_url}/>` : meta.account_url && html`<p class="np-note"><a class="text-action" href="/account/card?back=ken">Plan and billing</a></p>`}</section>`}

@@ -436,6 +436,9 @@ USAGE = Usage(KEN_HOME, say=lambda text: ENGINE.log_message(HOME, "ken", text, v
 BRAINS["claude"].on_rate_limit = USAGE.record
 BRAINS["codex"].on_rate_limit = USAGE.record_codex
 ENGINE.plan_limits = USAGE.limits
+ENGINE.usage = USAGE
+USAGE.account = lambda: ENGINE.accounts.current() if ENGINE.accounts.several() else None
+USAGE.several, USAGE.account_label = ENGINE.accounts.several, ENGINE.accounts.label
 ENGINE.limit_resets = USAGE.resets
 ENGINE.limit_reset_at = USAGE.reset_at  # when a job paused at a limit may start again
 # Ken in the cloud: each message's note says which apps are connected (apps.connected_line), fresh after a connect.

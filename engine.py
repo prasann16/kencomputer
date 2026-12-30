@@ -744,6 +744,7 @@ class Engine:
         self.brain = brain
         self.brains = brains or {brain.name: brain}
         self.model_choices = None  # async backend -> available model IDs
+        self.usage = None  # usage.Usage: each Claude account's limits, for Settings → AI (accounts.py)
         self.plan_limits = None  # () -> {"claude": [window...], "codex": [...]}: Settings → AI's meters
         self._warned: dict[str, str] = {}  # chat → the top bar's last AI warning (ai_warning), to say when it changes
         self.limit_resets = None  # backend -> "15:00" when a plan that hit its limit opens again, or ""
@@ -2053,7 +2054,8 @@ class Engine:
         With several Claude accounts, also the sign-in of the one in use (or `account`, for a job that named one)."""
         env = {**self._key_values(pid), "KEN_CHAT": pid}
         if (backend or self.backend(pid)) == "claude" and self.accounts.several():
-            env |= self.accounts.env(account)
+            # KEN_CLAUDE_ACCOUNT: so the limits Claude reports in this session are kept for the right account.
+            env |= {**self.accounts.env(account), "KEN_CLAUDE_ACCOUNT": account or self.accounts.current()}
         if not job:
             env |= {"KEN_HOLD_AFTER": str(self.HOLD_AFTER_S), "KEN_HELD_DIR": str(self.held_dir)}
         return env
@@ -3525,7 +3527,7 @@ class Engine:
     def all_limited(self) -> str:
         """One plain line when every Claude account is at its limit ("" otherwise, or with one account)."""
         acc = self.accounts
-        if not acc.several() or acc.available():
+        if not acc.several() or acc.available() or not acc.earliest_reset():
             return ""
         return f"All your Claude accounts are at their limit. The first one opens again at {joblogs.when(acc.earliest_reset())}."
 

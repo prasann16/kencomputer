@@ -6,6 +6,7 @@ remembers until when each is limited, and says plainly when all are. A run reque
 "model", "runtime" and "account". Everything here uses made-up tokens and a faked limit message: no real account.
 With one account nothing changes.
 """
+import asyncio
 import os
 import stat
 import sys
@@ -322,16 +323,42 @@ def test_jobs_json_fields_reach_the_engine():
 
 # ---- Settings: the accounts API, and the model on the jobs screen
 
+ORGS = {MAIN_TOKEN: "org-main", SECOND: "org-second", THIRD: "org-third"}
+RESET = int(time.time()) + 3600
+
+
+def fake_probe(monkeypatch, refused=(), used=None):
+    """Stands in for Anthropic: each sign-in is its own account, with its own limits; notes who was asked."""
+    asked = []
+
+    async def probe(token):
+        asked.append(token)
+        if token in refused:
+            return {"refused": True}
+        pct = (used or {}).get(token, 12.0)
+        return {"org": ORGS.get(token, "org-" + token[-6:]), "windows": {
+            "five_hour": {"pct": pct, "resets_at": RESET, "status": "allowed", "at": time.time()},
+            "seven_day": {"pct": 40.0, "resets_at": RESET + 86400, "status": "allowed", "at": time.time()}}}
+    monkeypatch.setattr(accounts_mod, "probe", probe)
+    return asked
+
+
+def with_usage(engine):
+    """The engine wired to usage readings the way bot.py wires it."""
+    import usage as usage_mod
+
+    heads_up = []
+    u = usage_mod.Usage(engine.home, say=heads_up.append)
+    u.account = lambda: engine.accounts.current() if engine.accounts.several() else None
+    u.several, u.account_label = engine.accounts.several, engine.accounts.label
+    engine.usage, engine.plan_limits = u, u.limits
+    return u, heads_up
+
+
 async def test_the_app_adds_names_uses_and_removes_accounts_without_ever_seeing_a_token(engine, aiohttp_client, monkeypatch):
-    import onboarding
     from web import WebApp
 
-    checked = []
-
-    async def check(token="", api_key=""):
-        checked.append(token)
-        return "Claude didn’t accept that. Check you copied all of it and try again." if token == THIRD else ""
-    monkeypatch.setattr(onboarding, "check_claude", check)
+    fake_probe(monkeypatch, refused={THIRD})
     app = WebApp(engine, engine.home)
     client = await aiohttp_client(app.build())
     await client.get(f"/login?token={app.token}", allow_redirects=False)
@@ -351,6 +378,177 @@ async def test_the_app_adds_names_uses_and_removes_accounts_without_ever_seeing_
     assert (await client.post("/api/accounts", json={"action": "remove", "id": "main"})).status == 400
     r = await client.post("/api/accounts", json={"action": "remove", "id": work["id"]})
     assert [a["label"] for a in (await r.json())["accounts"]] == ["Main"] and engine.accounts.current() == MAIN
+
+
+# ---- each account's limits, and telling two sign-ins of one account apart
+
+def test_an_answers_headers_give_the_5_hour_and_weekly_limits():
+    got = accounts_mod.windows_from({
+        "anthropic-ratelimit-unified-5h-utilization": "0.08", "anthropic-ratelimit-unified-5h-reset": "1798687800",
+        "anthropic-ratelimit-unified-5h-status": "allowed", "anthropic-ratelimit-unified-7d-utilization": "0.18",
+        "anthropic-ratelimit-unified-7d-reset": "1799139600", "anthropic-ratelimit-unified-7d-status": "allowed"}, now=5.0)
+    assert got == {"five_hour": {"pct": 8.0, "resets_at": 1798687800, "status": "allowed", "at": 5.0},
+                   "seven_day": {"pct": 18.0, "resets_at": 1799139600, "status": "allowed", "at": 5.0}}
+    assert accounts_mod.windows_from({}) == {}  # an answer without them (an API key, an error) is no reading
+
+
+async def test_a_second_sign_in_of_an_account_already_here_is_refused_by_name(engine, monkeypatch):
+    again = "sk-ant-oat01-" + "d" * 40  # every sign-in makes a new token: only Anthropic knows it's the same account
+    ORGS[again] = "org-main"
+    fake_probe(monkeypatch)
+    with pytest.raises(ValueError, match="same Claude account as “Main”"):
+        await engine.accounts.add_checked("Work", again)
+    assert engine.accounts.ids() == [MAIN]
+    work, _ = await engine.accounts.add_checked("Work", SECOND)
+    ORGS[THIRD_AGAIN := "sk-ant-oat01-" + "e" * 40] = "org-second"
+    with pytest.raises(ValueError, match="same Claude account as “Work”"):
+        await engine.accounts.add_checked("", THIRD_AGAIN)
+    third, _ = await engine.accounts.add_checked("", THIRD)
+    assert third["label"] == "Account 3" and len(engine.accounts.ids()) == 3
+    # Connecting a different account as the main one forgets which account the old main one was.
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-" + "f" * 40)
+    assert engine.accounts.org(MAIN) == "" and engine.accounts.org(work["id"]) == "org-second"
+
+
+async def test_each_accounts_limits_are_kept_apart_and_the_plan_means_the_one_in_use(engine, monkeypatch):
+    u, heads_up = with_usage(engine)
+    u.record({"unifiedWindows": {"five_hour": {"utilization": 0.3, "resetsAt": RESET}}})  # one account: as always
+    assert u.load()["claude"]["five_hour"]["pct"] == 30.0 and u.account_limits(MAIN)[0]["pct"] == 30.0
+    fake_probe(monkeypatch, used={SECOND: 55.0})
+    work, windows = await engine.accounts.add_checked("Work", SECOND)
+    u.record_windows(work["id"], windows)
+    assert [w["pct"] for w in u.account_limits(work["id"])] == [55.0, 40.0]
+    assert [w["label"] for w in u.account_limits(work["id"])] == ["5 hour", "Weekly"]
+    assert u.limits()["claude"][0]["pct"] == 30.0  # Main is in use
+    # A session on Work reports its own usage: Work's numbers move, Main's don't, and the heads-up names the account.
+    u.record({"unifiedWindows": {"five_hour": {"utilization": 0.95, "resetsAt": RESET}}}, account=work["id"])
+    assert u.account_limits(work["id"])[0]["pct"] == 95.0 and u.account_limits(MAIN)[0]["pct"] == 30.0
+    assert len(heads_up) == 1 and "“Work” Claude account" in heads_up[0]
+    engine.accounts.use(work["id"])
+    assert u.limits()["claude"][0]["pct"] == 95.0 and "95%" in u.report("claude")
+    u.forget(work["id"])
+    assert u.account_limits(work["id"]) == [] and u.account_limits(MAIN)[0]["pct"] == 30.0
+
+
+async def test_a_session_says_which_account_it_runs_on_only_with_several(engine, monkeypatch):
+    assert "KEN_CLAUDE_ACCOUNT" not in engine._session_env(HOME)
+    fake_probe(monkeypatch)
+    work, _ = await engine.accounts.add_checked("Work", SECOND)
+    assert engine._session_env(HOME)["KEN_CLAUDE_ACCOUNT"] == MAIN
+    env = engine._session_env(HOME, account=work["id"])
+    assert env["KEN_CLAUDE_ACCOUNT"] == work["id"] and env["CLAUDE_CODE_OAUTH_TOKEN"] == SECOND
+
+
+async def test_settings_shows_every_accounts_limits_asking_only_about_the_stale_ones(engine, aiohttp_client, monkeypatch):
+    from web import WebApp
+
+    u, _ = with_usage(engine)
+    asked = fake_probe(monkeypatch, used={SECOND: 61.0})
+    app = WebApp(engine, engine.home)
+    client = await aiohttp_client(app.build())
+    await client.get(f"/login?token={app.token}", allow_redirects=False)
+    # One account: Settings asks Claude nothing.
+    r = await (await client.get("/api/accounts?fresh=1")).json()
+    assert asked == [] and r["accounts"][0]["limits"] == []
+    r = await (await client.post("/api/accounts", json={"action": "add", "label": "Work", "token": SECOND})).json()
+    work = next(a for a in r["accounts"] if a["label"] == "Work")
+    assert [w["pct"] for w in work["limits"]] == [61.0, 40.0]  # there the moment it is added
+    asked.clear()
+    r = await (await client.get("/api/accounts?fresh=1")).json()
+    assert asked == [MAIN_TOKEN]  # Work was read a moment ago; Main never
+    assert [[w["pct"] for w in a["limits"]] for a in r["accounts"]] == [[12.0, 40.0], [61.0, 40.0]]
+    asked.clear()
+    await client.get("/api/accounts?fresh=1")
+    await client.get("/api/accounts")
+    assert asked == []  # fresh enough: nothing asked again
+    # Claude stops accepting Work's sign-in: Settings says so and Ken never moves to it.
+    state = u.load()
+    state[f"claude@{work['id']}"]["five_hour"]["at"] = state[f"claude@{work['id']}"]["seven_day"]["at"] = 1.0
+    u.save(state)
+    fake_probe(monkeypatch, refused={SECOND})
+    r = await (await client.get("/api/accounts?fresh=1")).json()
+    assert next(a for a in r["accounts"] if a["label"] == "Work")["refused"] is True
+    assert engine.accounts.next_after(MAIN) is None
+    r = await (await client.post("/api/accounts", json={"action": "remove", "id": work["id"]})).json()
+    assert [a["label"] for a in r["accounts"]] == ["Main"] and f"claude@{work['id']}" not in u.load()
+
+
+# ---- adding an account by signing in with the browser, like the first one
+
+URL = "https://claude.ai/oauth/authorize?code=true&client_id=x"
+
+
+def fake_cli(tmp_path, monkeypatch, script):
+    """Stands in for `claude setup-token`: prints the sign-in link, then whatever the test has it say."""
+    import onboarding
+
+    cli = tmp_path / "claude-cli"
+    cli.write_text("#!/bin/sh\n" + script)
+    cli.chmod(0o755)
+    monkeypatch.setattr(onboarding, "claude_cli", lambda: str(cli))
+
+    async def ready(name):
+        return None
+    monkeypatch.setattr(onboarding.runtimes, "ensure", ready)
+
+
+async def signed_in(client, tries=100):
+    for _ in range(tries):
+        r = await (await client.get("/api/accounts")).json()
+        if r["signin"].get("added") or r["signin"].get("error"):
+            return r
+        await asyncio.sleep(0.1)
+    raise AssertionError("the sign-in never finished")
+
+
+async def test_another_account_signs_in_with_the_browser_and_the_first_one_is_untouched(engine, aiohttp_client, monkeypatch, tmp_path):
+    from web import WebApp
+
+    with_usage(engine)
+    fake_probe(monkeypatch, used={SECOND: 7.0})
+    fake_cli(tmp_path, monkeypatch, f'echo "{URL}"\nsleep 0.5\necho "Your token: {SECOND}"\necho\n')
+    app = WebApp(engine, engine.home)
+    client = await aiohttp_client(app.build())
+    await client.get(f"/login?token={app.token}", allow_redirects=False)
+    r = await client.post("/api/accounts", json={"action": "signin", "label": "Work"})
+    started = await r.json()
+    assert r.status == 200 and started["url"] == URL and started["signin"]["active"]
+    done = await signed_in(client)
+    work = next(a for a in done["accounts"] if a["label"] == "Work")
+    assert done["signin"]["added"] == work["id"] and [w["pct"] for w in work["limits"]] == [7.0, 40.0]
+    assert "sk-ant" not in str(done) and engine.accounts.token(work["id"]) == SECOND
+    assert os.environ["CLAUDE_CODE_OAUTH_TOKEN"] == MAIN_TOKEN and not (engine.home / ".env").exists()
+    assert engine.accounts.current() == MAIN  # adding one doesn't move Ken to it
+
+
+async def test_signing_in_to_the_account_already_here_says_so_and_adds_nothing(engine, aiohttp_client, monkeypatch, tmp_path):
+    from web import WebApp
+
+    again = "sk-ant-oat01-" + "g" * 40
+    ORGS[again] = "org-main"  # the browser was still signed in to the first account
+    fake_probe(monkeypatch)
+    fake_cli(tmp_path, monkeypatch, f'echo "{URL}"\nsleep 0.3\necho "Your token: {again}"\necho\n')
+    app = WebApp(engine, engine.home)
+    client = await aiohttp_client(app.build())
+    await client.get(f"/login?token={app.token}", allow_redirects=False)
+    assert (await client.post("/api/accounts", json={"action": "signin"})).status == 200
+    done = await signed_in(client)
+    assert "same Claude account as “Main”" in done["signin"]["error"] and engine.accounts.ids() == [MAIN]
+    assert (await client.post("/api/accounts", json={"action": "cancel"})).status == 200
+    assert "error" not in (await (await client.get("/api/accounts")).json())["signin"]
+
+
+async def test_a_code_from_claude_finishes_the_sign_in_too(engine, aiohttp_client, monkeypatch, tmp_path):
+    from web import WebApp
+
+    fake_probe(monkeypatch)
+    fake_cli(tmp_path, monkeypatch, f'echo "{URL}"\nread code\necho "Your token: {SECOND}"\necho\n')
+    app = WebApp(engine, engine.home)
+    client = await aiohttp_client(app.build())
+    await client.get(f"/login?token={app.token}", allow_redirects=False)
+    await client.post("/api/accounts", json={"action": "signin", "label": "Side"})
+    r = await client.post("/api/accounts", json={"action": "code", "code": "abc#123"})
+    assert r.status == 200 and [a["label"] for a in (await r.json())["accounts"]] == ["Main", "Side"]
 
 
 async def test_a_job_row_says_what_it_ran_on(engine):
