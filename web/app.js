@@ -3045,10 +3045,11 @@ function StickSetup({ stick, onClose }) {
   const act = (json) => { setError(''); setSent(true); return api('/api/stick', { json }).catch((e) => setError(e.message)).finally(() => setSent(false)); };
   useEffect(() => { if (step === 'wifi' && !name) setName(st.name || st.names?.[0] || ''); }, [step]);
   const join = () => name.trim() && !sent && act({ do: 'wifi', name: name.trim(), password });
+  const later = () => { api('/api/stick', { json: { do: 'later' } }).catch(() => {}); onClose(); };  // stop asking about this stick until it's plugged in again
   const working = (text, more) => html`<div class="stick-working"><span class="stick-dot"/><p>${text}</p></div>${more}`;
   const body = step === 'hold' ? html`<${StickPicture}/>
       <p class="stick-lead">${st.again ? 'It isn’t ready yet. Hold the small button a little longer, about two seconds, until the green light blinks.' : 'One thing to do by hand: hold the small button low on the stick’s left side until its green light blinks, then let go.'}</p>
-      <div class="row np-actions"><button class="btn ghost" onClick=${onClose}>Not now</button><button class="btn primary" disabled=${sent} onClick=${() => act({ do: 'setup' })}>It’s blinking</button></div>`
+      <div class="row np-actions"><button class="btn ghost" onClick=${later}>Not now</button><button class="btn primary" disabled=${sent} onClick=${() => act({ do: 'setup' })}>It’s blinking</button></div>`
     : step === 'writing' ? working(st.percent ? 'Putting Ken on your stick…' : 'Looking at your stick…', html`${st.percent > 0 && html`<div class="stick-bar"><i style=${`width:${st.percent}%`}/></div>`}<p class="np-note">About half a minute. Keep it plugged in.</p>`)
     : step === 'starting' ? working('Starting your stick…', st.press && html`<p class="np-note">If its screen stays dark, press the small side button once.</p>`)
     : step === 'wifi' ? html`<p class="stick-lead">${st.problem || 'Which Wi-Fi should your stick use? Pick the one this computer is on.'}</p>
@@ -3056,13 +3057,13 @@ function StickSetup({ stick, onClose }) {
       <datalist id="stick-wifi">${(st.names || []).map((n) => html`<option value=${n}/>`)}</datalist>
       <label class="np-label">Password<input class="np-input" type="password" autofocus value=${password} autocomplete="off" onInput=${(e) => setPassword(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && join()}/></label>
       <p class="np-note">The password goes to your stick and nowhere else. Ken doesn’t keep it.</p>
-      <div class="row np-actions"><button class="btn ghost" onClick=${onClose}>Not now</button><button class="btn primary" disabled=${sent || !name.trim()} onClick=${join}>Connect</button></div>`
+      <div class="row np-actions"><button class="btn ghost" onClick=${later}>Not now</button><button class="btn primary" disabled=${sent || !name.trim()} onClick=${join}>Connect</button></div>`
     : step === 'joining' ? working(st.name ? `Joining ${st.name}…` : 'Connecting your stick to this computer…', html`<p class="np-note">Up to half a minute. Keep it plugged in.</p>`)
     : step === 'done' ? html`<p class="stick-lead">Your stick is ready. Unplug it, hold the big button, talk, and let go. Ken answers out loud, and it’s all in your chat.</p>
       <p class="np-note">It works wherever it’s on the same Wi-Fi as this computer, while Ken is running.</p>
       <div class="row np-actions"><button class="btn primary" onClick=${onClose}>Done</button></div>`
     : step === 'failed' ? html`<p class="stick-lead">${st.problem}</p>
-      <div class="row np-actions"><button class="btn ghost" onClick=${onClose}>Close</button><button class="btn primary" disabled=${sent} onClick=${() => act({ do: 'setup' })}>Try again</button></div>`
+      <div class="row np-actions"><button class="btn ghost" onClick=${later}>Close</button><button class="btn primary" disabled=${sent} onClick=${() => act({ do: 'setup' })}>Try again</button></div>`
     : working('Looking at your stick…');
   return html`<${Modal} title="Set up your stick" className="stick-setup" closeX onClose=${onClose}>${body}${error && html`<p class="connect-error" role="alert">${error}</p>`}<//>`;
 }
