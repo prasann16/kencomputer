@@ -1,6 +1,9 @@
 # Ken's engine and pages reach the Mac app between app releases (launch.py, engine_updates.py): a small signed
-# package an installed app fetches by itself. Every change that reaches main and passes its tests goes to beta
-# apps; a released app only gets what is promoted to stable here, by hand, once the beta has been lived with.
+# package an installed app fetches by itself. Two tracks. Beta: every change that reaches main and passes its tests,
+# published here by itself. Stable: what every app follows unless its owner switched to beta in Settings. A version
+# goes from beta to stable by itself once it has been on beta for three days (the hourly look below), unless it is held;
+# "everyone" sends what beta has now without waiting, "undo" takes stable back to the version before. Nothing is built
+# for stable: desktop/engine_track.py moves the small file that names the version. The same script runs from a Mac.
 # An update made after the app's libraries changed is ignored by older apps (they wait for the next app release).
 name: Engine update
 on:
@@ -8,12 +11,15 @@ on:
     workflows: [Test]
     types: [completed]
     branches: [main]
+  schedule:
+    - cron: "17 * * * *"  # every hour: what has been on beta for three days goes to everyone
   workflow_dispatch:
     inputs:
-      promote:
-        description: "Give released apps the engine update beta apps have now"
-        type: boolean
-        default: false
+      move:
+        description: "beta: publish main to beta now. everyone: stable gets what beta has, now. undo: stable goes back one. hold / release: stop or allow the move after three days. auto: the hourly look. show: change nothing"
+        type: choice
+        options: [beta, everyone, undo, hold, release, auto, show]
+        default: beta
 
 permissions:
   contents: write
@@ -26,7 +32,7 @@ jobs:
   beta:
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
-      || (github.event_name == 'workflow_dispatch' && !inputs.promote && github.ref == 'refs/heads/main')
+      || (github.event_name == 'workflow_dispatch' && inputs.move == 'beta' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -57,34 +63,23 @@ jobs:
           fi
           uv run -q --no-project --with cryptography==48.0.1 python desktop/engine_package.py out --channel beta "${notes[@]}"
           # The package first, the small file that names it last, so an app never reads of one that isn't there yet.
-          gh release upload engine-beta "out/$serial.tar.gz" --clobber
+          # A copy of the small file under the version's own name stays: its three days on beta count from when it lands
+          # here, and it is what goes to stable after them. The hourly look clears what has gone to everyone.
+          cp out/beta.json "out/$serial.json"
+          gh release upload engine-beta "out/$serial.tar.gz" "out/$serial.json" --clobber
           gh release upload engine-beta out/beta.json --clobber
-          # Keep this one and the one before; older packages go.
-          gh release view engine-beta --json assets --jq '.assets[].name' | grep -E '^[0-9]+\.tar\.gz$' | sort -n | head -n -2 | while read -r old; do
-            gh release delete-asset engine-beta "$old" --yes
-          done
           echo "### Engine update $serial (beta)" >> "$GITHUB_STEP_SUMMARY"
 
   stable:
-    if: github.event_name == 'workflow_dispatch' && inputs.promote
+    if: >-
+      github.repository == 'prasann16/kencomputer'
+      && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.move != 'beta'))
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
     steps:
-      - name: Promote the beta engine update to stable
+      - uses: actions/checkout@v4
+      - name: Move stable
         run: |
           set -euo pipefail
-          gh release view engine-stable >/dev/null 2>&1 || gh release create engine-stable --prerelease --latest=false \
-            --title "Engine updates" --notes "Ken's engine and pages for released Mac apps. The app fetches these by itself; nothing here is for downloading by hand."
-          mkdir beta && gh release download engine-beta --pattern beta.json --dir beta
-          file="$(python3 -c "import json; print(json.load(open('beta/beta.json'))['file'])")"
-          gh release download engine-beta --pattern "$file" --dir beta
-          echo "$(python3 -c "import json; print(json.load(open('beta/beta.json'))['sha256'])")  beta/$file" | shasum -a 256 -c -
-          cp beta/beta.json beta/stable.json
-          gh release upload engine-stable "beta/$file" --clobber
-          gh release upload engine-stable beta/stable.json --clobber
-          gh release view engine-stable --json assets --jq '.assets[].name' | grep -E '^[0-9]+\.tar\.gz$' | sort -n | head -n -2 | while read -r old; do
-            gh release delete-asset engine-stable "$old" --yes
-          done
-          echo "### Engine update ${file%.tar.gz} is now stable" >> "$GITHUB_STEP_SUMMARY"
+          python3 desktop/engine_track.py "${{ inputs.move || 'auto' }}" --repo "${{ github.repository }}" | tee -a "$GITHUB_STEP_SUMMARY"
