@@ -2904,7 +2904,9 @@ async def reach_chrome(server: SharedServer, wait: float = 180) -> None:
     from connections import chrome_connected
 
     try:
-        if await server.ready(start=False) or not server.allow or not await asyncio.to_thread(chrome_allow.allowed):
+        if await server.ready(start=False) or not server.allow or not os.environ.get("KEN_APP_VERSION"):
+            return  # only the installed app goes to their Chrome unasked: never a checkout or a test
+        if not await asyncio.to_thread(chrome_allow.allowed):
             return
         for _ in range(int(wait / 3)):  # Chrome may still be starting
             if await asyncio.to_thread(chrome_connected):

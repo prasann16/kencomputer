@@ -114,3 +114,35 @@ def test_clicking_allow_does_nothing_where_it_cannot(monkeypatch):
     monkeypatch.setattr(chrome_allow, "allowed", lambda: False)  # not a Mac, or Ken may not press buttons
     assert chrome_allow.click_allow(12345) == 0
     assert chrome_allow.listener(1) == 0
+
+
+async def test_only_the_installed_app_goes_to_their_chrome_unasked(monkeypatch):
+    import bot
+    import connections
+
+    class Server:
+        allow, calls, kept = staticmethod(lambda: 0), [], None
+
+        async def ready(self, start=True):
+            return self.kept
+
+        async def handle(self, msg):
+            self.calls.append(msg["params"]["name"])
+
+    monkeypatch.setattr(chrome_allow, "allowed", lambda: True)
+    monkeypatch.setattr(connections, "chrome_connected", lambda: True)
+    monkeypatch.delenv("KEN_APP_VERSION", raising=False)
+    server = Server()
+    await bot.reach_chrome(server)  # a checkout, a test
+    assert server.calls == []
+    monkeypatch.setenv("KEN_APP_VERSION", "1.0.0")
+    server.kept = {"serverInfo": {}}
+    await bot.reach_chrome(server)  # the keeper still holds the connection: nothing to ask Chrome for
+    assert server.calls == []
+    server.kept = None
+    await bot.reach_chrome(server)  # nothing held (Chrome or the computer has just started): connect now
+    assert server.calls == ["list_pages"]
+    server.calls.clear()
+    server.allow = None  # Ken can't click Allow here: wait for the first real browser call, as before
+    await bot.reach_chrome(server)
+    assert server.calls == []
