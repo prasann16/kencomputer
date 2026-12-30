@@ -249,8 +249,10 @@ def test_nothing_is_fetched_that_this_app_shouldnt_run(tmp_path, monkeypatch, ch
 
 def two_tracks(tmp_path, monkeypatch):
     """Beta has the newest version, stable the one before it; the app (a released one) shipped before both."""
-    updates, newer, served, fetched = published(tmp_path, monkeypatch, shipped_serial_below=2)
+    sys.path.insert(0, str(ROOT / "desktop"))
     import engine_package
+    monkeypatch.setattr(engine_package, "serial", lambda: 1000)  # not the checkout's own count: a shallow one has 1
+    updates, newer, served, fetched = published(tmp_path, monkeypatch, shipped_serial_below=2)
     seed = KEY.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()).hex()
     monkeypatch.setattr(engine_package, "serial", lambda: newer["serial"] - 1)
     package = engine_package.build(tmp_path / "older", "stable", ["The one before"], seed)
