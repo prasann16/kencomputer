@@ -24,7 +24,7 @@ import launch  # noqa: E402
 
 # What an update carries: the engine's modules and everything they read from beside themselves. Not launch.py (the
 # part of the app an update can't change), and nothing that is built per Mac (libraries, runtimes.json, ffmpeg).
-FOLDERS = ("web", "skills", "video/kit")
+FOLDERS = ("web", "skills", "video/kit", "device/program")
 FILES = ("SOUL.template.md", "jobs.default.json")
 NOT_MODULES = {"launch.py", "winrun.py"}
 # What an update must have been built against to run on an app: the libraries and how they were bundled. An update
