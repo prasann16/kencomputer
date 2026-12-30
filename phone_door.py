@@ -111,8 +111,9 @@ async def tailscale(*args: str, timeout: float = 20) -> tuple[int, str]:
     if not cli:
         return -1, ""
     try:
-        proc = await asyncio.create_subprocess_exec(cli, *args, stdin=asyncio.subprocess.DEVNULL,
-                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        # TAILSCALE_BE_CLI: the Mac app's own program answers as the command only from a terminal, or when told to.
+        proc = await asyncio.create_subprocess_exec(cli, *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.STDOUT, env={**os.environ, "TAILSCALE_BE_CLI": "1"})
     except OSError:
         return -1, ""
     try:
