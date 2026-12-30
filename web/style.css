@@ -629,6 +629,7 @@ ol.conn-steps li { margin: 2px 0; }
 .phone-app-phone b { font-size: var(--text-ui); font-weight: 600; overflow-wrap: anywhere; }
 .phone-app-phone i { font-style: normal; font-size: var(--text-sm); color: var(--muted); }
 .phone-app-actions { display: flex; align-items: center; gap: var(--s3); }
+.phone-app-pair .np-help { padding-right: 28px; }
 .phone-app-pair .tg-qr { display: block; margin: var(--s4) auto; }
 .phone-app-code { display: grid; grid-template-columns: auto 1fr; gap: var(--s2) var(--s4); margin: var(--s4) 0; font-size: var(--text-ui); }
 .phone-app-code dt { color: var(--muted); }

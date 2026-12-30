@@ -3113,7 +3113,7 @@ function PhoneAppRow({ toast }) {
       <div class="phone-app-actions"><button class="btn sm" disabled=${busy} onClick=${() => ask({ do: 'pair' })}>Pair a phone</button>
         ${door.phones.length > 1 && html`<button class="text-action" disabled=${busy} onClick=${() => confirm('Remove every phone?') && ask({ do: 'remove-all' }, () => toast('Every phone removed.'))}>Remove all</button>`}</div></div>`}
     ${door.pairing && html`<${Modal} title="Pair a phone" className="phone-app-pair" closeX onClose=${() => ask({ do: 'cancel' })}>
-      <p class="np-help">In the Ken app on your phone: Settings → Account → Ken runs on → My Mac, then scan this or type the address and code. The phone needs Tailscale switched on.</p>
+      <p class="np-help">Scan this with your phone's camera. Or in the Ken app: Settings → Account → Ken runs on → My Mac, and type the address and code. The phone needs Tailscale switched on.</p>
       ${door.pairing.qr && html`<div class="tg-qr" dangerouslySetInnerHTML=${{ __html: door.pairing.qr }}></div>`}
       <dl class="phone-app-code"><dt>Address</dt><dd>${door.address}</dd><dt>Code</dt><dd class="code">${door.pairing.code}</dd></dl>
       <p class="np-note">The code works once and for 10 minutes. Only show it to a phone that is yours.</p><//>`}</div>`;
