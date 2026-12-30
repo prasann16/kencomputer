@@ -411,6 +411,16 @@ async def guarded(session, work: Awaitable, meter: dict):
 
 
 BUILTIN_TOOLS = ("browser", "email", "calendar")
+# Added to a background job's instructions where it has two browsers (Engine.job_tools).
+JOB_BROWSER = (
+    "BROWSER IN THIS JOB (this replaces what BROWSER says above about which Chrome the tools drive): the `browser` "
+    "tools drive Ken's own Chrome, a hidden one of its own that is not signed in to anything of theirs and starts "
+    "empty each time. Use it for everything that only needs a browser: testing, scraping, reading the web. Their "
+    "own Chrome, signed in to their accounts, is the `their_chrome` tools: use those only when the brief needs "
+    "their accounts (posting for them, their inbox, a site they are signed in to), open a tab of your own there and "
+    "close every tab you opened when you finish. If a site blocks Ken's own Chrome, say so in your report rather "
+    "than moving the work into theirs."
+)
 
 
 def link_dir(link: Path, target: Path) -> None:
@@ -778,6 +788,7 @@ class Engine:
         self.agent_base: Callable[[], str] = lambda: ""
         # The built-in tools ("browser", "email", "calendar") an agent may be given: MCP servers, and their prompt.
         self.tools: Callable[[set, str], dict] = lambda only, backend: {}
+        self.own_browser = None  # -> how a job reaches Ken's own Chrome, where there is one beside theirs (job_tools)
         self.tools_prompt: Callable[[set], str] = lambda only: ""
         # What's new in their Library since a time (epoch s), in a line for the turn's notes; '' when nothing or it's off (bot.py).
         self.library_since: Callable[[float], str] = lambda since: ""
@@ -1464,6 +1475,9 @@ class Engine:
             '"model" with a cheaper one from your list of available models; leave it out for anything that needs judgement. '
             'When the job belongs to one of their projects, add "for_project" with its folder name: the job then reads that '
             "project's page first and keeps its files there. "
+            + ("A job has a hidden Chrome of Ken's own for testing, scraping and reading the web, and uses their "
+               "Chrome only for what needs their signed-in accounts: when a job needs those, say so in the brief. "
+               if self.own_browser else "") +
             "When it finishes, its report comes back to you as a message; tell them the result "
             "then. As many run at once as this computer's memory has room for, and the rest wait their turn. A job runs as long as it keeps getting somewhere: it is stopped only when it stalls, goes in circles or uses up its budget. Running jobs are "
             f'listed in the line at the top of each message, with how long each has run and its latest steps; to stop one, write {{"type": "stop", "run": "<id>"}} there '
@@ -1574,6 +1588,13 @@ class Engine:
     def agent_tools(self, pid: str) -> dict:
         cfg = self.tools_config(pid)
         return {**self.tools(set(cfg["use"]), self.backend(pid)), **cfg["mcp"]}
+
+    def job_tools(self, pid: str) -> dict:
+        """A background job's tools: where Ken has a Chrome of its own (their own computer), that one is `browser`
+        and their Chrome is `their_chrome`, so a job that only needs a browser never touches theirs."""
+        tools = self.agent_tools(pid)
+        own = self.own_browser() if self.own_browser and "browser" in tools else None
+        return {**tools, "browser": own, "their_chrome": tools["browser"]} if own else tools
 
     def sync_skills(self) -> None:
         try:
@@ -3497,6 +3518,8 @@ class Engine:
                     note += (f' This job is part of their project "{project["name"]}", in {project["path"]}: read its '
                              f"{PROJECT_PAGE} before anything else, save what you make in that folder, and when you finish "
                              "update the page (where things stand, what is waiting), keeping it to one page.")
+            if "their_chrome" in self.job_tools(pid):
+                note += " " + JOB_BROWSER
             brief = run["prompt"]
             if resuming:
                 brief = self._resume_header(rid, run, cwd) + "\n\n" + brief
@@ -3508,7 +3531,7 @@ class Engine:
                 resume=resume,
                 system=lambda: self.system(pid) + note,
                 model_fn=model,
-                mcp_fn=lambda: self.agent_tools(pid),
+                mcp_fn=lambda: self.job_tools(pid),
                 env_fn=lambda: self._session_env(pid, job=True),
             )
             session = new()
