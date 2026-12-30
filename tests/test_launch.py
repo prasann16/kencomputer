@@ -196,6 +196,9 @@ def test_the_package_the_release_makes_is_one_the_app_accepts(tmp_path):
     names = set(manifest["files"])
     assert {"bot.py", "engine.py", "held.py", "web/app.js", "SOUL.template.md", "jobs.default.json"} <= names
     assert "launch.py" not in names and not any(n.startswith(("tests/", "desktop/")) for n in names)
+    # What the engine needs and the released app lacks is in it, with the module that proves it at the app's try-out.
+    assert {"libs/esptool/__init__.py", "libs/serial/tools/__init__.py", "carried.py"} <= names
+    assert "import esptool\n" in (folder / "carried.py").read_text()
     launch._compiles(folder, manifest)
 
 
@@ -451,13 +454,53 @@ def test_a_command_run_by_hand_never_counts_as_a_start(tmp_path, checked):
     assert launch.load_state(tmp_path)["unproven"]["starts"] == 1
 
 
-def test_an_update_that_imports_something_new_is_for_a_newer_app(monkeypatch):
+def test_an_update_brings_what_the_app_was_built_without(tmp_path, monkeypatch):
+    """A new library, or a module of Python the app's build left out, travels in the update: the app it is made for
+    stays the same one (the fingerprint), so no new app build is needed for it."""
     sys.path.insert(0, str(ROOT / "desktop"))
     import engine_package
-    before = engine_package.fingerprint()
-    assert "aiohttp" in engine_package.imports() and "engine" not in engine_package.imports()
-    monkeypatch.setattr(engine_package, "imports", lambda: ["aiohttp", "a_library_the_app_never_bundled"])
-    assert engine_package.fingerprint() != before
+
+    def fetch(lines, into):
+        assert [l.split("==")[0] for l in lines] == ["newlib"]  # only what the app lacks is fetched
+        for name, text in {"newlib/__init__.py": "import wave", "newlib/data.json": "{}", "newlib/py2.py": "print 'old'",
+                           "newlib-1.0.dist-info/METADATA": "Name: newlib", "bin/newlib": "#!python", "websockets/speedups.so": "x"}.items():
+            (into / name).parent.mkdir(parents=True, exist_ok=True)
+            (into / name).write_text(text)
+
+    monkeypatch.setattr(engine_package, "fetch", fetch)
+    monkeypatch.setattr(engine_package, "imports", lambda: ["_winapi", "aiohttp", "newlib", "wave"])
+    monkeypatch.setattr(engine_package, "BASE", {**engine_package.BASE, "libraries": {"aiohttp": "3.14.3"}})
+    monkeypatch.setattr(engine_package, "root", tmp_path)
+    (tmp_path / "requirements.in").write_text("aiohttp>=3.14\nnewlib\n")
+    (tmp_path / "requirements.txt").write_text("aiohttp==3.15.0\n    # via -r requirements.in\nnewlib==1.0\n")
+    libs, brought = engine_package.carried()
+    assert brought == ["newlib", "wave"]  # not what the app has, nor what only Windows has
+    assert set(libs) == {"newlib/__init__.py", "newlib/data.json", "newlib-1.0.dist-info/METADATA", "wave.py"}
+    assert engine_package.fingerprint() == engine_package.BASE["fingerprint"]
+
+    # What can't come this way stops the update being made, by name, instead of reaching an app that can't run it.
+    (tmp_path / "requirements.in").write_text("aiohttp>=3.15\n")
+    with pytest.raises(engine_package.CantTravel, match="aiohttp 3.15 or newer and the app has 3.14.3"):
+        engine_package.carried()
+    (tmp_path / "requirements.in").write_text("")
+    monkeypatch.setattr(engine_package, "imports", lambda: ["aiohttp", "a_library_nobody_added"])
+    with pytest.raises(engine_package.CantTravel, match="a_library_nobody_added"):
+        engine_package.carried()
+    monkeypatch.setattr(engine_package, "fetch", lambda lines, into: [(into / "newlib").mkdir(parents=True), (into / "newlib" / "fast.so").write_text("x")])
+    with pytest.raises(engine_package.CantTravel, match="newlib has a compiled part"):
+        engine_package.carried()
+
+
+def test_the_engine_finds_what_an_update_brought_after_what_the_app_has(tmp_path):
+    import shutil
+    import subprocess
+    shutil.copy(ROOT / "bot.py", tmp_path / "bot.py")
+    (tmp_path / "libs").mkdir()
+    (tmp_path / "libs" / "brought.py").write_text("")
+    (tmp_path / "libs" / "json.py").write_text("raise SystemExit('the app has its own json')")
+    (tmp_path / "ken_mcp.py").write_text("import sys, json, brought\ndef main(): print(brought.__file__, sys.path[-1])")
+    r = subprocess.run([sys.executable, str(tmp_path / "bot.py"), "--ken-mcp"], capture_output=True, text=True, timeout=60)
+    assert r.stdout.split() == [str(tmp_path / "libs" / "brought.py"), str(tmp_path / "libs")], r.stderr[-300:]
 
 
 def test_a_start_says_it_is_alive_before_checking_an_update(tmp_path):

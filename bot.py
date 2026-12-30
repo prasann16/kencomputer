@@ -7,7 +7,14 @@ is just plumbing. https://kencomputer.dev
 
 from __future__ import annotations
 
+import os
 import sys
+
+# An engine update brings the libraries the app it runs in was built without, in libs/ beside this file
+# (desktop/engine_package.py). Last on the path: what the app has itself is always the copy that's used.
+_libs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "libs")
+if os.path.isdir(_libs) and _libs not in sys.path:
+    sys.path.append(_libs)
 
 if "--ken-mcp" in sys.argv[1:]:
     from ken_mcp import main as mcp_main
