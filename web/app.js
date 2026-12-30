@@ -3030,7 +3030,7 @@ STORED_VIDEO = !!cached('library-on');
 if ((cached('chats') || []).length > 1 && (location.hash === '' || location.hash === '#/') && matchMedia('(max-width: 760px)').matches) location.replace('#/chats');
 // The Ken stick: a small button-and-speaker device that talks to this computer. Plugged into this Mac by USB, the app
 // offers to set it up; this is that one window. The engine does the work (stick_setup.py) and says where it is.
-const StickPicture = () => html`<svg class="stick-picture" viewBox="0 0 220 230" role="img" aria-label="The stick, with the small button low on its left side marked">
+const StickPicture = () => html`<svg class="stick-picture" viewBox="0 0 220 212" role="img" aria-label="The stick, with the small button low on its left side marked">
   <rect x="76" y="14" width="92" height="184" rx="16" fill="var(--card)" stroke="var(--ink)" stroke-width="2.5"/>
   <rect x="91" y="30" width="62" height="96" rx="6" fill="var(--well)" stroke="var(--line-strong)" stroke-width="1.5"/>
   <rect x="100" y="140" width="44" height="34" rx="9" fill="none" stroke="var(--line-strong)" stroke-width="2"/>

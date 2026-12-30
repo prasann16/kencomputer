@@ -70,6 +70,13 @@ class SimStick:
                         if time.time() - self._looked >= self.hold_after:
                             self.mode = "loading"
                     writer.write(f"SIM {self.mode}\n".encode())
+                elif line.startswith("SIM press "):       # a person pressing: SIM press <16 kHz wav> [dry] -> one JSON line
+                    import wave
+                    _, _, path, *dry = line.split(" ")
+                    with wave.open(path) as w:
+                        got = await self.press(w.readframes(w.getnframes()), dry=bool(dry))
+                    got["sound"] = [len(b) for b in got.pop("sound")] if "keep" not in dry else [b.hex() for b in got.pop("sound")]
+                    writer.write((json.dumps(got) + "\n").encode())
                 elif line == "SIM written":
                     self.mode = "ken"
                     writer.write(b"SIM ok\n")

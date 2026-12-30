@@ -232,7 +232,7 @@ async def test_a_new_stick_hand_step_program_wifi_then_ready(door, monkeypatch, 
     assert sim.mode == "ken" and {"step": "writing", "percent": 100} in changes and {"step": "starting"} in changes
     s.begin({"name": "Home", "password": "wrong-password"})
     state = await finish(s)
-    assert state["step"] == "wifi" and "couldn't join \"Home\"" in state["problem"] and "wrong-password" not in json.dumps(state)
+    assert state["step"] == "wifi" and "couldn’t join “Home”" in state["problem"] and "wrong-password" not in json.dumps(state)
     s.begin({"name": "Home", "password": PASSWORD})
     assert (await finish(s))["step"] == "done"
     assert sim.nets["Home"] == PASSWORD and sim.key == door.key()
@@ -250,7 +250,7 @@ async def test_a_stick_on_another_network_is_asked_onto_this_one(door, monkeypat
     sim.net = lambda: asyncio.sleep(0, 2)  # on its Wi-Fi, but this computer never answers from there
     s.begin()
     state = await finish(s)
-    assert state["step"] == "wifi" and "can't reach this computer" in state["problem"]
+    assert state["step"] == "wifi" and "can’t reach this computer" in state["problem"]
 
 
 async def test_unplugged_or_not_now_and_the_app_stops_asking(door, monkeypatch):
@@ -262,7 +262,7 @@ async def test_unplugged_or_not_now_and_the_app_stops_asking(door, monkeypatch):
     monkeypatch.setenv("KEN_STICK_USB", "off")
     s.usb = None
     s.begin()
-    assert (await finish(s))["step"] == "failed" and "isn't plugged in" in s.state["problem"]
+    assert (await finish(s))["step"] == "failed" and "isn’t plugged in" in s.state["problem"]
 
 
 async def test_forgetting_the_stick_closes_the_door(door):

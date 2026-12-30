@@ -131,7 +131,7 @@ async def write(port: str, progress: Callable[[int], None]) -> str:
     log.warning("writing the stick's program failed (%s): %s", code, " ".join(said.split())[-400:])
     if re.search(r"Failed to connect|No serial data received|Could not open|Invalid head of packet|Wrong boot mode", said):
         return "hold"
-    return "The program couldn't be put on the stick. Unplug it, plug it in again and try once more."
+    return "The program couldn’t be put on the stick. Unplug it, plug it in again and try once more."
 
 
 def wifi_names() -> list[str]:
@@ -256,7 +256,7 @@ class Setup:
             self._set("checking")
         port = await self._port()
         if not port:
-            return self._set("failed", problem="The stick isn't plugged in. Connect it to this computer with its USB cable.")
+            return self._set("failed", problem="The stick isn’t plugged in. Connect it to this computer with its USB cable.")
         said = await self._status(0)
         if not said and wifi:
             return self._set("failed", problem="The stick stopped answering. Unplug it, plug it in again and try once more.")
@@ -274,14 +274,14 @@ class Setup:
                 self._set("starting", press=True)   # it didn't come back by itself: one press of its power button
                 said = await self._status(90)
             if not said:
-                return self._set("failed", problem="The stick didn't start. Unplug it, plug it in again and try once more.")
+                return self._set("failed", problem="The stick didn’t start. Unplug it, plug it in again and try once more.")
         self.holds = 0
         key = self.door.pair()
         if not await self.door.start():
-            return self._set("failed", problem=self.door.problem or "This computer couldn't start listening for the stick.")
+            return self._set("failed", problem=self.door.problem or "This computer couldn’t start listening for the stick.")
         name, ip = address()
         if not ip:
-            return self._set("failed", problem="This computer isn't on a network. Join Wi-Fi, then try again.")
+            return self._set("failed", problem="This computer isn’t on a network. Join Wi-Fi, then try again.")
         lines = [f"key {key}", f"host {name}", f"ip {ip}", f"port {stick_door.PORT}"]
         on_wifi = bool(said.get("wifi"))
         if wifi:
@@ -303,8 +303,8 @@ class Setup:
             await asyncio.sleep(1)
         if net == NOT_REACHED or (on_wifi and not wifi):
             return self._set("wifi", names=await asyncio.to_thread(wifi_names), problem=(
-                f"The stick is on \"{said.get('wifi') or 'its Wi-Fi'}\" but can't reach this computer from there. "
+                f"The stick is on “{said.get('wifi') or 'its Wi-Fi'}” but can’t reach this computer from there. "
                 "Give it the Wi-Fi this computer is on. (A guest network keeps devices apart: use the main one.)"))
         self._set("wifi", names=await asyncio.to_thread(wifi_names), name=(wifi or {}).get("name", ""), problem=(
-            f"The stick couldn't join \"{(wifi or {}).get('name', '')}\". Check the name and password. "
+            f"The stick couldn’t join “{(wifi or {}).get('name', '')}”. Check the name and password. "
             "It uses 2.4 GHz Wi-Fi, which nearly every home network has."))
