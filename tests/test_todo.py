@@ -411,6 +411,31 @@ async def test_commands_answer_only_their_person(ken, monkeypatch):
     assert stranger.texts == []
 
 
+async def test_a_long_list_goes_out_as_several_messages_cut_between_lines(ken, monkeypatch):
+    """Telegram refuses a message over 4,096 characters: /todo with long to-dos sent nothing at all."""
+    tasks = [f"task {i}: " + "a long thing to remember " * 8 for i in range(bot.TODO_SHOWN)]
+    write(ken, "".join(f"- [ ] {t}\n" for t in tasks))
+    assert len(bot.todo_text()) > 2 * 4096
+    monkeypatch.setattr(bot, "authorized", lambda update: True)
+    said = Said()
+    await bot.cmd_todo(said, None)
+    assert len(said.texts) > 2 and all(0 < len(t) <= 4096 for t in said.texts)
+    assert "\n".join(said.texts) == bot.todo_text()  # nothing lost, and no to-do cut in half
+
+
+async def test_many_jobs_go_out_as_several_messages_too(ken, monkeypatch):
+    now = time.time()
+    for i in range(60):
+        ken.db.execute("INSERT INTO runs (id, project, title, prompt, source, status, created) VALUES (?,?,?,?,?,?,?)",
+                       (f"r{i}", HOME, f"job {i} " + "with a long title " * 6, "brief", "you", "queued", now + i))
+    assert len(bot.jobs_text()) > 4096
+    monkeypatch.setattr(bot, "authorized", lambda update: True)
+    said = Said()
+    await bot.cmd_jobs(said, None)
+    assert len(said.texts) > 1 and all(len(t) <= 4096 for t in said.texts)
+    assert "\n".join(said.texts) == bot.jobs_text()
+
+
 def test_commands_are_registered_like_the_others():
     source = Path(bot.__file__).read_text()
     assert '("todo", cmd_todo), ("jobs", cmd_jobs)' in source

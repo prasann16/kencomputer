@@ -1316,6 +1316,13 @@ def split_chunks(text: str, limit: int = TELEGRAM_MAX) -> list[str]:
     return chunks
 
 
+async def reply_long(msg, text: str, **first) -> None:
+    """A plain reply of any length: Telegram refuses a message over 4,096 characters, so a long one goes out as
+    several, cut between lines. `first` (the quote) goes with the first message only."""
+    for i, chunk in enumerate(split_chunks(text)):
+        await msg.reply_text(chunk, **(first if i == 0 else {}))
+
+
 def quoting(message_id: int | None) -> dict:
     """Send kwargs that quote one message, still sending if it was deleted meanwhile."""
     if not message_id:
@@ -1935,7 +1942,7 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not text:
         await msg.reply_text("🎙️ Couldn't make out any speech in that one.")
         return
-    await msg.reply_text(f"🎙️ “{text}”", do_quote=True, allow_sending_without_reply=True)
+    await reply_long(msg, f"🎙️ “{text}”", do_quote=True, allow_sending_without_reply=True)
     log_history("you", f"[sent voice note: {kept.name}]")
     await handle_prompt(update, voice_prompt(text, kept), reply_context(msg), said=text, files=[kept.name])
 
@@ -2008,7 +2015,7 @@ async def cmd_stop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     elif jobs:  # nothing in the chat: /stop means the work in the background
         for run in jobs:
             asyncio.create_task(ENGINE.stop_run(run["id"], by="you"))
-        await update.effective_message.reply_text("🛑 Stopping " + ", ".join(r["title"] for r in jobs) + ".")
+        await reply_long(update.effective_message, "🛑 Stopping " + ", ".join(r["title"] for r in jobs) + ".")
     else:
         await update.effective_message.reply_text("Nothing is running.")
 
@@ -3391,17 +3398,17 @@ def jobs_text() -> str:
              (("Running now", running), ("Waiting to start", waiting), ("Paused at a usage limit", paused)) if rows]
     if not parts:
         return "Nothing is running in the background right now."
-    return "\n\n".join("\n".join(p) for p in parts)[:3900]
+    return "\n\n".join("\n".join(p) for p in parts)
 
 
 async def cmd_todo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if authorized(update):
-        await update.effective_message.reply_text(todo_text())
+        await reply_long(update.effective_message, todo_text())
 
 
 async def cmd_jobs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if authorized(update):
-        await update.effective_message.reply_text(jobs_text())
+        await reply_long(update.effective_message, jobs_text())
 
 
 async def cmd_coffee(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
