@@ -2508,6 +2508,11 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
   useEffect(() => { api('/api/limits').then(setLimits).catch(() => {}); }, []);  // their plans' limits, from replies (no AI call)
   useEffect(() => { api('/api/privacy').then(setPrivacy).catch(() => {}); if (!HOSTED) api('/api/about/home').then((a) => setTools(a.tools)).catch((e) => setTools(e)); }, []);
   const share = async (on) => { setError(''); try { setPrivacy(await api('/api/privacy', { method: 'PUT', json: { share: on } })); } catch (e) { setError(e.message); } };
+  // The Mac app: follow beta updates (every change, minutes after it's made) or stable ones (what was pushed to
+  // everyone), engine_updates.py. Stable unless they turn it on; no row where Ken doesn't update this way.
+  const [engineUpdates, setEngineUpdates] = useState(null);
+  useEffect(() => { if (!HOSTED) api('/api/engine-update').then(setEngineUpdates).catch(() => {}); }, []);
+  const beta = async (on) => { setError(''); try { setEngineUpdates(await api('/api/engine-update', { method: 'PUT', json: { track: on ? 'beta' : 'stable' } })); } catch (e) { setError(e.message); } };
   // Hosted: emails with Ken's scheduled results (the morning brief…), on or off (the site keeps it; off by default with the phone app).
   const [jobEmails, setJobEmails] = useState(null);
   useEffect(() => { if (HOSTED) fetch('/account/emails.json', { credentials: 'same-origin' }).then((r) => r.ok ? r.json() : Promise.reject()).then(setJobEmails).catch(() => {}); }, []);
@@ -2588,6 +2593,9 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
     ${privacy && row(icon('M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'), 'Share anonymous crash reports and usage',
       html`Helps fix bugs and shows which features get used: counts like “a job ran” and how much AI each one used. Never what you say, your files or your logins. <a class="text-action" href="https://kencomputer.dev/privacy" target="_blank" rel="noopener">Exactly what's sent</a>`,
       html`<input class="job-switch" type="checkbox" role="switch" aria-label="Share anonymous crash reports and usage" checked=${privacy.share} onChange=${(e) => share(e.target.checked)}/>`)}
+    ${engineUpdates?.track && row(icon('M13 2 4 14h7l-1 8 9-12h-7z'), 'Beta updates',
+      'Get fixes and new things minutes after they’re made, before everyone else. They’re less tried out. Turn it off to go back to the version everyone has.',
+      html`<input class="job-switch" type="checkbox" role="switch" aria-label="Beta updates" checked=${engineUpdates.track === 'beta'} onChange=${(e) => beta(e.target.checked)}/>`)}
     ${row(icon('M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-2 2V11.5a9.5 9.5 0 0 1 19 0Z'), 'Send feedback', 'A bug, an idea, something you’d love Ken to do. It goes straight to the people who make Ken.',
       html`<button class="btn sm light" onClick=${() => openReport?.()}>Write</button>`)}
   </div>
