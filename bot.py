@@ -3146,7 +3146,7 @@ async def refresh_models_file(app=None, *, backend="claude") -> None:
         models_file(backend).write_text("\n".join(models) + "\n")
         log.info("refreshed model list (%d models)", len(models))
     except Exception as e:
-        log.warning("model list refresh failed: %s", e)
+        log.warning("%s model list refresh failed: %s", backend, e)
         if backend == "claude" and not os.environ.get("ANTHROPIC_API_KEY") and not available_models(backend):
             try:
                 from brains import claude_models
@@ -3294,8 +3294,8 @@ async def model_choices(backend):
     except OSError:
         checked, listed_for = 0, ""
     if time.time() - checked > 86400 or listed_for != login:
+        stamp.write_text(login + "\n")  # before asking, so two menus opening together make one request
         await refresh_models_file(backend=backend)
-        stamp.write_text(login + "\n")
     return available_models(backend)
 
 

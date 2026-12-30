@@ -145,3 +145,13 @@ async def test_the_model_in_use_is_offered_even_when_the_list_lacks_it(lists, tm
     (tmp_path / "model").write_text("claude-opus-5-6\n")
     reply = await bot.model()
     assert reply["current"] == "claude-opus-5-6" and reply["choices"] == ["claude-opus-5-6", *RUNTIME]
+
+
+async def test_two_menus_opening_together_ask_once(lists):
+    import asyncio
+
+    import bot
+    lists.claude.write_text("\n".join(FULL) + "\n")
+    lists.down = True
+    assert await asyncio.gather(*(bot.model_choices("claude") for _ in range(10))) == [FULL] * 10
+    assert lists.fetches == 1
