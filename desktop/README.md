@@ -123,17 +123,23 @@ tests/check.sh
 Between app builds, Ken's engine and pages update by themselves (`launch.py`, `engine_updates.py`): a small signed package the installed app fetches, tries out and starts at a quiet moment. There are two tracks.
 
 - **Beta**: every change that reaches main and passes its tests, published within minutes by the Engine update workflow.
-- **Stable**: what every app follows unless its owner turned on **Settings → Beta updates**. It moves only by hand.
+- **Stable**: what every app follows unless its owner turned on **Settings → Beta updates**. A version goes to stable by itself once it has been on beta for a day.
 
-An app runs the version its track names, so the two commands below are all there is. Nothing is built or signed by them: stable is a small file that names one of beta's packages.
+An app runs the version its track names. Nothing is built or signed to move stable: it is a small file that names one of beta's packages.
 
 ```
-python desktop/engine_track.py show       # what beta and stable name now
-python desktop/engine_track.py everyone   # push to everyone: stable gets the exact version beta has
-python desktop/engine_track.py undo       # stable goes back to the version before the last push
+python desktop/engine_track.py show       # what beta and stable name now, and what is waiting for its day
+python desktop/engine_track.py everyone   # push to everyone now, no waiting: stable gets the exact version beta has
+python desktop/engine_track.py undo       # stable goes back to the version before the last push, and beta is held
+python desktop/engine_track.py hold       # what is on beta now stays on beta, it does not go to everyone by itself
+python desktop/engine_track.py release    # take the hold off
 ```
 
-Apps look once an hour, so either reaches every Mac within the hour (plus the wait for a quiet moment). The undo goes one step back; after it there is nothing more to undo until the next push. The same three are on **Actions → Engine update → Run workflow**. Apps from before this (0.1.39 and its first engine updates) only move forward: they take the next version pushed to everyone, and can be undone from then on.
+**After a day, by itself.** The Engine update workflow looks once an hour (`engine_track.py auto`). Each version's day starts when it lands on beta (the time GitHub recorded for its file there, `1017.json`). The newest version whose day is over goes to stable, the same way `everyone` sends it. A version younger than a day never goes by itself: when a newer one lands first, the older one still goes when its own day is over, and the newer one a day after it landed.
+
+**Hold.** `hold` keeps what beta has now, and everything before it, off stable. It lasts until `release` (then it goes at the next hourly look, if its day is over) or until a newer version lands on beta, which is not held and goes a day after it landed. An `undo` holds too, so the version just taken back is not sent out again an hour later.
+
+Apps look once an hour, so a move reaches every Mac within the hour (plus the wait for a quiet moment). The undo goes one step back; after it there is nothing more to undo until the next push. All of these are also on **Actions → Engine update → Run workflow**. Apps from before the tracks (0.1.39 and its first engine updates) only move forward: they take the next version that reaches stable, and can be undone from then on.
 
 ### What travels with an engine update, and what needs an app build
 
