@@ -373,10 +373,10 @@ def test_todo_command_with_nothing_to_do(ken):
     assert bot.todo_text().startswith("Nothing on your to-do list.")
 
 
-def test_todo_command_counts_what_does_not_fit(ken):
-    write(ken, "".join(f"- [ ] task {i}\n" for i in range(bot.TODO_SHOWN + 5)))
-    text = bot.todo_text()
-    assert text.startswith(f"To do ({bot.TODO_SHOWN + 5}):") and text.endswith("and 5 more.") and len(text) < 4096
+def test_todo_command_shows_every_open_one_however_many(ken):
+    """It used to stop at 40 and say "and N more": the one left off was the one they were looking for."""
+    write(ken, "".join(f"- [ ] task {i}\n" for i in range(45)))
+    assert bot.todo_text().split("\n") == ["To do (45):", *(f"• task {i}" for i in range(45))]
 
 
 def test_jobs_command_lists_running_waiting_and_paused(ken):
@@ -413,7 +413,7 @@ async def test_commands_answer_only_their_person(ken, monkeypatch):
 
 async def test_a_long_list_goes_out_as_several_messages_cut_between_lines(ken, monkeypatch):
     """Telegram refuses a message over 4,096 characters: /todo with long to-dos sent nothing at all."""
-    tasks = [f"task {i}: " + "a long thing to remember " * 8 for i in range(bot.TODO_SHOWN)]
+    tasks = [f"task {i}: " + "a long thing to remember " * 8 for i in range(60)]
     write(ken, "".join(f"- [ ] {t}\n" for t in tasks))
     assert len(bot.todo_text()) > 2 * 4096
     monkeypatch.setattr(bot, "authorized", lambda update: True)
@@ -421,6 +421,7 @@ async def test_a_long_list_goes_out_as_several_messages_cut_between_lines(ken, m
     await bot.cmd_todo(said, None)
     assert len(said.texts) > 2 and all(0 < len(t) <= 4096 for t in said.texts)
     assert "\n".join(said.texts) == bot.todo_text()  # nothing lost, and no to-do cut in half
+    assert [ln for t in said.texts for ln in t.split("\n")] == ["To do (60):", *(f"• {t.strip()}" for t in tasks)]  # all 60 arrive
 
 
 async def test_many_jobs_go_out_as_several_messages_too(ken, monkeypatch):

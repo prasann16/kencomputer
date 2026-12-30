@@ -3362,17 +3362,13 @@ async def cmd_usage(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.effective_message.reply_text((await usage())["reply"])
 
 
-TODO_SHOWN = 40  # to-dos in one phone message; the rest are counted
-
-
 def todo_text() -> str:
-    """/todo: their open to-dos as plain lines (no table, no Markdown: it is read on a phone)."""
+    """/todo: every open to-do as a plain line (no table, no Markdown: it is read on a phone). A long list goes out as
+    several messages (reply_long), so nothing is left off."""
     lines = ENGINE.todo_lines()
     if not lines:
         return "Nothing on your to-do list. Tell me what you have to do and I'll keep it here."
-    more = len(lines) - TODO_SHOWN
-    return "\n".join([f"To do ({len(lines)}):", *(f"• {ln}" for ln in lines[:TODO_SHOWN]),
-                      *([f"and {more} more."] if more > 0 else [])])
+    return "\n".join([f"To do ({len(lines)}):", *(f"• {ln}" for ln in lines)])
 
 
 def _run_for(run: dict, now: float) -> str:
