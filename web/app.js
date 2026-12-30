@@ -3357,7 +3357,7 @@ function App() {
         if (ev.type === 'ping') return;
         if (ev.type === 'hello') { if (rev === null) rev = ev.rev; else if (ev.rev !== rev) location.reload(); return; }
         if (ev.type === 'stick') { setStick(ev); return; }
-        if (ev.type === 'phone-door') { window.dispatchEvent(new CustomEvent('ken-phone-door', { detail: ev })); return; }
+        if (ev.type === 'phone-door') { window.dispatchEvent(new window.CustomEvent('ken-phone-door', { detail: ev })); return; }
         if (ev.type === 'ken.power') { setMeta((m) => ({ ...m, off: !ev.on })); return; }
         if (ev.type === 'coffee') { setAwake(ev.awake); window.kenDesktop?.coffeeChanged?.(); return; }
         if (ev.type === 'chat.runtime') { if(project===pidRef.current)loadModel(); return; }
