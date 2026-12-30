@@ -33,9 +33,14 @@ def note_file(home: Path) -> Path:
 
 
 def socket_path(home: Path) -> str:
+    """In the Ken home, where nothing tidies it away while the keeper runs (a Mac clears unused files out of its
+    temp folder after a few days). A socket's path is capped near 104 bytes: a long home gets one in the temp folder."""
+    path = str(Path(home) / "browser-keeper.sock")
+    if len(path.encode()) < 100:
+        return path
     name = f"ken-browser-{hashlib.sha256(str(home).encode()).hexdigest()[:10]}.sock"
     path = os.path.join(tempfile.gettempdir(), name)
-    return path if len(path.encode()) < 100 else os.path.join("/tmp", name)  # a socket's path is capped near 104
+    return path if len(path.encode()) < 100 else os.path.join("/tmp", name)
 
 
 def identity(argv: list, env: dict) -> str:

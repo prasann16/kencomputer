@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -162,3 +163,4 @@ def test_the_keeper_is_known_by_its_server_and_options_not_by_the_engine(tmp_pat
     (pkg / "package.json").write_text(json.dumps({"version": "1.11.0"}))
     assert browser_keeper.identity(argv, {"A": "1"}) != same  # a new server version is a new keeper
     assert len(browser_keeper.socket_path(tmp_path / ("x" * 200)).encode()) < 104
+    assert browser_keeper.socket_path(Path("/Users/someone/.ken")) == "/Users/someone/.ken/browser-keeper.sock"
