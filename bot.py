@@ -16,6 +16,15 @@ _libs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "libs")
 if os.path.isdir(_libs) and _libs not in sys.path:
     sys.path.append(_libs)
 
+# Hosted Ken, as it starts: be on the version this computer's track names (hosted_track.py). Before anything else is
+# loaded, so a version that can't start still moves when its track is pointed at another one (the undo).
+if __name__ == "__main__" and len(sys.argv) == 1 and not getattr(sys, "frozen", False):
+    try:
+        import hosted_track
+        hosted_track.at_start()  # exits when it moved the checkout: the supervisor starts that version
+    except Exception:  # never a reason not to start
+        pass
+
 if "--ken-mcp" in sys.argv[1:]:
     from ken_mcp import main as mcp_main
     mcp_main()
@@ -1625,23 +1634,6 @@ async def update_when_quiet(app_dir: Path) -> None:
                 os._exit(0)  # ken-supervise starts the new version (and, on a branch, pulls it first)
         except Exception as e:
             log.warning("update check failed: %r", e)
-
-
-def follow_track_at_start() -> None:
-    """Hosted Ken, as it starts: be on the version this computer's track names. A supervisor that knows about tracks
-    has already done this and nothing happens; one from before them ran `git pull`, so Ken moves its own checkout
-    and exits, and the supervisor starts the version that's there now (after installing its Python packages)."""
-    app_dir = KEN_HOME / "app"
-    if not host_site() or FROZEN or os.environ.get("KEN_NO_AUTOUPDATE") or not hosted_track.following(app_dir):
-        return
-    try:
-        print("update: " + hosted_track.follow(app_dir, KEN_HOME), flush=True)
-        now = hosted_track.head(app_dir)
-    except Exception as e:  # never a reason not to start
-        print(f"update: couldn't look at this computer's track ({e!r}); starting the version that's here", flush=True)
-        return
-    if now and RUNNING_REV and now != RUNNING_REV:
-        os._exit(0)
 
 
 async def self_update() -> None:
@@ -4038,7 +4030,6 @@ def main() -> None:
         print("Ken is off (turned off with /kill). Open the app or run `ken start` to turn it on.", flush=True)
         turn_off()
     lock = one_engine()  # noqa: F841
-    follow_track_at_start()
     ensure_home()
     runtimes.setup()
     ensure_setup_file()

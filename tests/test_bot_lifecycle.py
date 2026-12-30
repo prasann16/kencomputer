@@ -316,34 +316,39 @@ def test_hosted_ken_at_start_moves_to_its_track_and_stays_off_main(tmp_path, mon
     subprocess.run(["git", "clone", "-q", str(origin), str(app)], check=True)
     names = {"rev": one}
     monkeypatch.setattr(hosted_track, "named", lambda home: names["rev"])
-    monkeypatch.setattr(bot, "KEN_HOME", tmp_path / "home")
+    monkeypatch.setenv("KEN_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("KEN_KEEPALIVE_URL", "https://app.example.dev/box/checkin")
-    monkeypatch.setattr(bot, "FROZEN", False); monkeypatch.delenv("KEN_NO_AUTOUPDATE", raising=False)
-    exits = []
-    monkeypatch.setattr(bot.os, "_exit", exits.append)
+    monkeypatch.delenv("KEN_NO_AUTOUPDATE", raising=False)
 
-    monkeypatch.setattr(bot, "RUNNING_REV", two)  # the old supervisor pulled main
-    bot.follow_track_at_start()
-    assert exits == [0] and run(app, "rev-parse", "HEAD") == one
+    def start():  # what's left for bot.py to do: True when Ken exited to be started again
+        try:
+            hosted_track.at_start()
+        except SystemExit as e:
+            assert e.code == 0
+            return True
+        return False
+
+    run(app, "pull", "-q")  # the old supervisor pulled main
+    assert run(app, "rev-parse", "HEAD") == two
+    assert start() and run(app, "rev-parse", "HEAD") == one
     merge("engine.py", "3")
     assert subprocess.run(["git", "-C", str(app), "pull", "--ff-only", "-q"], capture_output=True).returncode != 0
     assert run(app, "rev-parse", "HEAD") == one  # the old supervisor's pull changes nothing now
-
-    monkeypatch.setattr(bot, "RUNNING_REV", one)  # started again, on it: nothing to do
-    bot.follow_track_at_start()
-    assert exits == [0]
+    assert not start()  # started again, on it: nothing to do
 
     names["rev"] = before  # the track names a version from before tracks: stay
-    bot.follow_track_at_start()
-    assert exits == [0] and run(app, "rev-parse", "HEAD") == one
+    assert not start() and run(app, "rev-parse", "HEAD") == one
     names["rev"] = ""  # GitHub didn't say: stay
-    bot.follow_track_at_start()
-    assert exits == [0] and run(app, "rev-parse", "HEAD") == one
+    assert not start() and run(app, "rev-parse", "HEAD") == one
+    monkeypatch.setattr(hosted_track, "named", lambda home: 1 / 0)  # anything going wrong: start what's here
+    assert not start()
 
+    monkeypatch.setattr(hosted_track, "named", lambda home: one)
     run(app, "checkout", "-q", "-b", "trying-something", two)  # someone's branch: not Ken's to move
-    monkeypatch.setattr(bot, "RUNNING_REV", two)
-    bot.follow_track_at_start()
-    assert exits == [0] and run(app, "rev-parse", "HEAD") == two
+    assert not start() and run(app, "rev-parse", "HEAD") == two
+    monkeypatch.setenv("KEN_KEEPALIVE_URL", "")  # and a Ken on a computer of its own never looks
+    run(app, "checkout", "-q", "main")
+    assert not start() and run(app, "rev-parse", "--abbrev-ref", "HEAD") == "main"
 
 
 def test_a_hosted_computer_follows_stable_unless_it_was_put_on_beta(tmp_path, monkeypatch):

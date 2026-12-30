@@ -7,8 +7,8 @@ that names a version; the commit it was made from is in it, and that commit is w
 A computer follows stable unless ~/.ken/engine/track says beta, the file the Mac app's switch writes. A checkout
 someone put on a branch of their own (to try a change) is left on that branch and pulled, as before.
 
-Ken looks when it starts and when nobody has used it for a while (bot.py), and so does its supervisor before starting
-it (deploy/agent37/ken-supervise). The checkout is kept on the commit itself, not on a branch, so nothing else moves
+Ken looks as it starts (at_start, the first thing bot.py does) and when nobody has used it for a while (bot.py
+update_when_quiet), and so does its supervisor before starting it (deploy/agent37/ken-supervise). The checkout is kept on the commit itself, not on a branch, so nothing else moves
 it: a supervisor from before this file still runs a plain `git pull`, which then changes nothing.
 
     python hosted_track.py <checkout>     move the checkout to the version its track names; says what it did"""
@@ -89,6 +89,34 @@ def follow(app: Path, home: Path) -> str:
     if move(app, rev):
         return f"{track}: {was[:8]} -> {rev[:8]}"
     return f"{track} names {rev[:8]}, which can't be moved to from here; staying on {was[:8]}"
+
+
+def hosted() -> bool:
+    """Whether this Ken is one a website hosts (the same test as bot.py host_site) and updates itself."""
+    url = os.environ.get("KEN_KEEPALIVE_URL", "")
+    return url.startswith("https://") and "/box/" in url and not os.environ.get("KEN_NO_AUTOUPDATE")
+
+
+def at_start() -> None:
+    """Ken is starting. A supervisor that knows about tracks has already put the checkout on the right version and
+    nothing happens here. One from before them ran a plain `git pull`: Ken moves its own checkout and exits, and the
+    supervisor starts the version that's there now (after installing its Python packages). Never a reason not to
+    start: whatever goes wrong, Ken starts the version that's here."""
+    if not hosted():
+        return
+    home = Path(os.environ.get("KEN_HOME") or Path.home() / ".ken")
+    app = home / "app"
+    try:
+        if not following(app):
+            return
+        was = head(app)
+        print("update: " + follow(app, home), flush=True)
+        moved = bool(was) and head(app) != was
+    except Exception as e:
+        print(f"update: couldn't look at this computer's track ({e!r}); starting the version that's here", flush=True)
+        return
+    if moved:
+        sys.exit(0)
 
 
 if __name__ == "__main__":
