@@ -1035,7 +1035,6 @@ ol.conn-steps li { margin: 2px 0; }
 .ai-warn::before { content: ''; position: absolute; inset: -10px -2px -10px -14px; }
 .ai-warn { position: relative; order: -1; flex: none; width: 8px; height: 8px; margin-right: 2px; border-radius: 50%; background: var(--danger); }
 /* The Ken stick: its set-up window (StickSetup) and its row in Settings. */
-.stick-found { -webkit-app-region: drag; }
 .stick-setup .stick-picture { display: block; width: 200px; height: auto; margin: 0 auto var(--s3); }
 .stick-setup .stick-ring { transform-origin: 72px 162px; animation: breathe 1.6s ease-in-out infinite; }
 .stick-setup .stick-lead { margin: 0 0 var(--s4); font-size: var(--text-md); line-height: 1.5; }
