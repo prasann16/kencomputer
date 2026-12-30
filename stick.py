@@ -111,6 +111,7 @@ class Stick:
         self.runner: web.AppRunner | None = None
         self.problem = ""                 # why the stick's door isn't open, in words for the app
         self.heard_from: dict = {}        # the last sign of life: {"at", "battery", "charging"}
+        self.knocked = 0.0                # when a stick last showed the right key at the door
         self.voice = asyncio.Lock()       # one sentence at a time, in the order asked
         self._program = (0.0, "")
 
@@ -201,6 +202,7 @@ class Stick:
         key = self.key()
         if not key or not secrets.compare_digest(request.headers.get("X-Stick-Key", "").encode(), key.encode()):
             return web.json_response({"error": "wrong key"}, status=401)
+        self.knocked = time.time()
         return await handler(request)
 
     def program_md5(self) -> str:

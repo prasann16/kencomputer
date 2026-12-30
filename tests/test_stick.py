@@ -244,6 +244,15 @@ async def test_a_new_stick_hand_step_program_wifi_then_ready(door, monkeypatch, 
     assert door.key() not in json.dumps(s.view())
 
 
+async def test_ready_waits_until_this_computer_has_heard_the_stick_itself(door, monkeypatch):
+    sim = SimStick("ken", saved={"Home": PASSWORD})
+    s, _ = await setup_with(door, sim, monkeypatch)
+    sim.net = lambda: asyncio.sleep(0, 3)  # still says "reached" from the computer it was paired with before, and never knocks here
+    s.begin()
+    state = await finish(s)
+    assert state["step"] == "wifi" and door.sticks() == {}
+
+
 async def test_a_stick_on_another_network_is_asked_onto_this_one(door, monkeypatch):
     sim = SimStick("ken", saved={"Home": PASSWORD})
     s, _ = await setup_with(door, sim, monkeypatch)

@@ -290,14 +290,16 @@ class Setup:
             return self._set("wifi", names=await asyncio.to_thread(wifi_names))
         self._set("joining", name=wifi["name"] if wifi else said.get("wifi", ""))
         port = await self._port(5)
+        sent = time.time()
         await asyncio.to_thread(ask, port, lines, "", 1.0)
         del lines, key
-        # Ready means the stick itself has reached this computer over Wi-Fi with its key.
+        # Ready means the stick has reached this computer over Wi-Fi with its new key: the stick says so, and this
+        # computer has heard it knock since. (A stick that was paired elsewhere still says "reached" for a moment.)
         end, net = time.time() + REACH_WAIT, 0
         while time.time() < end:
             said = await self._status(3) or {}
             net = said.get("net", 0)
-            if net == REACHED:
+            if net == REACHED and self.door.knocked >= sent:
                 self.door.remember((self.usb or {}).get("id", ""))
                 return self._set("done")
             await asyncio.sleep(1)
