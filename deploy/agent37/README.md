@@ -13,8 +13,9 @@ computer differs.
 - `ken-start`: the instance's main process. It starts `ken-supervise` and then the base image's own boot, which runs
   the `~/.agent37/hooks` scripts and serves a terminal on port 7681.
 - `ken-supervise`: there's no systemd here, so this keeps Ken running. On the first boot it puts Ken's code, memory
-  folders, standing jobs and `hosting.md` on the persistent disk (`~/.ken`); on every start it updates Ken
-  (`git pull`, then its Python packages); and it starts Ken again whenever it exits (a little slower each time if it
+  folders, standing jobs and `hosting.md` on the persistent disk (`~/.ken`); on every start it puts Ken on the version
+  this computer's track names (`hosted_track.py`: stable, the version pushed to everyone, unless
+  `~/.ken/engine/track` says `beta`; a checkout on a branch of your own is pulled instead), then its Python packages; and it starts Ken again whenever it exits (a little slower each time if it
   keeps failing fast). Hosted Ken never restarts itself for an update: it gets new versions as its computer wakes.
 
 `/home/node` is the instance's persistent disk and hides anything the image puts there, so Ken's code, `.env`,

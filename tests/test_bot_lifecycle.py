@@ -1,5 +1,6 @@
 """The engine starts on Windows and drains its work on supported shutdown paths."""
 import asyncio
+import json
 import signal
 import time
 from types import SimpleNamespace
@@ -210,6 +211,7 @@ async def test_hosted_ken_updates_in_a_quiet_spell_never_while_in_use(tmp_path, 
     (origin / "engine.py").write_text("1"); run(origin, "add", "."); run(origin, "commit", "-qm", "a")
     subprocess.run(["git", "clone", "-q", str(origin), str(app)], check=True)
     monkeypatch.setattr(bot, "RUNNING_REV", run(app, "rev-parse", "HEAD"))
+    run(app, "checkout", "-q", "-b", "trying-something", "--track", "origin/main")  # a branch of someone's own: pulled, as ever
     (origin / "engine.py").write_text("2"); run(origin, "add", "."); run(origin, "commit", "-qm", "b")
 
     class Restarted(BaseException):  # like os._exit, nothing after it runs
@@ -234,3 +236,132 @@ async def test_hosted_ken_updates_in_a_quiet_spell_never_while_in_use(tmp_path, 
     web.OPEN_PAGES.discard(page)  # they left, and it's been quiet: restart into the new version
     with pytest.raises(Restarted):
         await asyncio.wait_for(bot.update_when_quiet(app), 10)
+
+
+async def test_hosted_ken_runs_what_its_track_names_not_main(tmp_path, monkeypatch):
+    """A hosted Ken stays on the version its track names however far main moves on; when the track names another one
+    (pushed to everyone, or the undo), it moves there in a quiet spell and restarts. Screens only: no restart."""
+    import subprocess
+    import hosted_track
+    import web
+    run = lambda cwd, *a: subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True, text=True).stdout.strip()
+    origin, app = tmp_path / "origin", tmp_path / "app"
+    origin.mkdir()
+    run(origin, "init", "-q", "-b", "main"); run(origin, "config", "user.email", "t@t"); run(origin, "config", "user.name", "t")
+
+    def merge(name, text):
+        (origin / name).parent.mkdir(exist_ok=True)
+        (origin / name).write_text(text); run(origin, "add", "."); run(origin, "commit", "-qm", text)
+        return run(origin, "rev-parse", "HEAD")
+    (origin / "hosted_track.py").write_text("")
+    one = merge("engine.py", "1")
+    subprocess.run(["git", "clone", "-q", str(origin), str(app)], check=True)
+    two, three = merge("engine.py", "2"), merge("web/app.js", "3")
+    names = {"rev": one}
+    monkeypatch.setattr(hosted_track, "named", lambda home: names["rev"])
+    monkeypatch.setattr(bot, "RUNNING_REV", one)
+
+    class Restarted(BaseException):
+        pass
+
+    def exit_(code):
+        raise Restarted
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(bot, "QUIET_CHECK_EVERY", 0.01)
+    monkeypatch.setattr(bot.os, "_exit", exit_)
+    monkeypatch.setattr(bot, "restart_would_cut_in", lambda: False)
+    monkeypatch.setattr(web, "LAST_ASKED", time.monotonic() - 10_000)
+    web.OPEN_PAGES.clear()
+
+    task = asyncio.ensure_future(bot.update_when_quiet(app))  # main is two changes ahead; stable still names the first
+    await real_sleep(0.5)
+    assert not task.done() and run(app, "rev-parse", "HEAD") == one
+    task.cancel()
+
+    names["rev"] = two  # pushed to everyone
+    with pytest.raises(Restarted):
+        await asyncio.wait_for(bot.update_when_quiet(app), 10)
+    assert run(app, "rev-parse", "HEAD") == two and (app / "engine.py").read_text() == "2"
+
+    monkeypatch.setattr(bot, "RUNNING_REV", two)
+    names["rev"] = three  # only the screens differ: in place, no restart
+    task = asyncio.ensure_future(bot.update_when_quiet(app))
+    await real_sleep(0.5)
+    assert not task.done() and run(app, "rev-parse", "HEAD") == three and bot.RUNNING_REV == three
+    task.cancel()
+
+    names["rev"] = one  # the undo: back the same way
+    with pytest.raises(Restarted):
+        await asyncio.wait_for(bot.update_when_quiet(app), 10)
+    assert run(app, "rev-parse", "HEAD") == one
+
+
+def test_hosted_ken_at_start_moves_to_its_track_and_stays_off_main(tmp_path, monkeypatch):
+    """Started by a supervisor from before tracks (it pulled main): Ken puts its checkout on the version its track
+    names and exits to be started on it. A plain pull no longer moves the checkout. A version from before tracks is
+    never moved to (it could not move again), and a branch someone is trying is left alone."""
+    import subprocess
+    import hosted_track
+    run = lambda cwd, *a: subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True, text=True).stdout.strip()
+    origin, app = tmp_path / "origin", tmp_path / "home" / "app"
+    origin.mkdir()
+    run(origin, "init", "-q", "-b", "main"); run(origin, "config", "user.email", "t@t"); run(origin, "config", "user.name", "t")
+
+    def merge(name, text):
+        (origin / name).write_text(text); run(origin, "add", "."); run(origin, "commit", "-qm", name + text)
+        return run(origin, "rev-parse", "HEAD")
+    before = merge("engine.py", "0")  # a version from before tracks
+    one = merge("hosted_track.py", "")
+    two = merge("engine.py", "2")
+    subprocess.run(["git", "clone", "-q", str(origin), str(app)], check=True)
+    names = {"rev": one}
+    monkeypatch.setattr(hosted_track, "named", lambda home: names["rev"])
+    monkeypatch.setattr(bot, "KEN_HOME", tmp_path / "home")
+    monkeypatch.setenv("KEN_KEEPALIVE_URL", "https://app.example.dev/box/checkin")
+    monkeypatch.setattr(bot, "FROZEN", False); monkeypatch.delenv("KEN_NO_AUTOUPDATE", raising=False)
+    exits = []
+    monkeypatch.setattr(bot.os, "_exit", exits.append)
+
+    monkeypatch.setattr(bot, "RUNNING_REV", two)  # the old supervisor pulled main
+    bot.follow_track_at_start()
+    assert exits == [0] and run(app, "rev-parse", "HEAD") == one
+    merge("engine.py", "3")
+    assert subprocess.run(["git", "-C", str(app), "pull", "--ff-only", "-q"], capture_output=True).returncode != 0
+    assert run(app, "rev-parse", "HEAD") == one  # the old supervisor's pull changes nothing now
+
+    monkeypatch.setattr(bot, "RUNNING_REV", one)  # started again, on it: nothing to do
+    bot.follow_track_at_start()
+    assert exits == [0]
+
+    names["rev"] = before  # the track names a version from before tracks: stay
+    bot.follow_track_at_start()
+    assert exits == [0] and run(app, "rev-parse", "HEAD") == one
+    names["rev"] = ""  # GitHub didn't say: stay
+    bot.follow_track_at_start()
+    assert exits == [0] and run(app, "rev-parse", "HEAD") == one
+
+    run(app, "checkout", "-q", "-b", "trying-something", two)  # someone's branch: not Ken's to move
+    monkeypatch.setattr(bot, "RUNNING_REV", two)
+    bot.follow_track_at_start()
+    assert exits == [0] and run(app, "rev-parse", "HEAD") == two
+
+
+def test_a_hosted_computer_follows_stable_unless_it_was_put_on_beta(tmp_path, monkeypatch):
+    import engine_updates
+    import hosted_track
+    asked = []
+
+    class Answer:
+        def __init__(self, url):
+            self.url = url
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+        def read(self, n):
+            return json.dumps({"serial": 7, "rev": ("a" if "beta" in self.url else "b") * 40}).encode()
+    monkeypatch.setattr(hosted_track.urllib.request, "urlopen", lambda req, timeout: asked.append(req.full_url) or Answer(req.full_url))
+    monkeypatch.delenv("KEN_APP_VERSION", raising=False)
+    assert hosted_track.named(tmp_path) == "b" * 40 and asked[-1].endswith("/engine-stable/stable.json")
+    engine_updates.set_track(tmp_path, "beta")  # the file the Mac app's switch writes
+    assert hosted_track.named(tmp_path) == "a" * 40 and asked[-1].endswith("/engine-beta/beta.json")
