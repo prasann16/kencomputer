@@ -564,7 +564,7 @@ class PhoneDoor:
             except ValueError:
                 fine = False
             rule = rule if fine else None
-        if rule is None or ".." in path.split("/"):
+        if rule is None or ".." in path.split("/") or re.search(r"%2f|%5c|\\\\", request.raw_path.split("?")[0], re.I):  # no hidden slashes
             mac_only = MAC_ONLY.fullmatch(path) and method != "GET"
             self.say("refused", f"{phone.get('name', 'Phone')} {method} {path[:120]}")
             return _json({"error": MAC_ONLY_TEXT if mac_only else "not_found"}, 404)
