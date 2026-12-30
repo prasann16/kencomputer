@@ -30,3 +30,21 @@ subprocess.run = _no_keychain
 
 # Tests never look at this computer's USB: a real Ken stick plugged in must not be found, opened or written to.
 os.environ["KEN_STICK_USB"] = "off"
+
+# Tests never download anything: an engine update made in a test gets empty stand-ins for the libraries the released
+# app lacks, where desktop/engine_package.py would fetch the real ones.
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "desktop"))
+import engine_package  # noqa: E402
+
+
+def _stand_ins(lines, into):
+    for module in engine_package.imports():
+        if module not in engine_package.BASE["modules"]:
+            (into / module.replace(".", "/")).mkdir(parents=True, exist_ok=True)
+            (into / module.replace(".", "/") / "__init__.py").write_text("")
+
+
+engine_package.fetch = _stand_ins
