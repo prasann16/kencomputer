@@ -223,7 +223,7 @@ def published(tmp_path, monkeypatch, shipped_serial_below=1):
 def test_a_newer_update_is_fetched_put_in_place_and_set_to_run_next(tmp_path, monkeypatch, checked):
     updates, pointer, _served, fetched = published(tmp_path, monkeypatch)
     home = tmp_path / "ken"
-    assert updates.channel() == "beta" and fetched == []
+    assert updates.track(home) == "beta" and fetched == []
     assert updates.look(home, launch) == pointer["serial"]
     assert fetched[0].endswith("/engine-beta/beta.json")
     folder, manifest = launch.choose(home, launch.bundled(), PUBLIC, program=["ken-engine"])
@@ -245,6 +245,174 @@ def test_nothing_is_fetched_that_this_app_shouldnt_run(tmp_path, monkeypatch, ch
     launch.save_state(home, {"held_back": pointer["serial"]})
     assert updates.look(home, launch) is None  # they went back from it
     assert len(fetched) == 4 and not launch.versions_dir(home).exists()
+
+
+def two_tracks(tmp_path, monkeypatch):
+    """Beta has the newest version, stable the one before it; the app (a released one) shipped before both."""
+    sys.path.insert(0, str(ROOT / "desktop"))
+    import engine_package
+    monkeypatch.setattr(engine_package, "serial", lambda: 1000)  # not the checkout's own count: a shallow one has 1
+    updates, newer, served, fetched = published(tmp_path, monkeypatch, shipped_serial_below=2)
+    seed = KEY.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()).hex()
+    monkeypatch.setattr(engine_package, "serial", lambda: newer["serial"] - 1)
+    package = engine_package.build(tmp_path / "older", "stable", ["The one before"], seed)
+    older = json.loads((tmp_path / "older" / "stable.json").read_text())
+    assert older["serial"] == newer["serial"] - 1 and older["fingerprint"] == newer["fingerprint"]
+    served.update({"stable.json": json.dumps(older).encode(), package.name: package.read_bytes()})
+    monkeypatch.setenv("KEN_APP_VERSION", "0.1.39")
+    monkeypatch.setattr(updates, "LOOK_NOW", False)
+    monkeypatch.setattr(updates, "RESTART", False)
+    return updates, newer, older, served, fetched
+
+
+def runs(home, monkeypatch):
+    """Ken restarted: the version the launcher picks is the one running. Its serial (None: the app's own)."""
+    folder, manifest = launch.choose(home, launch.bundled(), PUBLIC, program=["ken-engine"])
+    monkeypatch.setenv("KEN_ENGINE_SRC", str(folder) if folder else "")
+    if folder:
+        launch.proven(home, manifest["serial"])
+    return manifest["serial"] if folder else None
+
+
+def test_stable_unless_they_switch_to_beta_and_each_runs_what_its_track_names(tmp_path, monkeypatch, checked):
+    """The switch in Settings. Stable (the default) asks only for what was pushed to everyone; beta for the newest.
+    Back on stable, Ken goes back to the version everyone has."""
+    updates, newer, older, _served, fetched = two_tracks(tmp_path, monkeypatch)
+    home = tmp_path / "ken"
+    assert updates.track(home) == "stable" and updates.status(home)["track"] == "stable"
+    assert updates.look(home, launch) == older["serial"]
+    assert fetched[-2].endswith("/engine-stable/stable.json") and fetched[-1].endswith(f"/engine-stable/{older['file']}")
+    assert not any("engine-beta" in url for url in fetched)  # on stable, beta is never even asked about
+    assert runs(home, monkeypatch) == older["serial"] and updates.look(home, launch) is None
+
+    updates.set_track(home, "beta")
+    assert updates.LOOK_NOW and updates.track(home) == "beta" and updates.status(home)["track"] == "beta"
+    assert updates.look(home, launch) == newer["serial"] and fetched[-1].endswith(f"/engine-beta/{newer['file']}")
+    assert runs(home, monkeypatch) == newer["serial"] and updates.look(home, launch) is None
+
+    updates.set_track(home, "stable")
+    updates.set_track(home, "stable")  # twice is fine
+    assert updates.look(home, launch) == older["serial"] and fetched[-2].endswith("/engine-stable/stable.json")
+    assert runs(home, monkeypatch) == older["serial"] and updates.look(home, launch) is None
+    with pytest.raises(ValueError):
+        updates.set_track(home, "nightly")
+    assert updates.track(home) == "stable"
+
+
+def test_pushing_to_everyone_moves_stable_and_the_undo_moves_it_back(tmp_path, monkeypatch, checked):
+    """Stable is only a small file naming a version. Named the beta version, every stable app takes it; named the
+    one before again (the undo for everyone), every stable app goes back to it, and forward again when asked."""
+    updates, newer, older, served, _fetched = two_tracks(tmp_path, monkeypatch)
+    home = tmp_path / "ken"
+    assert updates.look(home, launch) == older["serial"] and runs(home, monkeypatch) == older["serial"]
+    package = served[newer["file"]]
+
+    served["stable.json"] = json.dumps(newer).encode()  # push to everyone
+    assert updates.look(home, launch) == newer["serial"] and runs(home, monkeypatch) == newer["serial"]
+    assert updates.look(home, launch) is None
+
+    served["stable.json"] = json.dumps(older).encode()  # undo
+    assert updates.look(home, launch) == older["serial"] and runs(home, monkeypatch) == older["serial"]
+    assert updates.status(home) == {**updates.status(home), "serial": older["serial"], "update": True, "waiting": None}
+    assert updates.look(home, launch) is None  # and it stays there: nothing pulls it forward again
+
+    served["stable.json"] = json.dumps(newer).encode()  # the fixed version, or the same one again, pushed later
+    served[newer["file"]] = package
+    assert updates.look(home, launch) == newer["serial"] and runs(home, monkeypatch) == newer["serial"]
+
+
+def test_an_undo_never_brings_back_a_version_that_failed_here_or_that_they_left(tmp_path, monkeypatch, checked):
+    updates, newer, older, served, fetched = two_tracks(tmp_path, monkeypatch)
+    home = tmp_path / "ken"
+    served["stable.json"] = json.dumps(newer).encode()
+    assert updates.look(home, launch) == newer["serial"] and runs(home, monkeypatch) == newer["serial"]
+    served["stable.json"] = json.dumps(older).encode()
+    launch.save_state(home, {**launch.load_state(home), "bad": [older["serial"]]})
+    count = len(fetched)
+    assert updates.look(home, launch) is None and len(fetched) == count + 1  # only the small file was read
+    assert runs(home, monkeypatch) == newer["serial"]
+    # Their own "Go back to the version before" on this Mac holds against the track naming that version again.
+    launch.save_state(home, {**launch.load_state(home), "bad": []})
+    served["stable.json"] = json.dumps(newer).encode()
+    assert updates.go_back(home) is not None and runs(home, monkeypatch) is None
+    assert updates.look(home, launch) is None and runs(home, monkeypatch) is None
+
+
+def test_a_track_behind_this_app_means_the_engine_the_app_shipped_with(tmp_path, monkeypatch, checked):
+    """Beta ran something newer; stable names a version this app already shipped past (or one for an older app).
+    Back on stable, the app's own engine runs: nothing older than the app is ever put in place."""
+    updates, newer, older, served, fetched = two_tracks(tmp_path, monkeypatch)
+    home = tmp_path / "ken"
+    monkeypatch.setattr(launch, "bundled", lambda: {"serial": older["serial"], "fingerprint": newer["fingerprint"]})
+    assert updates.look(home, launch) is None and not launch.versions_dir(home).exists()  # stable is what it shipped with
+    updates.set_track(home, "beta")
+    assert updates.look(home, launch) == newer["serial"] and runs(home, monkeypatch) == newer["serial"]
+    updates.set_track(home, "stable")
+    assert updates.look(home, launch) == older["serial"]  # the app's own serial: restart into it
+    assert runs(home, monkeypatch) is None and updates.status(home)["update"] is False
+    assert not (launch.versions_dir(home) / older["file"][:-7]).exists()  # the older package was never fetched
+    assert updates.look(home, launch) is None
+    # A track with nothing sensible in it changes nothing.
+    updates.set_track(home, "beta")
+    assert updates.look(home, launch) == newer["serial"] and runs(home, monkeypatch) == newer["serial"]
+    updates.set_track(home, "stable")
+    for junk in ({}, {"serial": "7"}, {"serial": 0}, {"serial": newer["serial"] + 5, "fingerprint": "other libraries"}):
+        served["stable.json"] = json.dumps(junk).encode()
+        assert updates.look(home, launch) is None and runs(home, monkeypatch) == newer["serial"]
+
+
+def test_a_beta_build_of_the_app_follows_beta_until_they_say_stable(tmp_path, monkeypatch, checked):
+    updates, newer, older, _served, fetched = two_tracks(tmp_path, monkeypatch)
+    monkeypatch.setenv("KEN_APP_VERSION", "0.1.40-beta.1")
+    home = tmp_path / "ken"
+    assert updates.track(home) == "beta" and updates.look(home, launch) == newer["serial"]
+    assert fetched[0].endswith("/engine-beta/beta.json")
+    updates.set_track(home, "stable")
+    assert updates.track(home) == "stable"
+    (home / "engine" / "track").write_text("something else\n")  # a file that says nothing: the default again
+    assert updates.track(home) == "beta"
+
+
+async def test_switching_track_looks_right_away_and_restarts_when_quiet(tmp_path, monkeypatch, checked):
+    """Settings' switch through the app's own door, then the watcher: no waiting for the hourly look."""
+    import asyncio
+    import types
+    import web
+    updates, newer, _older, _served, fetched = two_tracks(tmp_path, monkeypatch)
+    monkeypatch.delenv("KEN_NO_AUTOUPDATE", raising=False)
+    home = tmp_path / "ken"
+    naps = []
+
+    async def nap(seconds):
+        naps.append(seconds)
+        await asyncio.sleep(0)
+        if len(naps) > 500:
+            raise AssertionError("the watcher never looked")
+
+    asked = {}
+
+    async def body(_request):
+        return asked
+
+    app = types.SimpleNamespace(engine=types.SimpleNamespace(home=home), _body=body)
+    put = lambda: web.WebApp.engine_update(app, types.SimpleNamespace(method="PUT"))
+    assert (await put()).status == 400 and updates.track(home) == "stable"  # nothing said: nothing changes
+    asked["track"] = "nightly"
+    assert (await put()).status == 400 and updates.track(home) == "stable"
+    asked["track"] = "beta"
+    assert json.loads((await put()).body)["track"] == "beta" and updates.track(home) == "beta"
+
+    monkeypatch.setattr(updates, "asyncio", types.SimpleNamespace(sleep=nap, to_thread=asyncio.to_thread))
+    restarted = []
+    await updates.watch(home, lambda: False, lambda: restarted.append(True))
+    assert restarted == [True] and sum(naps) < updates.FIRST_LOOK  # well inside the settling time, not an hour on
+    assert fetched[0].endswith("/engine-beta/beta.json") and launch.load_state(home)["active"] == newer["serial"]
+
+    asked["track"] = "stable"
+    assert json.loads((await put()).body)["track"] == "stable" and updates.track(home) == "stable"
+    monkeypatch.setattr(updates, "launcher", lambda: None)  # from source there is nothing to switch
+    asked["track"] = "beta"
+    assert (await put()).status == 400 and updates.track(home) == "stable"
 
 
 def test_a_download_that_isnt_what_was_published_is_never_put_in_place(tmp_path, monkeypatch, checked):

@@ -117,3 +117,22 @@ Repository secrets the release workflow needs:
 ```sh
 tests/check.sh
 ```
+
+## Engine updates: beta and stable
+
+Between app builds, Ken's engine and pages update by themselves (`launch.py`, `engine_updates.py`): a small signed package the installed app fetches, tries out and starts at a quiet moment. There are two tracks.
+
+- **Beta**: every change that reaches main and passes its tests, published within minutes by the Engine update workflow.
+- **Stable**: what every app follows unless its owner turned on **Settings → Beta updates**. It moves only by hand.
+
+An app runs the version its track names, so the two commands below are all there is. Nothing is built or signed by them: stable is a small file that names one of beta's packages.
+
+```
+python desktop/engine_track.py show       # what beta and stable name now
+python desktop/engine_track.py everyone   # push to everyone: stable gets the exact version beta has
+python desktop/engine_track.py undo       # stable goes back to the version before the last push
+```
+
+Apps look once an hour, so either reaches every Mac within the hour (plus the wait for a quiet moment). The undo goes one step back; after it there is nothing more to undo until the next push. The same three are on **Actions → Engine update → Run workflow**. Apps from before this (0.1.39 and its first engine updates) only move forward: they take the next version pushed to everyone, and can be undone from then on.
+
+Changes to the window or the bundled libraries (`desktop/main.cjs`, `desktop/preload.cjs`, `launch.py`, `requirements.txt`, `desktop/gpu-voice.txt`, `desktop/build_engine.py`, a new outside import) still need an app build: an engine update made after one is ignored by older apps until they install that build.

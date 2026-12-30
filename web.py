@@ -364,6 +364,13 @@ class WebApp:
     async def engine_update(self, request):
         """The Mac app: which engine update is running and what it changed (engine_updates.py). {} where there are none."""
         import engine_updates
+        if request.method == "PUT":  # {track: "beta" | "stable"}: Settings' switch
+            track = (await self._body(request)).get("track")
+            if track not in engine_updates.TRACKS:
+                return _json({"error": "say track: stable or beta"}, 400)
+            if engine_updates.launcher() is None:
+                return _json({"error": "This Ken doesn't update this way."}, 400)
+            engine_updates.set_track(self.engine.home, track)
         return _json(engine_updates.status(self.engine.home) or {})
 
     async def engine_update_back(self, request):
@@ -1952,6 +1959,7 @@ class WebApp:
         r.add_get("/api/models", self.model_catalog)
         r.add_get("/api/limits", self.plan_limits)
         r.add_get("/api/engine-update", self.engine_update)
+        r.add_put("/api/engine-update", self.engine_update)
         r.add_post("/api/engine-update/back", self.engine_update_back)
         r.add_get("/api/chats", self.chats)
         r.add_get("/api/library", self.library)
