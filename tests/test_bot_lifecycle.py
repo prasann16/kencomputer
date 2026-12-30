@@ -367,6 +367,6 @@ def test_a_hosted_computer_follows_stable_unless_it_was_put_on_beta(tmp_path, mo
             return json.dumps({"serial": 7, "rev": ("a" if "beta" in self.url else "b") * 40}).encode()
     monkeypatch.setattr(hosted_track.urllib.request, "urlopen", lambda req, timeout: asked.append(req.full_url) or Answer(req.full_url))
     monkeypatch.delenv("KEN_APP_VERSION", raising=False)
-    assert hosted_track.named(tmp_path) == "b" * 40 and asked[-1].endswith("/engine-stable/stable.json")
+    assert hosted_track.named(tmp_path) == "b" * 40 and "/engine-stable/stable.json?at=" in asked[-1]
     engine_updates.set_track(tmp_path, "beta")  # the file the Mac app's switch writes
-    assert hosted_track.named(tmp_path) == "a" * 40 and asked[-1].endswith("/engine-beta/beta.json")
+    assert hosted_track.named(tmp_path) == "a" * 40 and "/engine-beta/beta.json?at=" in asked[-1]

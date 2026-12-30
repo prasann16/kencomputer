@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -44,7 +45,9 @@ def following(app: Path) -> bool:
 def named(home: Path) -> str:
     """The commit this computer's track names now; "" when GitHub didn't say."""
     track = engine_updates.track(home)
-    url = engine_updates.FEED.format(channel=track) + f"{track}.json"
+    # GitHub keeps answering with the file from before a push for some minutes, unless the address is one it hasn't
+    # seen: so the time goes on the end, and a push reaches this computer at its very next look.
+    url = engine_updates.FEED.format(channel=track) + f"{track}.json?at={int(time.time())}"
     try:
         if not url.startswith("https://"):
             raise ValueError("versions are only named over https")
