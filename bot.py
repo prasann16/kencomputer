@@ -3105,7 +3105,9 @@ async def on_approval_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def refresh_models_file(app=None, *, backend="claude") -> None:
     """Fetch the selected backend's model list; leave it on disk
-    for the assistant to read when asked about switching."""
+    for the assistant to read when asked about switching. A fetch that fails changes nothing: the list on disk stays
+    as it is until the next normal check (the runtime's own list is shorter and misses the newest models, so it only
+    fills in when there is no list at all)."""
     try:
         if backend == "codex":
             from codex_brain import codex_client
@@ -3144,8 +3146,8 @@ async def refresh_models_file(app=None, *, backend="claude") -> None:
         models_file(backend).write_text("\n".join(models) + "\n")
         log.info("refreshed model list (%d models)", len(models))
     except Exception as e:
-        log.warning("model list refresh failed: %s", e)
-        if backend == "claude" and not os.environ.get("ANTHROPIC_API_KEY"):
+        log.warning("%s model list refresh failed: %s", backend, e)
+        if backend == "claude" and not os.environ.get("ANTHROPIC_API_KEY") and not available_models(backend):
             try:
                 from brains import claude_models
                 models = await claude_models()
@@ -3281,23 +3283,19 @@ async def model_choices(backend):
         return list(CREDIT_MODELS)
     if ACCOUNTS is not None and backend not in usable_brains():
         return []
-    # The list comes from the account's own /v1/models; refresh it daily as models change, and at once when the AI
-    # login changes (Ken AI credits list two models; their own Claude lists every model it offers).
+    # The list comes from the account's own /v1/models. Ken checks it once a day, and at once when the AI login changes
+    # (Ken AI credits list two models; their own Claude lists every model it offers). The stamp file says which login
+    # was last checked, and its age says when. A check that fails still counts as that day's check: the list stays as
+    # it is and nothing is asked again until the next day or login, however often the menu opens.
     path = models_file(backend)
     stamp, login = path.with_name(path.name + ".from"), models_login(backend)
     try:
-        listed_for = stamp.read_text().strip()
+        checked, listed_for = stamp.stat().st_mtime, stamp.read_text().strip()
     except OSError:
-        listed_for = ""
-    before = path.stat().st_mtime if path.exists() else 0
-    stale = not before or time.time() - before > 86400
-    if stale or not available_models(backend) or listed_for != login:
-        def seen():  # the list file as it is now; Windows' clock can give a rewrite the same timestamp
-            return (path.stat().st_mtime_ns, path.read_bytes()) if path.exists() else None
-        was = seen()
+        checked, listed_for = 0, ""
+    if time.time() - checked > 86400 or listed_for != login:
+        stamp.write_text(login + "\n")  # before asking, so two menus opening together make one request
         await refresh_models_file(backend=backend)
-        if path.exists() and seen() != was:  # only a list that came back is marked as this login's
-            stamp.write_text(login + "\n")
     return available_models(backend)
 
 
@@ -3340,8 +3338,11 @@ async def model(arg: str = "") -> dict:
                     "choices": [], "current": ""}
         return {"reply": "On Ken AI credits Ken picks the model for you. For other models, connect your own Claude or ChatGPT in Settings.",
                 "choices": [], "current": ""}
+    current = active_model(backend)
+    if current and current not in models:  # the one in use is always shown, even when the account's list lacks it
+        models = [current, *models]
     if not want:
-        return {"reply": f"Model — current: {active_model(backend) or 'default'}", "choices": models, "current": active_model(backend)}
+        return {"reply": f"Model — current: {current or 'default'}", "choices": models, "current": current}
     match = next((m for m in models if m == want), None) or next((m for m in models if want in m), None)
     if not match:
         return {"reply": f"No model matching “{want}”."}
