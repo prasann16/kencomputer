@@ -3135,8 +3135,11 @@ function StickRow({ toast }) {
 
 // The Ken phone app using this Mac's Ken instead of one in the cloud (phone_door.py). Off until switched on here. A phone
 // gets in by pairing once with a code from this screen; the list shows every paired phone, each with Remove.
+// The setup steps are for someone who has never heard of Tailscale: open while this Mac lacks it (or says something is
+// wrong with it) and no phone is paired, one line to open them otherwise.
+const TAILSCALE_URL = 'https://tailscale.com/download';
 function PhoneAppRow({ toast }) {
-  const [door, setDoor] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [door, setDoor] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [steps, setSteps] = useState(null);
   useEffect(() => {
     api('/api/phone-door').then(setDoor).catch(() => {});
     const live = (e) => setDoor(e.detail);
@@ -3150,16 +3153,23 @@ function PhoneAppRow({ toast }) {
     : (!door.phones.length || confirm('Turn this off? Every paired phone is removed and has to be paired again.')) && ask({ do: 'off' }, () => toast('Off. No phone can reach this Mac.'));
   const text = door.problem || (door.listening ? 'On. Only phones you pair here get in, through your own Tailscale network, never the open internet.'
     : 'Use the Ken app on your phone with the Ken on this Mac, instead of one in the cloud. Needs Tailscale on this Mac and on the phone.');
+  const guide = steps ?? (!door.phones.length && (!door.tailscale || !!door.problem));
   return html`<div class="conn phone-app"><div class="conn-row"><span class="conn-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18.5h2"/></svg></span>
     <div class="conn-text"><b>Ken app on your phone</b><span>${text}</span>${error && html`<span class="phone-app-error">${error}</span>`}</div>
     <div class="conn-right"><input class="job-switch" type="checkbox" role="switch" aria-label="Let the Ken phone app use this Mac" checked=${door.on} disabled=${busy} onChange=${(e) => turn(e.target.checked)}/></div></div>
+    <div class="phone-app-guide"><button class="text-action" aria-expanded=${guide} onClick=${() => setSteps(!guide)}>${guide ? 'Hide setup steps' : 'New to Tailscale? See how to set up'}</button>
+      ${guide && html`<p>Tailscale is a free app that lets your phone reach your Mac privately, from anywhere.</p>
+      <ol><li>Install Tailscale on this Mac and on your phone. <a href=${TAILSCALE_URL} target="_blank" rel="noopener">Get Tailscale</a></li>
+        <li>Sign in with the same account on both, and leave it switched on.</li>
+        <li>Turn on “Ken app on your phone” here, press Pair a phone, and scan the code with your phone.</li></ol>`}</div>
     ${door.listening && html`<div class="conn-list phone-app-list">
       ${door.phones.map((p) => html`<div class="phone-app-phone" key=${p.id}><span><b>${p.name}</b><i>Paired ${when(p.paired)} · last used ${when(p.seen)}</i></span>
         <button class="text-action" disabled=${busy} onClick=${() => confirm(`Remove ${p.name}? It is cut off at once and has to be paired again.`) && ask({ do: 'remove', id: p.id }, () => toast(`${p.name} removed.`))}>Remove</button></div>`)}
       <div class="phone-app-actions"><button class="btn sm" disabled=${busy} onClick=${() => ask({ do: 'pair' })}>Pair a phone</button>
         ${door.phones.length > 1 && html`<button class="text-action" disabled=${busy} onClick=${() => confirm('Remove every phone?') && ask({ do: 'remove-all' }, () => toast('Every phone removed.'))}>Remove all</button>`}</div></div>`}
     ${door.pairing && html`<${Modal} title="Pair a phone" className="phone-app-pair" closeX onClose=${() => ask({ do: 'cancel' })}>
-      <p class="np-help">Scan this with your phone's camera. Or in the Ken app: Settings → Account → Ken runs on → My Mac, and type the address and code. The phone needs Tailscale switched on.</p>
+      <p class="np-help">Scan this with your phone's camera. Or in the Ken app: Settings → Account → Ken runs on → My Mac, and type the address and code.</p>
+      <p class="np-help">The phone needs <a href=${TAILSCALE_URL} target="_blank" rel="noopener">Tailscale</a> (free), switched on and signed in to the same account as this Mac.</p>
       ${door.pairing.qr && html`<div class="tg-qr" dangerouslySetInnerHTML=${{ __html: door.pairing.qr }}></div>`}
       <dl class="phone-app-code"><dt>Address</dt><dd>${door.address}</dd><dt>Code</dt><dd class="code">${door.pairing.code}</dd></dl>
       <p class="np-note">The code works once and for 10 minutes. Only show it to a phone that is yours.</p><//>`}</div>`;
