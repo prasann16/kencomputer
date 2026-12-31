@@ -12,12 +12,13 @@ workflow); stable is only a small file, stable.json, that names one of those pac
 names. Pushing to everyone copies beta's package and file over as they are; the file stable had is kept as before.json,
 and the undo puts it back. One step back is kept: after an undo there is nothing more to undo until the next push.
 
-A version goes to everyone by itself once it has been on beta for a day. The workflow leaves each version's small file
-on beta under its own name (1017.json); the time GitHub says that file was put there is when its day started. Every
-hour `auto` takes the newest version whose day is over and pushes it the same way `everyone` does. A version younger
-than a day never goes by itself, so when a newer one lands before an older one's day is over, the older one still goes
-when its own day is over and the newer one a day after it landed. A hold (hold.json on beta, naming the version beta
-had then) keeps that version and everything before it on beta; a newer version is not held and gets its own day.
+A version goes to everyone by itself once it has been on beta for three days. The workflow leaves each version's small
+file on beta under its own name (1017.json); the time GitHub says that file was put there is when its wait started.
+Every hour `auto` takes the newest version whose three days are over and pushes it the same way `everyone` does. Each
+version has its own clock: a version younger than three days never goes by itself, and a newer one landing does not
+start an older one's wait again. The older one still goes when its own three days are over, the newer one three days
+after it landed. A hold (hold.json on beta, naming the version beta had then) keeps that version and everything before
+it on beta; a newer version is not held and gets its own three days.
 
 Needs the gh command, signed in with write access to the repository."""
 from __future__ import annotations
@@ -32,7 +33,7 @@ import tempfile
 from pathlib import Path
 
 REPO = "prasann16/kencomputer"
-DAY = 24.0  # hours a version is on beta before it goes to everyone by itself
+WAIT = 72.0  # hours (three days) a version is on beta before it goes to everyone by itself
 ABOUT = {"engine-beta": ("Engine updates (beta)", "Ken's engine and pages for Mac apps on beta updates."),
          "engine-stable": ("Engine updates", "Ken's engine and pages for released Mac apps.")}
 
@@ -121,8 +122,8 @@ def held(beta) -> int:
     return found if isinstance(found, int) else 0
 
 
-def waiting(beta, stable, now: datetime.datetime | None = None, after: float = DAY) -> tuple[int, str]:
-    """The newest version that has had its day on beta and may go to everyone (0 when none), and that in words."""
+def waiting(beta, stable, now: datetime.datetime | None = None, after: float = WAIT) -> tuple[int, str]:
+    """The newest version that has had its three days on beta and may go to everyone (0 when none), and that in words."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     has = (pointer(stable.get("stable.json"), "stable") or {"serial": 0})["serial"]
     hold = held(beta)
@@ -137,8 +138,8 @@ def waiting(beta, stable, now: datetime.datetime | None = None, after: float = D
     return ready, "\n".join(lines) or "Nothing on beta is waiting to go to everyone."
 
 
-def auto(beta, stable, now: datetime.datetime | None = None, after: float = DAY) -> str:
-    """Once an hour: the newest version that has been on beta for a day goes to everyone; what is past leaves beta."""
+def auto(beta, stable, now: datetime.datetime | None = None, after: float = WAIT) -> str:
+    """Once an hour: the newest version that has been on beta for three days goes to everyone; what is past leaves beta."""
     ready, said = waiting(beta, stable, now, after)
     if ready:
         new = pointer(beta.get(f"{ready}.json"), f"{ready}.json")
@@ -161,20 +162,20 @@ def hold(beta) -> str:
     if new is None:
         raise SystemExit("beta has no version yet; nothing was changed.")
     beta.put("hold.json", json.dumps({"serial": new["serial"]}).encode())
-    return f"Held: {new['serial']} and anything before it stay on beta. A newer version goes to everyone a day after it lands."
+    return f"Held: {new['serial']} and anything before it stay on beta. A newer version goes to everyone three days after it lands."
 
 
 def release(beta) -> str:
-    """Take the hold off: what was held goes to everyone at the next hourly look, if it has had its day."""
+    """Take the hold off: what was held goes to everyone at the next hourly look, if it has had its three days."""
     if not held(beta):
         return "Nothing was held; nothing was changed."
     was = held(beta)
     beta.remove("hold.json")
-    return f"Released: {was} goes to everyone by itself once it has been on beta for a day."
+    return f"Released: {was} goes to everyone by itself once it has been on beta for three days."
 
 
 def everyone(beta, stable, new: dict | None = None) -> str:
-    """Stable names the version beta has now, or the one given (one of beta's that has had its day). The file last,
+    """Stable names the version beta has now, or the one given (one of beta's that has had its three days). The file last,
     so an app never reads of a package that isn't there."""
     new = new or pointer(beta.get("beta.json"), "beta")
     if new is None:
@@ -217,7 +218,7 @@ if __name__ == "__main__":
     ap.add_argument("--repo", default=REPO)
     ap.add_argument("--beta", default="engine-beta", help="the release beta's packages are on")
     ap.add_argument("--stable", default="engine-stable", help="the release stable's are on")
-    ap.add_argument("--after", type=float, default=DAY, help="auto: hours on beta before a version goes to everyone")
+    ap.add_argument("--after", type=float, default=WAIT, help="auto: hours on beta before a version goes to everyone")
     a = ap.parse_args()
     beta_release, stable_release = Release(a.repo, a.beta), Release(a.repo, a.stable)
     print({"show": lambda: show(beta_release, stable_release), "everyone": lambda: everyone(beta_release, stable_release),
