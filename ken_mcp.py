@@ -3,9 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sys
+import time
 from pathlib import Path
+
+import browser_keeper
+
+log = logging.getLogger("ken")
 
 
 # Their own Chrome asks "Allow remote debugging?" on each new connection, and until someone clicks it the first call
@@ -14,24 +20,50 @@ from pathlib import Path
 FIRST_CALL = 60
 ASKING = (
     "Chrome hasn't answered in a minute. It is most likely showing an \"Allow remote debugging?\" box on their "
-    "computer, which appears the first time Ken reaches Chrome after Ken or Chrome restarts. Tell them, in one line, "
+    "computer, which appears the first time Ken reaches Chrome after Chrome restarts. Tell them, in one line, "
     "to click Allow in Chrome on that computer, and try again once they say they have. Don't keep retrying before that."
 )
+ALLOW_EVERY = 3  # seconds between tries at clicking Allow for them while a first call waits (SharedServer.allow)
+
+
+class Kept:
+    """The keeper's socket, shaped like the server process it stands for (browser_keeper.py)."""
+
+    def __init__(self, reader, writer):
+        self.stdout, self.stdin, self.returncode = reader, writer, None
+
+    async def wait(self) -> int:
+        self.returncode = 0
+        self.stdin.close()
+        return 0
+
+    def terminate(self) -> None:  # lets go of the keeper; the server and its connection to Chrome stay
+        self.stdin.close()
 
 
 class SharedServer:
     """One stdio MCP server that every chat and job shares, served over HTTP by the app server.
 
     It's for the browser: Chrome asks the user to allow each new connection, so one server that
-    stays connected means one "Allow" per Chrome restart instead of one per chat."""
+    stays connected means one "Allow" per Chrome restart instead of one per chat.
 
-    def __init__(self, command: str, args: list, env: dict | None = None):
+    keep: Ken's home folder, to run the server under a keeper that outlives this engine (their own Chrome: a
+    restart of Ken is then not a new connection). allow: clicks Chrome's Allow box for them, tried while a first
+    call waits. idle: seconds without a call after which the server is stopped (Ken's own Chrome, closed when no
+    job is using it)."""
+
+    def __init__(self, command: str, args: list, env: dict | None = None, *, keep: Path | None = None,
+                 allow=None, idle: float = 0):
         self.argv, self.env = [command, *args], env or {}
+        self.keep, self.allow, self.idle = keep, allow, idle
         self.proc = self.info = None
         self.attached = False  # a call has come back since this server started: Chrome let it in
         self.pending: dict[int, asyncio.Future] = {}
-        self.ids = 0
+        # Under a keeper the server outlives this engine, and an answer to the last engine's call may still come:
+        # numbers that engine can't have used.
+        self.ids = int(time.time() * 1000) if keep else 0
         self.starting = asyncio.Lock()
+        self.allowing = self.resting = None
 
     def _write(self, msg: dict) -> None:
         self.proc.stdin.write(json.dumps(msg).encode() + b"\n")
@@ -42,8 +74,15 @@ class SharedServer:
         self._write({"jsonrpc": "2.0", "id": self.ids, "method": method, "params": params})
         return self.pending[self.ids]
 
+    async def _lines(self, proc):
+        try:
+            while line := await proc.stdout.readline():
+                yield line
+        except OSError:  # the keeper went away
+            pass
+
     async def _read(self, proc) -> None:
-        while line := await proc.stdout.readline():
+        async for line in self._lines(proc):
             try:
                 msg = json.loads(line)
             except ValueError:
@@ -59,13 +98,29 @@ class SharedServer:
                 fut.set_result({"error": {"code": -32603, "message": "The browser tool stopped. Try again."}})
         self.pending.clear()
 
-    async def ready(self) -> dict:
-        """Start the server if it isn't running (first use, or it stopped) and return its hello."""
+    async def _start(self, start: bool = True):
+        """The server: the one a keeper is holding (started if need be), or a child of this engine."""
+        if self.keep and hasattr(asyncio, "open_unix_connection"):
+            try:
+                link = await browser_keeper.connect(self.keep, self.argv, self.env, start)
+                if link or not start:
+                    return Kept(*link) if link else None
+            except Exception as exc:  # no keeper is no reason to have no browser: as before, a child of the engine
+                log.warning("browser keeper: %s", exc)
+        return await asyncio.create_subprocess_exec(
+            *self.argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, env={**os.environ, **self.env}, limit=64 * 1024 * 1024)
+
+    async def ready(self, start: bool = True) -> dict | None:
+        """Start the server if it isn't running (first use, or it stopped) and return its hello.
+        start=False only takes up a server a keeper already holds (at engine start, so the keeper knows Ken is
+        back), and returns None when there is none."""
         async with self.starting:
             if self.proc is None or self.proc.returncode is not None:
-                self.proc = await asyncio.create_subprocess_exec(
-                    *self.argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL, env={**os.environ, **self.env}, limit=64 * 1024 * 1024)
+                proc = await self._start(start)
+                if proc is None:
+                    return None
+                self.proc = proc
                 self.attached = False
                 asyncio.create_task(self._read(self.proc))
                 hello = await asyncio.wait_for(self._send("initialize", {
@@ -76,8 +131,38 @@ class SharedServer:
                 self.info = hello["result"]
             return self.info
 
+    async def _click_allow(self, proc) -> None:
+        """While the first call waits on Chrome's box, try to click Allow for them, for as long as it waits: when
+        the box can't be reached now (a locked screen), it is clicked the moment it can."""
+        tries = 0
+        while self.proc is proc and proc.returncode is None and not self.attached and self.pending:
+            tries += 1
+            await asyncio.sleep(ALLOW_EVERY if tries <= 20 else ALLOW_EVERY * 5)
+            if self.attached or not self.pending:
+                break
+            try:
+                if await asyncio.to_thread(self.allow):
+                    log.info("clicked Allow on Chrome's remote debugging box")
+            except Exception as exc:
+                log.warning("couldn't look for Chrome's Allow box: %s", exc)
+                break
+
+    def _rest(self) -> None:
+        self.resting = None
+        if self.pending:
+            self._used()
+        elif self.proc is not None and self.proc.returncode is None:
+            self.proc.terminate()
+
+    def _used(self) -> None:
+        if self.idle:
+            if self.resting:
+                self.resting.cancel()
+            self.resting = asyncio.get_running_loop().call_later(self.idle, self._rest)
+
     async def _call(self, params: dict) -> dict:
         sent = self._send("tools/call", params)
+        self._used()
         if self.attached:
             return await sent
         proc = self.proc
@@ -87,6 +172,8 @@ class SharedServer:
                 self.attached = True
 
         sent.add_done_callback(came_back)  # whenever it does answer, even after we stopped waiting
+        if self.allow and (self.allowing is None or self.allowing.done()):
+            self.allowing = asyncio.create_task(self._click_allow(proc))
         try:
             return await asyncio.wait_for(asyncio.shield(sent), FIRST_CALL)
         except asyncio.TimeoutError:
