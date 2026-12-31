@@ -209,7 +209,7 @@ from codex_brain import CodexBrain
 from engine import CREDIT_MODELS, HOME, OTHER_SKILLS, Engine, first_contact_prompt, prepare_skills
 from usage import Usage
 from web import DOWNLOADS, UPLOADS, WebApp, share_download, use_ai
-from connections import BROWSERS, Connections, browser_profile
+from connections import BROWSERS, Connections, browser_installed, browser_profile
 from onboarding import (Onboarding, CodexOnboarding, BrainOnboarding, drop_env, included_ai_in_use, included_ai_key,
                         included_ai_model, own_claude, save_env, use_included_ai, voice_installed)
 from ken_mcp import SharedServer, external_server, media_server
@@ -329,8 +329,11 @@ OWN_BROWSER_REST = 10 * 60  # Ken's own Chrome is closed when no job has used it
 def own_browser_command() -> dict:
     """Ken's own Chrome for background jobs on their computer: started by the browser server itself, hidden, with
     an empty profile that is thrown away. So testing and scraping stay out of their Chrome. {} where their Chrome
-    isn't what `browser` is (a computer in the cloud already has only Ken's own)."""
+    isn't what `browser` is (a computer in the cloud already has only Ken's own), and where they chose another
+    browser and have no Chrome: the server can only start a Chrome, so there a job uses their browser."""
     if os.environ.get("KEN_PLATFORM") or os.environ.get("KEN_JOB_BROWSER") == "theirs":
+        return {}
+    if CONNECTIONS.browser() != "chrome" and not browser_installed("chrome"):
         return {}
     # Never inherit the signed-in browser's userDataDir or Safari adapter.
     return devtools_command(["--headless", "--isolated"]).get("browser", {})
@@ -348,7 +351,10 @@ def browser_command() -> dict:
         key = CONNECTIONS.browser()
         if key == "safari":
             return {"browser": external_server("safari", KEN_HOME)}
-        args = ["--autoConnect", f"--userDataDir={browser_profile(key)}"]
+        # Chrome is found by the server itself, with the options it has always had: the keeper holding the one
+        # allowed connection is known by them (browser_keeper.identity), so changing them would end it and
+        # Chrome would ask everyone to allow Ken again.
+        args = ["--autoConnect"] + ([] if key == "chrome" else [f"--userDataDir={browser_profile(key)}"])
     return devtools_command(args)
 
 
@@ -3075,7 +3081,8 @@ async def start_engine() -> WebApp | None:
                 SHARED_MCP[name] = {"type": "http", "url": f"http://{local}:{port}/mcp/{name}",
                                     "headers": {"Authorization": f"Bearer {web_app.token}"}}
             if "own_browser" in shared:
-                ENGINE.own_browser = lambda: SHARED_MCP["own_browser"]
+                # Asked each time: after a switch to a browser that leaves Ken no Chrome to start, a job uses theirs.
+                ENGINE.own_browser = lambda: SHARED_MCP["own_browser"] if own_browser_command() else None
 
             async def switch_browser():
                 await share_browser(web_app, f"http://{local}:{port}")

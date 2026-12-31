@@ -2005,7 +2005,8 @@ function BrowserTool({ browser, refresh }) {
     finally { setBusy(false); }
   };
   const safari = id === 'safari';
-  const desktop = window.kenDesktop?.connectBrowser;
+  // A Mac app from before the picker only knows how to open Chrome's page: keep that working with a newer engine.
+  const desktop = window.kenDesktop?.connectBrowser || (id === 'chrome' && window.kenDesktop?.connectChrome ? () => window.kenDesktop.connectChrome() : undefined);
   const waiting = !safari && (open === 'connect' && !connected || open === 'disconnect' && connected);
   useEffect(() => {
     if (!waiting || busy) return;

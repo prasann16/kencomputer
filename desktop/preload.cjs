@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('kenDesktop', {
   showFile: (file) => ipcRenderer.invoke('file:show', file),
   popupMenu: (items) => ipcRenderer.invoke('menu:popup', items),
   connectBrowser: (id) => ipcRenderer.invoke('browser:connect', id),
+  connectChrome: () => ipcRenderer.invoke('browser:connect', 'chrome'), // pages from an engine older than the browser picker
   botTokenFromClipboard: () => ipcRenderer.invoke('clipboard:bot-token'),
   copyText: (text) => ipcRenderer.invoke('clipboard:write', text),
   updateFailed: () => ipcRenderer.invoke('update:failed'),

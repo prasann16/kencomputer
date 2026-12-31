@@ -349,3 +349,32 @@ async def test_linux_rejects_reused_port_outside_known_profiles(tmp_path, monkey
             assert not connections.browser_listening("chrome")  # different PID owns the listener
         finally:
             await server.close()
+
+
+def test_chrome_is_reached_exactly_as_before_the_picker(local, tmp_path, monkeypatch):
+    """The keeper holding their one allowed connection to Chrome is known by the server's options
+    (browser_keeper.identity). An update that changed them would end it, and Chrome would ask again."""
+    script = tmp_path / "mcp.js"
+    script.write_text("")
+    monkeypatch.setenv("KEN_NODE", "/usr/bin/node")
+    monkeypatch.setenv("KEN_BROWSER_MCP", str(script))
+    chrome = bot.browser_command()["browser"]
+    assert chrome["args"] == [str(script), "--autoConnect", *(f"--workspace={f}" for f in bot.browser_folders())]
+    assert bot.their_chrome(chrome["args"])["keep"] == tmp_path
+
+
+async def test_kens_own_chrome_never_opens_their_profile_and_needs_a_chrome(local, tmp_path, monkeypatch):
+    script = tmp_path / "mcp.js"
+    script.write_text("")
+    monkeypatch.setenv("KEN_NODE", "/usr/bin/node")
+    monkeypatch.setenv("KEN_BROWSER_MCP", str(script))
+    monkeypatch.delenv("KEN_JOB_BROWSER", raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(bot, "browser_installed", lambda key: False)
+    assert bot.own_browser_command()  # Chrome chosen (the default): offered as before the picker, whatever is found
+    await local.choose_browser("dia")
+    assert any(a.startswith("--userDataDir=") for a in bot.browser_command()["browser"]["args"])
+    assert bot.own_browser_command() == {}  # the server can only start a Chrome: without one, a job uses their browser
+    monkeypatch.setattr(bot, "browser_installed", lambda key: key == "chrome")
+    own = bot.own_browser_command()["args"]
+    assert "--headless" in own and "--isolated" in own and not [a for a in own if "userDataDir" in a or a == "--autoConnect"]
