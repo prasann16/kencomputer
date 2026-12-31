@@ -258,6 +258,7 @@ class WebApp:
         self.jobs = jobs  # (list, set): the engine's standing jobs
         self.phone = phone  # Ken on your phone (bot.py's Phone)
         self.stick = None  # the Ken stick's set-up on this Mac (stick_setup.Setup), when there is one
+        self.phone_door = None  # the Ken phone app's way in to this computer's Ken (phone_door.PhoneDoor), where there is one
         self.privacy = privacy  # (status, set): share anonymous crash reports and usage
         self.shared = shared or {}  # MCP servers every chat shares (ken_mcp.SharedServer), at /mcp/<name>
         self.onboarding = onboarding or (lambda facts: {"covered": engine.apply_onboarding(facts)})  # bot.py adds jobs + checklist
@@ -517,6 +518,33 @@ class WebApp:
             return _json(await self.phone.connect(str((await self._body(request)).get("token", ""))))
         except ValueError as exc:
             return _json({"error": str(exc)}, 400)
+
+    async def phone_door_status(self, request):
+        return _json(self.phone_door.view() if self.phone_door else {})
+
+    async def phone_door_change(self, request):
+        """The Ken phone app and this computer's Ken. {do: "on"} opens the door (paired phones only, through Tailscale),
+        {do: "off"} closes it and forgets every phone, {do: "pair"} shows a new code for a phone, {do: "cancel"} ends
+        it, {do: "remove", id} removes one phone, {do: "remove-all"} every phone. Done on this computer only: the door
+        itself never passes these on."""
+        if not self.phone_door:
+            return _json({"error": "The Ken phone app connects to your own computer from the Ken app on that computer."}, 400)
+        b = await self._body(request)
+        do = b.get("do")
+        try:
+            if do in ("on", "off"):
+                return _json(await self.phone_door.switch(do == "on"))
+            if do == "pair":
+                return _json(self.phone_door.pair())
+            if do == "cancel":
+                return _json(self.phone_door.cancel_pairing())
+            if do == "remove":
+                return _json(self.phone_door.remove(str(b.get("id", ""))))
+            if do == "remove-all":
+                return _json(self.phone_door.remove_all())
+        except ValueError as exc:
+            return _json({"error": str(exc)}, 400)
+        return _json({"error": "Nothing to do."}, 400)
 
     async def stick_status(self, request):
         return _json(self.stick.view() if self.stick else {})
@@ -1946,6 +1974,8 @@ class WebApp:
         await asyncio.gather(*(ws.close(code=1001, message=b'Ken is restarting') for ws in list(self.websockets)), return_exceptions=True)
         if warmer := getattr(self, "_warmer", None):
             warmer.cancel()
+        if self.phone_door:
+            await self.phone_door.stop()
 
     def build(self) -> web.Application:
         app = web.Application(middlewares=[self.auth_mw], client_max_size=MAX_UPLOAD)
@@ -2042,6 +2072,8 @@ class WebApp:
         r.add_get("/api/phone", self.phone_status)
         r.add_post("/api/phone", self.phone_change)
         r.add_delete("/api/phone", self.phone_change)
+        r.add_get("/api/phone-door", self.phone_door_status)
+        r.add_post("/api/phone-door", self.phone_door_change)
         r.add_get("/api/stick", self.stick_status)
         r.add_post("/api/stick", self.stick_change)
         r.add_post("/api/telegram/update", self.telegram_update)

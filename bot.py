@@ -3011,6 +3011,13 @@ async def start_engine() -> WebApp | None:
         web_app.stick = stick_setup.Setup(door, lambda: ENGINE.broadcast("stick", None, **web_app.stick.view()))
         APP_TASKS.add(asyncio.create_task(web_app.stick.watch()))
     host, port = os.environ.get("KEN_WEB_HOST", "127.0.0.1"), int(os.environ.get("KEN_WEB_PORT", "7777"))
+    if not os.environ.get("KEN_PLATFORM") and host in ("127.0.0.1", "localhost"):
+        # The Ken phone app talking to this computer's Ken (Settings → Phone): off until switched on, paired phones only.
+        # Never beside an app that listens beyond this computer: the door stands in front of a loopback-only Ken.
+        import phone_door
+        web_app.phone_door = phone_door.PhoneDoor(KEN_HOME, port, notify=phone_door_news,
+                                                  changed=lambda: ENGINE.broadcast("phone-door", None, **web_app.phone_door.view()))
+        APP_TASKS.add(asyncio.create_task(web_app.phone_door.watch()))
     # After a restart the old process may hold the port for a moment; wait for it.
     for attempt in range(15):
         try:
@@ -3051,6 +3058,23 @@ def two_places() -> bool:
 def elsewhere(place: str) -> bool:
     """They're talking to Ken in the other place, so this one stays quiet."""
     return two_places() and LAST_PLACE not in ("", place)
+
+
+async def phone_door_news(text: str) -> None:
+    """A phone was paired with this computer's Ken (or its list was tampered with): said where the owner will see it,
+    a notification on this Mac (no sound) and a line on Telegram."""
+    if sys.platform == "darwin":
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "osascript", "-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "Ken"', "-e", "end run", text,
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            await asyncio.wait_for(proc.wait(), 10)
+        except (OSError, asyncio.TimeoutError):
+            pass
+    try:
+        await send_outbound(PHONE.bot, text)
+    except Exception as e:
+        log.warning("couldn't say on Telegram that a phone was paired: %s", e)
 
 
 async def notify_telegram(app) -> None:
