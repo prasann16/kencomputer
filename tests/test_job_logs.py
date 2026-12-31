@@ -9,7 +9,7 @@ import asyncio
 import json
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -186,13 +186,16 @@ def limited(monkeypatch, times: int | None = None, message: str = REAL):
 
 
 async def test_a_job_that_hits_the_limit_is_paused_until_the_reset_not_failed(engine, monkeypatch):
-    limited(monkeypatch)
+    day = datetime.now(LISBON) + timedelta(days=2)  # a reset still ahead whenever this runs: REAL's date has passed
+    words = REAL.replace("Dec 29", f"{day:%b} {day.day}")
+    limited(monkeypatch, message=words)
     events = engine.subscribe()
     run = engine.start_run(HOME, "Build it", "the brief", source="ken")
     await all_done(engine)
     row = engine._run_row(run["id"])
     assert row["status"] == "paused" and row["pauses"] == 1
-    assert row["resume_at"] == joblogs.reset_time(REAL) + engine_mod.PAUSE_AFTER_RESET
+    assert row["resume_at"] == joblogs.reset_time(words) + engine_mod.PAUSE_AFTER_RESET
+    assert row["resume_at"] > time.time() + 86400
     assert row["prompt"] == "the brief" and "paused (limit), resumes at" in row["activity"]
     assert not any("(Your background job" in p for p in asks(engine))  # no "didn't finish" report
     said = engine.messages(HOME)[-1]["text"]
@@ -240,6 +243,54 @@ async def test_a_paused_job_resumes_by_itself_after_the_reset_with_a_resume_head
     text = log_of(engine, run["id"])
     assert text.count("brief  the brief") == 1 and "Resuming" in text and "end    done" in text
     assert "finished the rest" in report(engine)
+
+
+async def test_overdue_job_uses_isolated_browser_during_account_refresh(engine, monkeypatch):
+    import bot
+
+    sessions, _ = limited(monkeypatch, times=1)
+    rid = engine.start_run(HOME, "Read", "check the browser")["id"]
+    await all_done(engine)
+    assert engine._run_row(rid)["status"] == "paused"
+    engine.db.execute("UPDATE runs SET resume_at=0 WHERE id=?", (rid,))
+    sessions.clear()
+
+    async def delayed_refresh(self):
+        await asyncio.Future()  # the shared HTTP route isn't ready yet
+
+    monkeypatch.setattr(bot, "ENGINE", engine)
+    monkeypatch.setattr(bot, "KEN_HOME", engine.home)
+    monkeypatch.setattr(bot, "WORKSPACE", engine.home_cwd)
+    monkeypatch.setattr(bot, "BORN_FLAG", engine.home / "born")
+    monkeypatch.setattr(bot, "HISTORY_DIR", engine.home / "history")
+    monkeypatch.setattr(bot, "build_system", lambda: "KEN SOUL")
+    monkeypatch.setattr(bot, "load_sessions", lambda: {})
+    monkeypatch.setattr(bot, "migrate_jobs", lambda: None)
+    monkeypatch.setattr(bot, "refresh_default_jobs", lambda: None)
+    monkeypatch.setattr(bot.CodexOnboarding, "refresh", delayed_refresh)
+    monkeypatch.setattr(engine, "agent_tools", lambda pid: {"browser": {"name": "signed-in"}})
+    monkeypatch.setenv("KEN_WEB", "1")
+    monkeypatch.delenv("KEN_PLATFORM", raising=False)
+    monkeypatch.delenv("KEN_JOB_BROWSER", raising=False)
+    monkeypatch.setenv("KEN_NODE", "node")
+    monkeypatch.setenv("KEN_BROWSER_MCP", __file__)
+    startup = asyncio.create_task(bot.start_engine())
+    try:
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if sessions or startup.done():
+                break
+        if startup.done():
+            await startup
+        assert sessions and not startup.done()
+        tools = sessions[0].mcp_fn()
+        assert "--isolated" in tools["browser"]["args"]
+        assert tools["their_chrome"] == {"name": "signed-in"}
+        assert engine_mod.JOB_BROWSER in sessions[0].system()
+    finally:
+        startup.cancel()
+        await asyncio.gather(startup, return_exceptions=True)
+        await engine.close()
 
 
 async def test_paused_job_cannot_resume_in_another_browser_after_restart(engine, monkeypatch):

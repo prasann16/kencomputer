@@ -66,6 +66,9 @@ async def test_selected_browser_persists_and_drives_tools(local, tmp_path, monke
     assert "private" not in str(state)
     args = bot.browser_command()["browser"]["args"]
     assert "--autoConnect" in args and f"--userDataDir={connections.browser_profile('dia')}" in args
+    assert not bot.their_chrome(args)
+    assert "--isolated" in bot.own_browser_command()["args"]
+    assert not any(a.startswith("--userDataDir") for a in bot.own_browser_command()["args"])
     assert "dia" in bot.browser_mcp()["browser"]["args"]
     assert "own Dia" in bot.browser_prompt() and "Chrome" not in bot.browser_prompt()
     monkeypatch.setattr(connections, "browser_installed", lambda k: k == "chrome")

@@ -1,6 +1,7 @@
 """A background job may ask for its own model ("model" in the run request): a cheaper one for long mechanical work.
 Only a model the account offers is used; anything else runs on the chat's model. The chat's model never changes."""
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -49,6 +50,15 @@ def engine(tmp_path):
     return e
 
 
+async def reported(engine, turns):
+    """Wait for Ken's chat turns. `settle` returns when the job itself has ended; Ken's turn reporting it starts after
+    that, on its own, so on a busy machine it may not have run yet."""
+    for _ in range(250):
+        if len(engine.brain.chat) >= turns:
+            return
+        await asyncio.sleep(0.02)
+
+
 def started(engine, rid):
     return next(ev for ev in engine.get_run(rid)["events"] if ev["type"] == "run.started")
 
@@ -65,6 +75,7 @@ async def test_a_job_runs_on_the_model_it_asked_for(engine):
     await engine.send_message(HOME, "hello")
     engine.handle_request({"type": "run", "title": "Think", "prompt": "think hard"})
     await settle(engine)
+    await reported(engine, 3)  # the first job's report, "hello", the second job's report
     assert engine.brain.models == [CHEAP, CHAT] and set(engine.brain.chat) == {CHAT} and len(engine.brain.chat) == 3
     assert started(engine, engine.list_runs(project=HOME)[0]["id"])["model"] == CHAT
 

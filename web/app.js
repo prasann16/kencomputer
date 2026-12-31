@@ -1100,6 +1100,7 @@ function Message({ m, label, onDraft }) {
       ${m.text && !recording && html`<div class="bubble" ref=${body}>${content}</div>`}
       ${m.via === 'telegram' && html`<div class="msg-from">📱 from Telegram</div>`}
       ${m.via === 'ken' && html`<div class="msg-from">Passed on by Ken</div>`}
+      ${m.via === 'stick' && m.role === 'you' && html`<div class="msg-from">🎙️ said into your stick</div>`}
       ${m.via === 'voice' && !m.call && m.role === 'you' && html`<div class="msg-from">🎙️ said on a voice call</div>`}
     </div></div>`;
   }
@@ -2553,6 +2554,11 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
   useEffect(() => { api('/api/limits').then(setLimits).catch(() => {}); }, []);  // their plans' limits, from replies (no AI call)
   useEffect(() => { api('/api/privacy').then(setPrivacy).catch(() => {}); if (!HOSTED) api('/api/about/home').then((a) => setTools(a.tools)).catch((e) => setTools(e)); }, []);
   const share = async (on) => { setError(''); try { setPrivacy(await api('/api/privacy', { method: 'PUT', json: { share: on } })); } catch (e) { setError(e.message); } };
+  // The Mac app: follow beta updates (every change, minutes after it's made) or stable ones (what was pushed to
+  // everyone), engine_updates.py. Stable unless they turn it on; no row where Ken doesn't update this way.
+  const [engineUpdates, setEngineUpdates] = useState(null);
+  useEffect(() => { if (!HOSTED) api('/api/engine-update').then(setEngineUpdates).catch(() => {}); }, []);
+  const beta = async (on) => { setError(''); try { setEngineUpdates(await api('/api/engine-update', { method: 'PUT', json: { track: on ? 'beta' : 'stable' } })); } catch (e) { setError(e.message); } };
   // Hosted: emails with Ken's scheduled results (the morning brief…), on or off (the site keeps it; off by default with the phone app).
   const [jobEmails, setJobEmails] = useState(null);
   useEffect(() => { if (HOSTED) fetch('/account/emails.json', { credentials: 'same-origin' }).then((r) => r.ok ? r.json() : Promise.reject()).then(setJobEmails).catch(() => {}); }, []);
@@ -2620,8 +2626,8 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
   ${HOSTED && current === 'plan' && html`<section class="sp-section" id="set-plan"><h2>Your plan</h2>${meta.usage ? html`<${PlanUsage} usage=${meta.usage} accountUrl=${meta.account_url}/>` : meta.account_url && html`<p class="np-note"><a class="text-action" href="/account/card?back=ken">Plan and billing</a></p>`}</section>`}
   ${HOSTED && section('apps', 'Apps', html`<${HostedApps}/>`)}
   ${section('phone', 'Phone', HOSTED ? html`<${HostedPhone}/>`
-    : html`<div class="phone-body"><p class="np-help">Text or talk to Ken from anywhere with Telegram. Same Ken, same chat.</p><${PhoneSteps} toast=${toast}/></div>`)}
-  ${section('tools', 'Tools', html`<p class="np-help">What Ken can use on this computer and online.</p>${tools instanceof Error ? html`<p class="np-note">${tools.message}</p>` : tools ? html`<${ToolList} switches=${false} tools=${tools} onAddTool=${onAddTool}/>` : html`<p class="np-note">Loading…</p>`}`)}
+    : html`<div class="phone-body"><p class="np-help">Text or talk to Ken from anywhere with Telegram. Same Ken, same chat.</p><${PhoneSteps} toast=${toast}/></div><${PhoneAppRow} toast=${toast}/>`)}
+  ${section('tools', 'Tools', html`<p class="np-help">What Ken can use on this computer and online.</p>${tools instanceof Error ? html`<p class="np-note">${tools.message}</p>` : tools ? html`<${ToolList} switches=${false} tools=${tools} onAddTool=${onAddTool}/>` : html`<p class="np-note">Loading…</p>`}${!HOSTED && html`<${StickRow} toast=${toast}/>`}`)}
   ${section('account', 'Account', html`<div class="tool-list">
     ${me?.signedIn && row(icon('M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0'), me.name || 'Signed in', me.email,
       meta.logout_url && html`<a class="btn sm light" href=${meta.logout_url}>Sign out</a>`)}
@@ -2633,6 +2639,9 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
     ${privacy && row(icon('M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'), 'Share anonymous crash reports and usage',
       html`Helps fix bugs and shows which features get used: counts like “a job ran” and how much AI each one used. Never what you say, your files or your logins. <a class="text-action" href="https://kencomputer.dev/privacy" target="_blank" rel="noopener">Exactly what's sent</a>`,
       html`<input class="job-switch" type="checkbox" role="switch" aria-label="Share anonymous crash reports and usage" checked=${privacy.share} onChange=${(e) => share(e.target.checked)}/>`)}
+    ${engineUpdates?.track && row(icon('M13 2 4 14h7l-1 8 9-12h-7z'), 'Beta updates',
+      'Get fixes and new things minutes after they’re made, before everyone else. They’re less tried out. Turn it off to go back to the version everyone has.',
+      html`<input class="job-switch" type="checkbox" role="switch" aria-label="Beta updates" checked=${engineUpdates.track === 'beta'} onChange=${(e) => beta(e.target.checked)}/>`)}
     ${row(icon('M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-2 2V11.5a9.5 9.5 0 0 1 19 0Z'), 'Send feedback', 'A bug, an idea, something you’d love Ken to do. It goes straight to the people who make Ken.',
       html`<button class="btn sm light" onClick=${() => openReport?.()}>Write</button>`)}
   </div>
@@ -3072,8 +3081,93 @@ const keep = (key, value) => { try { localStorage.setItem('ken-cache:' + key, JS
 STORED_VIDEO = !!cached('library-on');
 // On a phone-width screen with agents, Ken opens on the list of chats: go there before anything is drawn.
 if ((cached('chats') || []).length > 1 && (location.hash === '' || location.hash === '#/') && matchMedia('(max-width: 760px)').matches) location.replace('#/chats');
+// The Ken stick: a small button-and-speaker device that talks to this computer. Plugged into this Mac by USB, the app
+// offers to set it up; this is that one window. The engine does the work (stick_setup.py) and says where it is.
+const StickPicture = () => html`<svg class="stick-picture" viewBox="0 0 220 212" role="img" aria-label="The stick, with the small button low on its left side marked">
+  <rect x="76" y="14" width="92" height="184" rx="16" fill="var(--card)" stroke="var(--ink)" stroke-width="2.5"/>
+  <rect x="91" y="30" width="62" height="96" rx="6" fill="var(--well)" stroke="var(--line-strong)" stroke-width="1.5"/>
+  <rect x="100" y="140" width="44" height="34" rx="9" fill="none" stroke="var(--line-strong)" stroke-width="2"/>
+  <rect x="112" y="198" width="20" height="6" rx="2" fill="var(--line-strong)"/>
+  <rect x="68" y="150" width="9" height="24" rx="3.5" fill="var(--recording)"/>
+  <circle class="stick-ring" cx="72" cy="162" r="17" fill="none" stroke="var(--recording)" stroke-width="2"/>
+  <path d="M14 162h32m-9-7l9 7-9 7" fill="none" stroke="var(--recording)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+function StickSetup({ stick, onClose }) {
+  const step = stick.setup?.step || 'idle', st = stick.setup || {};
+  const [name, setName] = useState(''), [password, setPassword] = useState(''), [error, setError] = useState(''), [sent, setSent] = useState(false);
+  const act = (json) => { setError(''); setSent(true); return api('/api/stick', { json }).catch((e) => setError(e.message)).finally(() => setSent(false)); };
+  useEffect(() => { if (step === 'wifi' && !name) setName(st.name || st.names?.[0] || ''); }, [step]);
+  const join = () => name.trim() && !sent && act({ do: 'wifi', name: name.trim(), password });
+  const later = () => { api('/api/stick', { json: { do: 'later' } }).catch(() => {}); onClose(); };  // stop asking about this stick until it's plugged in again
+  const working = (text, more) => html`<div class="stick-working"><span class="stick-dot"/><p>${text}</p></div>${more}`;
+  const body = step === 'hold' ? html`<${StickPicture}/>
+      <p class="stick-lead">${st.again ? 'It isn’t ready yet. Hold the small button a little longer, about two seconds, until the green light blinks.' : 'One thing to do by hand: hold the small button low on the stick’s left side until its green light blinks, then let go.'}</p>
+      <div class="row np-actions"><button class="btn ghost" onClick=${later}>Not now</button><button class="btn primary" disabled=${sent} onClick=${() => act({ do: 'setup' })}>It’s blinking</button></div>`
+    : step === 'writing' ? working(st.percent ? 'Putting Ken on your stick…' : 'Looking at your stick…', html`${st.percent > 0 && html`<div class="stick-bar"><i style=${`width:${st.percent}%`}/></div>`}<p class="np-note">About half a minute. Keep it plugged in.</p>`)
+    : step === 'starting' ? working('Starting your stick…', st.press && html`<p class="np-note">If its screen stays dark, press the small side button once.</p>`)
+    : step === 'wifi' ? html`<p class="stick-lead">${st.problem || 'Which Wi-Fi should your stick use? Pick the one this computer is on.'}</p>
+      <label class="np-label">Wi-Fi name<input class="np-input" list="stick-wifi" value=${name} autocomplete="off" spellcheck="false" onInput=${(e) => setName(e.target.value)}/></label>
+      <datalist id="stick-wifi">${(st.names || []).map((n) => html`<option value=${n}/>`)}</datalist>
+      <label class="np-label">Password<input class="np-input" type="password" autofocus value=${password} autocomplete="off" onInput=${(e) => setPassword(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && join()}/></label>
+      <p class="np-note">The password goes to your stick and nowhere else. Ken doesn’t keep it.</p>
+      <div class="row np-actions"><button class="btn ghost" onClick=${later}>Not now</button><button class="btn primary" disabled=${sent || !name.trim()} onClick=${join}>Connect</button></div>`
+    : step === 'joining' ? working(st.name ? `Joining ${st.name}…` : 'Connecting your stick to this computer…', html`<p class="np-note">Up to half a minute. Keep it plugged in.</p>`)
+    : step === 'done' ? html`<p class="stick-lead">Your stick is ready. Unplug it, hold the big button, talk, and let go. Ken answers out loud, and it’s all in your chat.</p>
+      <p class="np-note">It works wherever it’s on the same Wi-Fi as this computer, while Ken is running.</p>
+      <div class="row np-actions"><button class="btn primary" onClick=${onClose}>Done</button></div>`
+    : step === 'failed' ? html`<p class="stick-lead">${st.problem}</p>
+      <div class="row np-actions"><button class="btn ghost" onClick=${later}>Close</button><button class="btn primary" disabled=${sent} onClick=${() => act({ do: 'setup' })}>Try again</button></div>`
+    : working('Looking at your stick…');
+  return html`<${Modal} title="Set up your stick" className="stick-setup" closeX onClose=${onClose}>${body}${error && html`<p class="connect-error" role="alert">${error}</p>`}<//>`;
+}
+// In Settings → Tools, once a stick is set up: that it is, when it was last heard from, and the way to remove it.
+function StickRow({ toast }) {
+  const [stick, setStick] = useState(null);
+  useEffect(() => { api('/api/stick').then(setStick).catch(() => {}); }, []);
+  if (!stick?.paired) return '';
+  const seen = stick.heard_from?.at, ago = seen ? Math.max(0, Math.round((Date.now() / 1000 - seen) / 60)) : null;
+  const text = stick.problem || (seen ? `Heard from ${ago < 1 ? 'just now' : ago < 60 ? `${ago} min ago` : 'a while ago'}${stick.heard_from.battery >= 0 ? ` · battery ${stick.heard_from.battery}%` : ''}` : 'Set up. Hold its button and talk.');
+  return html`<div class="conn stick-row"><div class="conn-row"><span class="conn-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="3"/><rect x="10" y="14" width="4" height="4" rx="1"/></svg></span>
+    <div class="conn-text"><b>Ken stick</b><span>${text}</span></div>
+    <div class="conn-right"><button class="text-action" onClick=${() => confirm('Remove the stick from this computer? It stops working until you set it up again.') && api('/api/stick', { json: { do: 'forget' } }).then((r) => { setStick(r); toast('Stick removed.'); }).catch((e) => toast(e.message))}>Remove</button></div></div></div>`;
+}
+
+// The Ken phone app using this Mac's Ken instead of one in the cloud (phone_door.py). Off until switched on here. A phone
+// gets in by pairing once with a code from this screen; the list shows every paired phone, each with Remove.
+function PhoneAppRow({ toast }) {
+  const [door, setDoor] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  useEffect(() => {
+    api('/api/phone-door').then(setDoor).catch(() => {});
+    const live = (e) => setDoor(e.detail);
+    window.addEventListener('ken-phone-door', live);
+    return () => window.removeEventListener('ken-phone-door', live);
+  }, []);
+  if (!door || !('on' in door)) return '';
+  const ask = (json, done) => { setBusy(true); setError(''); return api('/api/phone-door', { json }).then((r) => { setDoor(r); done && done(r); }).catch((e) => setError(e.message)).finally(() => setBusy(false)); };
+  const when = (at) => { const min = Math.max(0, Math.round((Date.now() / 1000 - at) / 60)); return min < 2 ? 'just now' : min < 60 ? `${min} min ago` : min < 48 * 60 ? `${Math.round(min / 60)} h ago` : `${Math.round(min / 1440)} days ago`; };
+  const turn = (on) => on ? ask({ do: 'on' }, (r) => r.problem ? null : toast('On. Now pair your phone.'))
+    : (!door.phones.length || confirm('Turn this off? Every paired phone is removed and has to be paired again.')) && ask({ do: 'off' }, () => toast('Off. No phone can reach this Mac.'));
+  const text = door.problem || (door.listening ? 'On. Only phones you pair here get in, through your own Tailscale network, never the open internet.'
+    : 'Use the Ken app on your phone with the Ken on this Mac, instead of one in the cloud. Needs Tailscale on this Mac and on the phone.');
+  return html`<div class="conn phone-app"><div class="conn-row"><span class="conn-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18.5h2"/></svg></span>
+    <div class="conn-text"><b>Ken app on your phone</b><span>${text}</span>${error && html`<span class="phone-app-error">${error}</span>`}</div>
+    <div class="conn-right"><input class="job-switch" type="checkbox" role="switch" aria-label="Let the Ken phone app use this Mac" checked=${door.on} disabled=${busy} onChange=${(e) => turn(e.target.checked)}/></div></div>
+    ${door.listening && html`<div class="conn-list phone-app-list">
+      ${door.phones.map((p) => html`<div class="phone-app-phone" key=${p.id}><span><b>${p.name}</b><i>Paired ${when(p.paired)} · last used ${when(p.seen)}</i></span>
+        <button class="text-action" disabled=${busy} onClick=${() => confirm(`Remove ${p.name}? It is cut off at once and has to be paired again.`) && ask({ do: 'remove', id: p.id }, () => toast(`${p.name} removed.`))}>Remove</button></div>`)}
+      <div class="phone-app-actions"><button class="btn sm" disabled=${busy} onClick=${() => ask({ do: 'pair' })}>Pair a phone</button>
+        ${door.phones.length > 1 && html`<button class="text-action" disabled=${busy} onClick=${() => confirm('Remove every phone?') && ask({ do: 'remove-all' }, () => toast('Every phone removed.'))}>Remove all</button>`}</div></div>`}
+    ${door.pairing && html`<${Modal} title="Pair a phone" className="phone-app-pair" closeX onClose=${() => ask({ do: 'cancel' })}>
+      <p class="np-help">Scan this with your phone's camera. Or in the Ken app: Settings → Account → Ken runs on → My Mac, and type the address and code. The phone needs Tailscale switched on.</p>
+      ${door.pairing.qr && html`<div class="tg-qr" dangerouslySetInnerHTML=${{ __html: door.pairing.qr }}></div>`}
+      <dl class="phone-app-code"><dt>Address</dt><dd>${door.address}</dd><dt>Code</dt><dd class="code">${door.pairing.code}</dd></dl>
+      <p class="np-note">The code works once and for 10 minutes. Only show it to a phone that is yours.</p><//>`}</div>`;
+}
+
 function App() {
   const [route, setRoute] = useState(parseHash());
+  const [stick, setStick] = useState(null), [stickOpen, setStickOpen] = useState(false);  // the Ken stick on this Mac's USB (StickSetup)
+  useEffect(() => { api('/api/stick').then((r) => r && 'usb' in r && setStick(r)).catch(() => {}); }, []);
   const [today, setToday] = useState(null);
   const [chat, setChat] = useState(() => { const pid = parseHash().pid || 'home', c = cached('chat:' + pid); return c && c.pid === pid ? { ...c, cached: true, busy: false } : null; });
   useEffect(() => { if (chat && !chat.cached) keep('chat:' + chat.pid, { pid: chat.pid, name: chat.name, cleared_at: chat.cleared_at, messages: chat.messages.slice(-CACHE_MESSAGES) }); }, [chat]);
@@ -3307,6 +3401,8 @@ function App() {
         const ev = JSON.parse(e.data), project = ev.project;
         if (ev.type === 'ping') return;
         if (ev.type === 'hello') { if (rev === null) rev = ev.rev; else if (ev.rev !== rev) location.reload(); return; }
+        if (ev.type === 'stick') { setStick(ev); return; }
+        if (ev.type === 'phone-door') { window.dispatchEvent(new window.CustomEvent('ken-phone-door', { detail: ev })); return; }
         if (ev.type === 'ken.power') { setMeta((m) => ({ ...m, off: !ev.on })); return; }
         if (ev.type === 'coffee') { setAwake(ev.awake); window.kenDesktop?.coffeeChanged?.(); return; }
         if (ev.type === 'chat.runtime') { if(project===pidRef.current)loadModel(); return; }
@@ -3489,6 +3585,9 @@ function App() {
       const more = addMoreUrl(meta.usage, low[0].label), plans = HOSTED ? '/account/plans' : meta.usage.manage_url || meta.account_url;
       return html`<div class="update-ready plan-low" role="status"><span>${meta.usage.note || `Running low: ${low.map((l) => `${l.label.startsWith('Ken ') ? l.label : l.label.toLowerCase()}, ${l.left} left`).join('; ')}.`}</span>
         ${more && html`<a class="btn primary sm" href=${more}>Add $10</a>`}${plans && html`<a class="text-action" href=${plans}>${more ? 'See plans' : 'See options'}</a>`}</div>`; })()}
+    ${stick && !stickOpen && (stick.new || !['idle', 'done'].includes(stick.setup?.step)) && html`<div class="update-ready stick-found" role="status"><span>${stick.setup?.step && stick.setup.step !== 'idle' ? 'Setting up your stick…' : 'A Ken stick is plugged in. Set it up to talk to Ken through it?'}</span>
+      <button class="btn primary sm" onClick=${() => { setStickOpen(true); if (['idle', 'failed'].includes(stick.setup?.step || 'idle')) api('/api/stick', { json: { do: 'setup' } }).catch((e) => toast(e.message)); }}>${stick.setup?.step && stick.setup.step !== 'idle' ? 'Show' : 'Set up'}</button>
+      ${(!stick.setup?.step || stick.setup.step === 'idle') && html`<button class="text-action" onClick=${() => api('/api/stick', { json: { do: 'later' } }).catch(() => {})}>Not now</button>`}</div>`}
     <${Safe} where="main">${meta.off ? html`<${KenOff} toast=${toast}/>` : setup && setup.ask_ai ? html`<${FirstThink} usage=${meta.usage} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onConnected=${(r) => { accountConnected(r); load(); }} onCredits=${(r) => { setSetup(r); loadModel(); load(); }}/>` : setup && !setup.connected ? html`<${FirstConnect} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onDone=${accountConnected}/>` : setup && model && !brainConnected ? html`<div class="brain-connect"><p class="np-help">Choose Claude or ChatGPT at the top. You can connect both in Settings.</p><${Connect} key=${model.backend} backend=${model.backend} onDone=${accountConnected}/></div>` : route.brain ? html`<${About} key=${pid} page pid=${pid} onPreview=${setPreview} openRun=${setRunId}/>` : html`<${ChatPage} emoji=${current?.emoji} seenTs=${opened.current.ts} voiceSetup=${setup?.voice} key=${pid + ':' + (chat && chat.pid === pid ? chat.cleared_at || 0 : 0)} pid=${pid} chat=${visibleChat} data=${today} files=${library.filter((f) => f.project === pid)} stream=${stream[pid]} activity=${activity[pid]} voice=${meta.voice && (!setup || setup.voice.state === 'ready')} toast=${toast} onPreview=${setPreview} draft=${pid === 'home' ? draft : null} onDraftUsed=${() => setDraft(null)} openRun=${setRunId} projects=${projects} onSend=${send} onVoice=${sendVoice} choices=${choices} onChoice=${(text)=>{setChoices(null);command(text).catch((e)=>toast(e.message));}} loadError=${loadError} onReload=${load} onAIAccounts=${()=>openSettings('claude')} onConnect=${(backend)=>openSettings('connect-' + backend)} usage=${meta.usage} libraryOn=${libraryOn} onTalk=${pid === 'home' && talk?.available ? () => setTalking(true) : null}/>`}<//>`}
   </main>
     ${docFile && html`<${Safe} where="DocViewer"><${DocViewer} file=${docFile} onClose=${() => setDocFile(null)}/><//>`}
@@ -3502,6 +3601,7 @@ function App() {
     ${projectDialog?.kind==='clear' && html`<${Safe} where="ClearChat"><${ClearChat} project=${projectDialog.project} clearing=${clearing} onClose=${()=>setProjectDialog(null)} onClear=${async()=>{const id=projectDialog.project.id;setProjectDialog(null);await clearThread(id);}}/><//>`}
     ${projectDialog?.kind==='remove' && html`<${Safe} where="RemoveProject"><${RemoveProject} project=${projectDialog.project} onClose=${()=>setProjectDialog(null)} onDone=${()=>{const gone=projectDialog.project.id;setProjectDialog(null);refreshChats();if(gone===pid)location.hash='#/';}}/><//>`}
     ${newProject && html`<${Safe} where="NewAgent"><${NewAgent} setup=${setup} onClose=${()=>setNewProject(false)} onCreated=${(p)=>{setNewProject(false);api('/api/chats', { list: true }).then(setChats).catch(()=>{});location.hash='#/p/'+p.id;}}/><//>`}
+    ${stick && stickOpen && html`<${Safe} where="StickSetup"><${StickSetup} stick=${stick} onClose=${() => setStickOpen(false)}/><//>`}
     ${reporting && html`<${Safe} where="ReportProblem"><${ReportProblem} onClose=${() => setReporting(false)}/><//>`}
     ${toastMsg && html`<div class="toast" role="status">${toastMsg}${toastAction && html` · <button class="toast-action" onClick=${() => { setToastMsg(''); toastAction.run(); }}>${toastAction.label}</button>`}</div>`}
   </div>`;

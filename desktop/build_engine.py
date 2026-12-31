@@ -63,5 +63,8 @@ subprocess.run([
     *gpu_voice,
     *data('web', 'web'), *data('SOUL.template.md'), *data('jobs.default.json'),
     *data('skills', 'skills'), *data('video/kit', 'video/kit'), *data('data', 'data'),
+    # The Ken stick (stick.py, stick_setup.py): its program, and the tool that writes it over USB, which loads its
+    # helper programs for each chip from data files and picks how to open a port by name.
+    *data('device/program', 'device/program'), '--collect-data', 'esptool', '--collect-submodules', 'serial',
     str(root / 'launch.py'),
 ], check=True, cwd=root)

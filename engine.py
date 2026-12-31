@@ -35,7 +35,8 @@ log = logging.getLogger("ken")
 
 HOME = "home"  # the conversation with Ken itself
 WHERE = {"app": "written in the Ken app on this computer", "telegram": "written on their phone (Telegram)",
-         "voice": "said out loud on a voice call, passed on by your voice side, which speaks your answer back to them: keep it short and speakable"}
+         "voice": "said out loud on a voice call, passed on by your voice side, which speaks your answer back to them: keep it short and speakable",
+         "stick": "said out loud into their Ken stick (a small device with a button, a tiny screen and a speaker, which reads your answer back to them): answer in one or two short plain sentences, no lists, links or markdown"}
 # An agent's picture: the emoji it picks for itself as it sets up ("emoji" in agent.json). Until then, or for one
 # made before this, a guess from its name and brief; no match, and the apps show its first letter.
 EMOJI_GUESSES = [
@@ -415,6 +416,16 @@ async def guarded(session, work: Awaitable, meter: dict):
 
 
 BUILTIN_TOOLS = ("browser", "email", "calendar")
+# Added to a background job's instructions where it has two browsers (Engine.job_tools).
+JOB_BROWSER = (
+    "BROWSER IN THIS JOB (this replaces what BROWSER says above about which browser the tools drive): the `browser` "
+    "tools drive Ken's own Chrome, a hidden one of its own that is not signed in to anything of theirs and starts "
+    "empty each time. Use it for everything that only needs a browser: testing, scraping, reading the web. Their "
+    "selected browser, signed in to their accounts, is available through `their_chrome` even when it isn't Chrome. "
+    "Use those tools only when the brief needs their accounts. Follow the selected browser's instructions above "
+    "and close the pages you opened when you finish. If a site blocks Ken's own Chrome, say so in your report rather "
+    "than moving the work into theirs."
+)
 
 
 def link_dir(link: Path, target: Path) -> None:
@@ -784,6 +795,7 @@ class Engine:
         self.agent_base: Callable[[], str] = lambda: ""
         # The built-in tools ("browser", "email", "calendar") an agent may be given: MCP servers, and their prompt.
         self.tools: Callable[[set, str], dict] = lambda only, backend: {}
+        self.own_browser = None  # -> how a job reaches Ken's own Chrome, where there is one beside theirs (job_tools)
         self.tools_prompt: Callable[[set], str] = lambda only: ""
         # What's new in their Library since a time (epoch s), in a line for the turn's notes; '' when nothing or it's off (bot.py).
         self.library_since: Callable[[float], str] = lambda since: ""
@@ -1471,6 +1483,9 @@ class Engine:
             '"model" with a cheaper one from your list of available models; leave it out for anything that needs judgement. '
             'When the job belongs to one of their projects, add "for_project" with its folder name: the job then reads that '
             "project's page first and keeps its files there. "
+            + ("A job has a hidden Chrome of Ken's own for testing, scraping and reading the web, and uses their "
+               "selected browser only for what needs their signed-in accounts: when a job needs those, say so in the brief. "
+               if self.own_browser else "") +
             "When it finishes, its report comes back to you as a message; tell them the result "
             "then. As many run at once as this computer's memory has room for, and the rest wait their turn. A job runs as long as it keeps getting somewhere: it is stopped only when it stalls, goes in circles or uses up its budget. Running jobs are "
             f'listed in the line at the top of each message, with how long each has run and its latest steps; to stop one, write {{"type": "stop", "run": "<id>"}} there '
@@ -1596,16 +1611,23 @@ class Engine:
         if generation != self.browser_generation and "browser" in self.tools_config(pid)["use"]:
             raise _BrowserChanged()
 
-    def _session_tools(self, pid: str):
+    def _session_tools(self, pid: str, *, job: bool = False):
         # A runtime can reconnect long after creating the session. Never give
         # an old task the new browser URL, even if it switches away and back.
         generation = self.browser_generation
 
         def tools():
             self._check_browser(pid, generation)
-            return self.agent_tools(pid)
+            return self.job_tools(pid) if job else self.agent_tools(pid)
 
         return tools
+
+    def job_tools(self, pid: str) -> dict:
+        """A background job's tools: where Ken has a Chrome of its own (their own computer), that one is `browser`
+        and their selected browser keeps the existing `their_chrome` tool name."""
+        tools = self.agent_tools(pid)
+        own = self.own_browser() if self.own_browser and "browser" in tools else None
+        return {**tools, "browser": own, "their_chrome": tools["browser"]} if own else tools
 
     def sync_skills(self) -> None:
         try:
@@ -3571,6 +3593,8 @@ class Engine:
                     note += (f' This job is part of their project "{project["name"]}", in {project["path"]}: read its '
                              f"{PROJECT_PAGE} before anything else, save what you make in that folder, and when you finish "
                              "update the page (where things stand, what is waiting), keeping it to one page.")
+            if "their_chrome" in self.job_tools(pid):
+                note += " " + JOB_BROWSER
             brief = run["prompt"]
             if resuming:
                 brief = self._resume_header(rid, run, cwd) + "\n\n" + brief
@@ -3582,7 +3606,7 @@ class Engine:
                 resume=resume,
                 system=lambda: self.system(pid) + note,
                 model_fn=model,
-                mcp_fn=self._session_tools(pid),
+                mcp_fn=self._session_tools(pid, job=True),
                 env_fn=lambda: self._session_env(pid, job=True),
             )
             session = new()
