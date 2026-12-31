@@ -209,7 +209,7 @@ from codex_brain import CodexBrain
 from engine import CREDIT_MODELS, HOME, OTHER_SKILLS, Engine, first_contact_prompt, prepare_skills
 from usage import Usage
 from web import DOWNLOADS, UPLOADS, WebApp, share_download, use_ai
-from connections import Connections
+from connections import BROWSERS, Connections, browser_installed, browser_profile
 from onboarding import (Onboarding, CodexOnboarding, BrainOnboarding, drop_env, included_ai_in_use, included_ai_key,
                         included_ai_model, own_claude, save_env, use_included_ai, voice_installed)
 from ken_mcp import SharedServer, external_server, media_server
@@ -269,12 +269,17 @@ SHARED_MCP: dict[str, dict] = {}  # name -> how a chat reaches a server every ch
 
 
 def browser_mcp() -> dict:
-    """The user's own Chrome, through Google's Chrome DevTools MCP server.
-
-    The Mac app ships the server and its own Node (KEN_NODE, KEN_BROWSER_MCP); a
-    terminal install uses Node from PATH. Without Node, Ken has no browser tools.
-    Chats share one server through the app server, so Chrome asks to allow Ken once."""
-    return {"browser": SHARED_MCP["browser"]} if "browser" in SHARED_MCP else browser_command()
+    """Chats share one connection through the app server so the browser asks for access once."""
+    if "browser" in SHARED_MCP:
+        return {"browser": SHARED_MCP["browser"]}
+    config = browser_command()
+    browser = config.get("browser")
+    if browser and "--autoConnect" in browser["args"]:
+        # Without the HTTP app, run the same per-call listener check over stdio.
+        proxy = external_server("browser", KEN_HOME)
+        proxy["args"].extend([CONNECTIONS.browser(), browser["command"], *browser["args"]])
+        config["browser"] = {**proxy, "env": browser["env"]}
+    return config
 
 
 def browser_folders() -> list[str]:
@@ -297,20 +302,23 @@ def browser_folders() -> list[str]:
 def press_allow() -> int:
     """Click Allow on Chrome's "Allow remote debugging?" box, on a Mac that lets Ken press buttons (chrome_allow.py)."""
     import chrome_allow
-    from connections import chrome_profile
+    from connections import browser_listening
 
     try:
-        port = int((chrome_profile() / "DevToolsActivePort").read_text().split()[0])
+        port = int((browser_profile("chrome") / "DevToolsActivePort").read_text().split()[0])
     except (OSError, ValueError, IndexError):
         return 0
-    return chrome_allow.click_allow(chrome_allow.listener(port))
+    pid = chrome_allow.listener(port)
+    if not pid or not browser_listening("chrome") or chrome_allow.listener(port) != pid or CONNECTIONS.browser() != "chrome":
+        return 0
+    return chrome_allow.click_allow(pid)
 
 
 def their_chrome(args: list) -> dict:
     """How the shared server is run when it drives their own Chrome: under a keeper, so a restart of Ken is not a
     new connection (Chrome asks "Allow remote debugging?" for each one), and with Allow clicked for them on a Mac
     where Ken may (KEN_CHROME_ALLOW=0 in .env leaves the box to them)."""
-    if "--autoConnect" not in args:
+    if "--autoConnect" not in args or CONNECTIONS.browser() != "chrome":
         return {}
     return {"keep": KEN_HOME, "allow": press_allow if sys.platform == "darwin" and os.environ.get("KEN_CHROME_ALLOW") != "0" else None}
 
@@ -321,18 +329,17 @@ OWN_BROWSER_REST = 10 * 60  # Ken's own Chrome is closed when no job has used it
 def own_browser_command() -> dict:
     """Ken's own Chrome for background jobs on their computer: started by the browser server itself, hidden, with
     an empty profile that is thrown away. So testing and scraping stay out of their Chrome. {} where their Chrome
-    isn't what `browser` is (a computer in the cloud already has only Ken's own)."""
-    theirs = browser_command().get("browser")
-    if not theirs or "--autoConnect" not in theirs["args"] or os.environ.get("KEN_JOB_BROWSER") == "theirs":
+    isn't what `browser` is (a computer in the cloud already has only Ken's own), and where they chose another
+    browser and have no Chrome: the server can only start a Chrome, so there a job uses their browser."""
+    if os.environ.get("KEN_PLATFORM") or os.environ.get("KEN_JOB_BROWSER") == "theirs":
         return {}
-    return {**theirs, "args": [a if a != "--autoConnect" else "--headless" for a in theirs["args"]] + ["--isolated"]}
+    if CONNECTIONS.browser() != "chrome" and not browser_installed("chrome"):
+        return {}
+    # Never inherit the signed-in browser's userDataDir or Safari adapter.
+    return devtools_command(["--headless", "--isolated"]).get("browser", {})
 
 
 def browser_command() -> dict:
-    import shutil
-
-    env = {"CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1", "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"}
-    args = ["--autoConnect"]
     if os.environ.get("KEN_PLATFORM"):
         # A computer in the cloud has no Chrome of theirs: Ken's own headless Chromium, if this plan has one.
         chromium = os.environ.get("KEN_CHROMIUM", "")
@@ -340,6 +347,21 @@ def browser_command() -> dict:
             return {}
         args = ["--headless", "--isolated", f"--executablePath={chromium}", "--chromeArg=--no-sandbox",
                 "--chromeArg=--disable-dev-shm-usage"]
+    else:
+        key = CONNECTIONS.browser()
+        if key == "safari":
+            return {"browser": external_server("safari", KEN_HOME)}
+        # Chrome is found by the server itself, with the options it has always had: the keeper holding the one
+        # allowed connection is known by them (browser_keeper.identity), so changing them would end it and
+        # Chrome would ask everyone to allow Ken again.
+        args = ["--autoConnect"] + ([] if key == "chrome" else [f"--userDataDir={browser_profile(key)}"])
+    return devtools_command(args)
+
+
+def devtools_command(args: list[str]) -> dict:
+    import shutil
+
+    env = {"CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1", "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"}
     args += [f"--workspace={folder}" for folder in browser_folders()]
     node, script = os.environ.get("KEN_NODE"), os.environ.get("KEN_BROWSER_MCP")
     if node and script and Path(script).exists():
@@ -465,15 +487,14 @@ def video_prompt() -> str:
 
 
 BROWSER_PROMPT = (
-    "BROWSER: the `browser` tools drive the user's own Chrome, signed in to their accounts: open a "
-    "new tab for your work (don't take over theirs), read pages, click, type, take screenshots. Use it "
+    "BROWSER: the `browser` tools drive the user's own {name}, signed in to their accounts: "
+    "{abilities} Use it "
     "for anything that needs a website, a login or a form, including posting to their social accounts. "
     "Before you post, send, buy, or change an account setting, show them exactly what you'll do and wait "
-    "for a yes. If the browser tools can't reach Chrome, it isn't connected. Tell them in one line: Settings → Tools → Chrome → Connect, then switch on “Allow remote "
-    "debugging” in the Chrome page that opens. Say you'll carry on once it's connected. "
-    "Reach their Chrome only through these tools, never with a script, Playwright or Puppeteer of your own (its "
-    "debugging port, its DevToolsActivePort file): Chrome shows them an “Allow remote debugging?” box for every new "
-    "connection, and the tools share one. A script that needs a browser starts its own Chrome with its own profile folder."
+    "for a yes. If the tools can't reach {name}, ask them to go to Settings → Tools → Browser, "
+    "choose {name} and click Connect. {setup} Say you'll carry on once it's connected. "
+    "Reach their {name} only through these shared tools, never with a script, Playwright or Puppeteer of your own. "
+    "A script that needs a browser starts its own with an isolated profile."
 )
 
 # Email and calendars; connecting or disconnecting reopens sessions so they get the right tools.
@@ -1183,7 +1204,7 @@ def where_facts() -> dict:
         "app": kind != "server",  # the Ken app (on this computer, or in their browser for one in the cloud)
         "mac_app": kind == "mac" and bool(os.environ.get("KEN_APP_VERSION")),
         "keep_awake": kind == "mac",  # coffee: only a Mac can be kept awake (coffee())
-        "browser": ("theirs" if own else "own") if browser_mcp() else "",  # their Chrome, or Ken's own headless one
+        "browser": ("theirs" if own else "own") if browser_mcp() else "",  # their browser, or Ken's own headless one
         "telegram": bool(ALLOWED_USER_ID),
         "voice": voice_available(),
     }
@@ -1219,7 +1240,7 @@ def where_you_are(f: dict | None = None) -> str:
         app = ("The Ken app, in their web browser, has" if kind == "cloud" else "The Ken app on this computer has")
         settings = ("Plan (what's left of it), AI (their own Claude or ChatGPT, or Ken AI credits), Apps (Gmail, "
                     "Calendar and more), Phone (Telegram) and Account" if kind == "cloud" else
-                    "AI accounts (connect Claude, Codex, or both), Tools (Chrome, email and calendar plus any tool you "
+                    "AI accounts (connect Claude, Codex, or both), Tools (browser, email and calendar plus any tool you "
                     "add), Phone and Privacy")
         phone = ("Ken on your phone is Telegram" if kind == "cloud" else "Ken on your phone is their own Telegram bot")
         lines.append(
@@ -1266,8 +1287,15 @@ def where_you_are(f: dict | None = None) -> str:
 
 
 def browser_prompt() -> str:
-    """Their own Chrome on their computer; Ken's own browser on a computer in the cloud."""
-    return {"theirs": BROWSER_PROMPT, "own": HEADLESS_BROWSER_PROMPT}.get(where_facts()["browser"], "")
+    kind = where_facts()["browser"]
+    if kind != "theirs":
+        return HEADLESS_BROWSER_PROMPT if kind == "own" else ""
+    key = CONNECTIONS.browser()
+    if key == "safari":
+        return BROWSER_PROMPT.format(name="Safari", abilities="Open a new window for your work, read pages, click and fill forms. "
+                                     "Use new_page for cross-site links. Redirect-based sign-in and screenshots are unavailable.", setup="Follow the Safari permission steps there.")
+    return BROWSER_PROMPT.format(name=BROWSERS[key]["name"], abilities="Open a new tab for your work (don't take over theirs), "
+                                 "read pages, click, type, take screenshots.", setup="Switch on “Allow remote debugging” there.")
 
 
 def agent_tools_prompt(only) -> str:
@@ -2936,13 +2964,34 @@ async def brain_connected(backend=None) -> None:
     await asyncio.gather(*(refresh_models_file(backend=name) for name in ([backend] if backend else BRAINS)))
 
 
+async def share_browser(web_app: WebApp, origin: str) -> None:
+    """Retire the old URL too. A task in progress must never switch accounts mid-action."""
+    initial = not hasattr(web_app, "browser_route")
+    old = web_app.shared.pop(getattr(web_app, "browser_route", ""), None)
+    web_app.browser_route = ""
+    SHARED_MCP.pop("browser", None)
+    if browser := browser_command().get("browser"):
+        route = web_app.browser_route = "browser-" + secrets.token_hex(8)
+        key = CONNECTIONS.browser() if "--autoConnect" in browser["args"] else ""
+        web_app.shared[route] = SharedServer(browser["command"], browser["args"], browser.get("env"),
+                                            browser_key=key, **their_chrome(browser["args"]))
+        SHARED_MCP["browser"] = {"type": "http", "url": f"{origin}/mcp/{route}",
+                                 "headers": {"Authorization": f"Bearer {web_app.token}"}}
+    if initial:
+        ENGINE.chat_tools.clear()
+    else:
+        ENGINE.browser_changed()
+    if old:
+        await old.close(retire=True)
+
+
 async def reach_chrome(server: SharedServer, wait: float = 180) -> None:
     """At start: take up the connection to their Chrome that the keeper held while Ken was away. When there is none
     (the computer or Chrome has just started) and Ken can click Allow itself, connect now rather than at the first
     browser call: after a restart a Mac that signs in by itself is unlocked for a few minutes, the one time the
     box can be clicked with nobody there."""
     import chrome_allow
-    from connections import chrome_connected
+    from connections import browser_listening
 
     try:
         if await server.ready(start=False) or not server.allow or not os.environ.get("KEN_APP_VERSION"):
@@ -2950,7 +2999,9 @@ async def reach_chrome(server: SharedServer, wait: float = 180) -> None:
         if not await asyncio.to_thread(chrome_allow.allowed):
             return
         for _ in range(int(wait / 3)):  # Chrome may still be starting
-            if await asyncio.to_thread(chrome_connected):
+            if server.closed or CONNECTIONS.browser() != "chrome":
+                return
+            if await asyncio.to_thread(browser_listening, "chrome"):
                 await server.handle({"jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": {"name": "list_pages", "arguments": {}}})
                 return
             await asyncio.sleep(3)
@@ -2977,6 +3028,10 @@ async def start_engine() -> WebApp | None:
     old = load_sessions().get(str(ALLOWED_USER_ID))
     if old and not ENGINE.kv_get(f"session:{HOME}"):
         ENGINE.kv_set(f"session:{HOME}", old)  # keep the conversation from before the app existed
+    # Overdue jobs can resume while account setup is still waiting. Use the
+    # isolated server directly until the shared HTTP route is available.
+    own = own_browser_command()
+    ENGINE.own_browser = (lambda: own) if own else None
     ENGINE.start()
     try:
         migrate_jobs()
@@ -2996,8 +3051,7 @@ async def start_engine() -> WebApp | None:
     ACCOUNTS = setup
     ENGINE.forget_dead_claude = setup.providers["claude"].forget_if_dead
     use_signed_in_account()
-    browser, own = browser_command().get("browser"), own_browser_command()
-    shared = {"browser": SharedServer(browser["command"], browser["args"], browser.get("env"), **their_chrome(browser["args"]))} if browser else {}
+    shared = {}
     if own:
         shared["own_browser"] = SharedServer(own["command"], own["args"], own.get("env"), idle=OWN_BROWSER_REST)
     web_app = WebApp(ENGINE, KEN_HOME, RUNNING_REV, transcribe if voice_available() else None, COMMANDS, setup, CONNECTIONS, (list_jobs, set_job), PHONE, (privacy_status, set_privacy), shared, apply_onboarding)
@@ -3027,9 +3081,17 @@ async def start_engine() -> WebApp | None:
                 SHARED_MCP[name] = {"type": "http", "url": f"http://{local}:{port}/mcp/{name}",
                                     "headers": {"Authorization": f"Bearer {web_app.token}"}}
             if "own_browser" in shared:
-                ENGINE.own_browser = lambda: SHARED_MCP["own_browser"]
-            if browser and their_chrome(browser["args"]):
-                APP_TASKS.add(asyncio.create_task(reach_chrome(shared["browser"])))
+                # Asked each time: after a switch to a browser that leaves Ken no Chrome to start, a job uses theirs.
+                ENGINE.own_browser = lambda: SHARED_MCP["own_browser"] if own_browser_command() else None
+
+            async def switch_browser():
+                await share_browser(web_app, f"http://{local}:{port}")
+
+            CONNECTIONS.on_browser_change = switch_browser
+            await switch_browser()
+            server = web_app.shared.get(web_app.browser_route)
+            if server and server.keep:
+                APP_TASKS.add(asyncio.create_task(reach_chrome(server)))
             return web_app
         except OSError as e:
             if attempt == 14:

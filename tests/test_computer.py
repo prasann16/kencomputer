@@ -265,6 +265,31 @@ def test_frameworks_load_without_access():
     mac._load()
 
 
+async def test_browser_change_revokes_mac_and_preserves_send_now_boundary(engine, desktop, monkeypatch):
+    from unittest.mock import AsyncMock
+    from engine import _BrowserChanged
+
+    desktop = install(engine)
+    session = engine._chat_session("home")
+    engine.plugins.begin("Use Notes", "claude")
+    turn = desktop.turn
+    session.busy = True
+    engine._turn_browsers["home"] = previous = engine.browser_generation
+    engine.browser_changed()
+    assert turn.stopped and desktop.turn is None
+    with pytest.raises(_BrowserChanged):
+        session.mcp_fn()
+
+    engine.queued["home"] = [1]
+    monkeypatch.setattr(session, "interrupt", AsyncMock())
+    assert await engine.send_now("home")
+    session.interrupt.assert_awaited_once()
+    assert engine._cut_short["home"] == previous != engine.browser_generation
+    session.busy = False
+    assert "ken_plugin_computer" in engine._chat_session("home").mcp_fn()
+    await asyncio.gather(*engine._bg)
+
+
 async def test_plugin_lifecycle(engine, desktop, aiohttp_client):
     app, client = await signed_in(engine, aiohttp_client)
     url = "/api/plugins/computer"
@@ -290,6 +315,8 @@ async def test_plugin_lifecycle(engine, desktop, aiohttp_client):
     turn = server.plugin.turn
     updated = await (await client.put(url, json={"option": "freefall"})).json()
     assert updated[0]["installed"] == "freefall" and turn.stopped and not server.active
+    assert session.mcp_fn()["ken_plugin_computer"] == server.config  # reconnect cannot get the new key
+    assert session.mcp_fn()["ken_plugin_computer"] != engine.plugins.servers()["ken_plugin_computer"]
     restored = ken_plugins.Plugins(engine.kv_get, engine.kv_set)
     restored.connect("http://127.0.0.1", app.token)
     assert restored.installed["computer"].plugin.driver == "freefall"

@@ -31,7 +31,7 @@ import launch  # noqa: E402
 # What an update carries: the engine's modules and everything they read from beside themselves. Not launch.py (the
 # part of the app an update can't change), and nothing that is built per Mac (runtimes.json, ffmpeg).
 FOLDERS = ("web", "skills", "video/kit", "device/program")
-FILES = ("SOUL.template.md", "jobs.default.json")
+FILES = ("SOUL.template.md", "jobs.default.json", "data/browsers.json")
 NOT_MODULES = {"launch.py", "winrun.py"}
 # The oldest app that still takes updates, read from a real build (desktop/app_base.py): its Python, its libraries
 # and every module it can import. An update is made for that app, so it runs on every app since. What the engine
