@@ -117,3 +117,38 @@ Repository secrets the release workflow needs:
 ```sh
 tests/check.sh
 ```
+
+## Engine updates: beta and stable
+
+Between app builds, Ken's engine and pages update by themselves (`launch.py`, `engine_updates.py`): a small signed package the installed app fetches, tries out and starts at a quiet moment. There are two tracks.
+
+- **Beta**: every change that reaches main and passes its tests, published within minutes by the Engine update workflow.
+- **Stable**: what every app follows unless its owner turned on **Settings → Beta updates**. It moves only by hand.
+
+An app runs the version its track names, so the two commands below are all there is. Nothing is built or signed by them: stable is a small file that names one of beta's packages.
+
+```
+python desktop/engine_track.py show       # what beta and stable name now
+python desktop/engine_track.py everyone   # push to everyone: stable gets the exact version beta has
+python desktop/engine_track.py undo       # stable goes back to the version before the last push
+```
+
+Apps look once an hour, so either reaches every Mac within the hour (plus the wait for a quiet moment). The undo goes one step back; after it there is nothing more to undo until the next push. The same three are on **Actions → Engine update → Run workflow**. Apps from before this (0.1.39 and its first engine updates) only move forward: they take the next version pushed to everyone, and can be undone from then on.
+
+### What travels with an engine update, and what needs an app build
+
+An engine update is made for the oldest app still out there, and so runs on every app since. `desktop/app-base.json` is that app, read from the real build (0.1.39): its Python, its libraries, every module it can import. When a package is made (`desktop/engine_package.py`), whatever the engine now needs beyond that goes inside it, in `libs/`:
+
+- **A new library** added to `requirements.in` / `requirements.txt`, with the libraries it needs in turn, as long as it is plain Python (esptool and pyserial for the Ken stick were the first).
+- **A module of Python itself the app was built without.** A build only packs the modules it saw imported (0.1.39 has no `wave`).
+
+The engine finds them after everything the app has, so an app that already has a library uses its own. Each app proves it before switching: the try-out it gives every update imports what was brought, and an update that fails it is dropped there and the version before keeps running.
+
+An app build is needed only for:
+
+- **The window itself**: `desktop/main.cjs`, `desktop/preload.cjs`, the launcher (`launch.py`), signing. Engine updates keep reaching older windows meanwhile, so a page that uses something new in the window has to cope when it isn't there.
+- **A library with a compiled part**, new or as a new piece of Python: it would have to be built and signed for both kinds of Mac.
+- **A newer version of a library the app already has**: the app keeps the version it was built with. Say what the engine needs with a floor in `requirements.in` (`aiohttp>=3.14`); the weekly version bumps don't count.
+- A new Python, or new versions of Claude Code and Codex (`runtimes.json` is made per build).
+
+For the second and third, no package is made and the workflow fails naming what couldn't travel, instead of sending apps something they can't run. Then make the build that has it, read it into the base (`desktop/app_base.py`, with `--new`), and release it: apps older than that build stay on their last update until they install it.

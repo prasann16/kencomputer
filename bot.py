@@ -7,7 +7,14 @@ is just plumbing. https://kencomputer.dev
 
 from __future__ import annotations
 
+import os
 import sys
+
+# An engine update brings the libraries the app it runs in was built without, in libs/ beside this file
+# (desktop/engine_package.py). Last on the path: what the app has itself is always the copy that's used.
+_libs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "libs")
+if os.path.isdir(_libs) and _libs not in sys.path:
+    sys.path.append(_libs)
 
 if "--ken-mcp" in sys.argv[1:]:
     from ken_mcp import main as mcp_main
@@ -141,6 +148,10 @@ if sys.argv[1:2] == ["--apps"]:  # hosted Ken: which apps are connected, and one
 if sys.argv[1:2] == ["--apps-file"]:  # hosted Ken: a file here, ready for an apps tool that takes one (apps.py)
     import apps
     raise SystemExit(apps.file_main(sys.argv[2:]))
+
+if sys.argv[1:2] == ["--esptool"]:  # the tool that puts the Ken stick's program on it, run by Ken's own Python (stick_setup.py)
+    import esptool
+    raise SystemExit(esptool.main(sys.argv[2:]))
 
 if sys.argv[1:2] == ["--held"]:  # a chat's command, run so that a long one carries on by itself (held.py, brains.held_hooks)
     import held
@@ -1358,6 +1369,13 @@ def split_chunks(text: str, limit: int = TELEGRAM_MAX) -> list[str]:
     return chunks
 
 
+async def reply_long(msg, text: str, **first) -> None:
+    """A plain reply of any length: Telegram refuses a message over 4,096 characters, so a long one goes out as
+    several, cut between lines. `first` (the quote) goes with the first message only."""
+    for i, chunk in enumerate(split_chunks(text)):
+        await msg.reply_text(chunk, **(first if i == 0 else {}))
+
+
 def quoting(message_id: int | None) -> dict:
     """Send kwargs that quote one message, still sending if it was deleted meanwhile."""
     if not message_id:
@@ -1977,7 +1995,7 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not text:
         await msg.reply_text("🎙️ Couldn't make out any speech in that one.")
         return
-    await msg.reply_text(f"🎙️ “{text}”", do_quote=True, allow_sending_without_reply=True)
+    await reply_long(msg, f"🎙️ “{text}”", do_quote=True, allow_sending_without_reply=True)
     log_history("you", f"[sent voice note: {kept.name}]")
     await handle_prompt(update, voice_prompt(text, kept), reply_context(msg), said=text, files=[kept.name])
 
@@ -2050,7 +2068,7 @@ async def cmd_stop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     elif jobs:  # nothing in the chat: /stop means the work in the background
         for run in jobs:
             asyncio.create_task(ENGINE.stop_run(run["id"], by="you"))
-        await update.effective_message.reply_text("🛑 Stopping " + ", ".join(r["title"] for r in jobs) + ".")
+        await reply_long(update.effective_message, "🛑 Stopping " + ", ".join(r["title"] for r in jobs) + ".")
     else:
         await update.effective_message.reply_text("Nothing is running.")
 
@@ -2963,6 +2981,12 @@ async def start_engine() -> WebApp | None:
     if os.environ.get("KEN_NOTIFY_URL"):
         task = asyncio.create_task(notify_app(web_app))
         APP_TASKS.add(task)
+    if sys.platform == "darwin":  # the Ken stick: set up over this Mac's USB, then it talks to this Mac over Wi-Fi
+        import stick
+        import stick_setup
+        door = stick.Stick(ENGINE, KEN_HOME, transcribe if voice_available() else None, lambda: web_app._brain_connected(HOME))
+        web_app.stick = stick_setup.Setup(door, lambda: ENGINE.broadcast("stick", None, **web_app.stick.view()))
+        APP_TASKS.add(asyncio.create_task(web_app.stick.watch()))
     host, port = os.environ.get("KEN_WEB_HOST", "127.0.0.1"), int(os.environ.get("KEN_WEB_PORT", "7777"))
     # After a restart the old process may hold the port for a moment; wait for it.
     for attempt in range(15):
@@ -3168,7 +3192,9 @@ async def on_approval_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def refresh_models_file(app=None, *, backend="claude") -> None:
     """Fetch the selected backend's model list; leave it on disk
-    for the assistant to read when asked about switching."""
+    for the assistant to read when asked about switching. A fetch that fails changes nothing: the list on disk stays
+    as it is until the next normal check (the runtime's own list is shorter and misses the newest models, so it only
+    fills in when there is no list at all)."""
     try:
         if backend == "codex":
             from codex_brain import codex_client
@@ -3207,8 +3233,8 @@ async def refresh_models_file(app=None, *, backend="claude") -> None:
         models_file(backend).write_text("\n".join(models) + "\n")
         log.info("refreshed model list (%d models)", len(models))
     except Exception as e:
-        log.warning("model list refresh failed: %s", e)
-        if backend == "claude" and not os.environ.get("ANTHROPIC_API_KEY"):
+        log.warning("%s model list refresh failed: %s", backend, e)
+        if backend == "claude" and not os.environ.get("ANTHROPIC_API_KEY") and not available_models(backend):
             try:
                 from brains import claude_models
                 models = await claude_models()
@@ -3344,23 +3370,19 @@ async def model_choices(backend):
         return list(CREDIT_MODELS)
     if ACCOUNTS is not None and backend not in usable_brains():
         return []
-    # The list comes from the account's own /v1/models; refresh it daily as models change, and at once when the AI
-    # login changes (Ken AI credits list two models; their own Claude lists every model it offers).
+    # The list comes from the account's own /v1/models. Ken checks it once a day, and at once when the AI login changes
+    # (Ken AI credits list two models; their own Claude lists every model it offers). The stamp file says which login
+    # was last checked, and its age says when. A check that fails still counts as that day's check: the list stays as
+    # it is and nothing is asked again until the next day or login, however often the menu opens.
     path = models_file(backend)
     stamp, login = path.with_name(path.name + ".from"), models_login(backend)
     try:
-        listed_for = stamp.read_text().strip()
+        checked, listed_for = stamp.stat().st_mtime, stamp.read_text().strip()
     except OSError:
-        listed_for = ""
-    before = path.stat().st_mtime if path.exists() else 0
-    stale = not before or time.time() - before > 86400
-    if stale or not available_models(backend) or listed_for != login:
-        def seen():  # the list file as it is now; Windows' clock can give a rewrite the same timestamp
-            return (path.stat().st_mtime_ns, path.read_bytes()) if path.exists() else None
-        was = seen()
+        checked, listed_for = 0, ""
+    if time.time() - checked > 86400 or listed_for != login:
+        stamp.write_text(login + "\n")  # before asking, so two menus opening together make one request
         await refresh_models_file(backend=backend)
-        if path.exists() and seen() != was:  # only a list that came back is marked as this login's
-            stamp.write_text(login + "\n")
     return available_models(backend)
 
 
@@ -3403,8 +3425,11 @@ async def model(arg: str = "") -> dict:
                     "choices": [], "current": ""}
         return {"reply": "On Ken AI credits Ken picks the model for you. For other models, connect your own Claude or ChatGPT in Settings.",
                 "choices": [], "current": ""}
+    current = active_model(backend)
+    if current and current not in models:  # the one in use is always shown, even when the account's list lacks it
+        models = [current, *models]
     if not want:
-        return {"reply": f"Model — current: {active_model(backend) or 'default'}", "choices": models, "current": active_model(backend)}
+        return {"reply": f"Model — current: {current or 'default'}", "choices": models, "current": current}
     match = next((m for m in models if m == want), None) or next((m for m in models if want in m), None)
     if not match:
         return {"reply": f"No model matching “{want}”."}
@@ -3425,17 +3450,13 @@ async def cmd_usage(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.effective_message.reply_text((await usage())["reply"])
 
 
-TODO_SHOWN = 40  # to-dos in one phone message; the rest are counted
-
-
 def todo_text() -> str:
-    """/todo: their open to-dos as plain lines (no table, no Markdown: it is read on a phone)."""
+    """/todo: every open to-do as a plain line (no table, no Markdown: it is read on a phone). A long list goes out as
+    several messages (reply_long), so nothing is left off."""
     lines = ENGINE.todo_lines()
     if not lines:
         return "Nothing on your to-do list. Tell me what you have to do and I'll keep it here."
-    more = len(lines) - TODO_SHOWN
-    return "\n".join([f"To do ({len(lines)}):", *(f"• {ln}" for ln in lines[:TODO_SHOWN]),
-                      *([f"and {more} more."] if more > 0 else [])])
+    return "\n".join([f"To do ({len(lines)}):", *(f"• {ln}" for ln in lines)])
 
 
 def _run_for(run: dict, now: float) -> str:
@@ -3461,17 +3482,17 @@ def jobs_text() -> str:
              (("Running now", running), ("Waiting to start", waiting), ("Paused at a usage limit", paused)) if rows]
     if not parts:
         return "Nothing is running in the background right now."
-    return "\n\n".join("\n".join(p) for p in parts)[:3900]
+    return "\n\n".join("\n".join(p) for p in parts)
 
 
 async def cmd_todo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if authorized(update):
-        await update.effective_message.reply_text(todo_text())
+        await reply_long(update.effective_message, todo_text())
 
 
 async def cmd_jobs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if authorized(update):
-        await update.effective_message.reply_text(jobs_text())
+        await reply_long(update.effective_message, jobs_text())
 
 
 async def cmd_coffee(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

@@ -35,7 +35,8 @@ log = logging.getLogger("ken")
 
 HOME = "home"  # the conversation with Ken itself
 WHERE = {"app": "written in the Ken app on this computer", "telegram": "written on their phone (Telegram)",
-         "voice": "said out loud on a voice call, passed on by your voice side, which speaks your answer back to them: keep it short and speakable"}
+         "voice": "said out loud on a voice call, passed on by your voice side, which speaks your answer back to them: keep it short and speakable",
+         "stick": "said out loud into their Ken stick (a small device with a button, a tiny screen and a speaker, which reads your answer back to them): answer in one or two short plain sentences, no lists, links or markdown"}
 # An agent's picture: the emoji it picks for itself as it sets up ("emoji" in agent.json). Until then, or for one
 # made before this, a guess from its name and brief; no match, and the apps show its first letter.
 EMOJI_GUESSES = [
