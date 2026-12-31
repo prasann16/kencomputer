@@ -742,7 +742,13 @@ class WebApp:
         if sys.platform != "darwin":
             return _json({"error": "This Ken has no voice for the stick."}, 501)
         import stick
-        sounds = [await stick.speak(sentence) for sentence in stick.to_say(text)]
+        room = asyncio.Semaphore(4)  # the sentences are made side by side (the voice takes about a second each)
+
+        async def one(sentence: str) -> bytes:
+            async with room:
+                return await stick.speak(sentence)
+
+        sounds = await asyncio.gather(*map(one, stick.to_say(text)))
         return _json({"rate": stick.RATE, "pieces": [base64.b64encode(pcm).decode() for pcm in sounds if pcm]})
 
     async def voice_remember(self, request):
