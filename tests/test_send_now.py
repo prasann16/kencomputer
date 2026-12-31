@@ -73,6 +73,23 @@ async def test_send_now_stops_the_reply_and_the_message_gets_its_own_turn(engine
     assert "stopped part-way" not in engine.brain.asks[2]["prompt"]
 
 
+async def test_send_now_after_browser_switch_does_not_continue_old_work(engine, monkeypatch):  # noqa: F811
+    engine._reply_aside = not_aside
+    with monkeypatch.context() as patch:
+        patch.setattr(engine.brain, "session", lambda **kw: Long(engine.brain, kw["cwd"], kw["system"], kw.get("resume")))
+        first = asyncio.create_task(engine.send_message(HOME, "build the site"))
+        await until(lambda: HOME in engine.chats and engine.chats[HOME].busy)
+    engine.browser_changed()
+    second = asyncio.create_task(engine.send_message(HOME, "read the new page", steer=True))
+    await until(lambda: engine.queued.get(HOME))
+    assert await engine.send_now(HOME)
+    await asyncio.wait_for(asyncio.gather(first, second), 2)
+    prompt = engine.brain.asks[1]["prompt"]
+    assert "read the new page" in prompt and "Do not resume the earlier work" in prompt
+    assert "carry on with it" not in prompt
+    assert HOME not in engine._cut_short
+
+
 async def test_doing_nothing_leaves_the_reply_alone(engine, monkeypatch):  # noqa: F811
     monkeypatch.setattr(engine.brain, "session", lambda **kw: Long(engine.brain, kw["cwd"], kw["system"], kw.get("resume")))
     engine._reply_aside = not_aside

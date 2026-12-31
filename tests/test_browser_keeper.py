@@ -67,7 +67,7 @@ async def test_a_restarted_engine_finds_the_same_server_so_chrome_is_not_asked_a
         first = engine(tmp_path, starts)
         said = (await asyncio.wait_for(first.handle(call(1)), 20))["result"]["content"][0]["text"]
         keeper = browser_keeper._note(tmp_path)["pid"]
-        first.proc.terminate()  # the engine stops (an update, a restart): only its end of the socket closes
+        await first.close()  # the engine stops (an update, a restart): only its end of the socket closes
 
         second = engine(tmp_path, starts)
         assert await asyncio.wait_for(second.ready(start=False), 20)  # taken up at start, before any call
@@ -81,6 +81,37 @@ async def test_a_restarted_engine_finds_the_same_server_so_chrome_is_not_asked_a
             break
         await asyncio.sleep(0.05)
     assert not alive(keeper) and not alive(int(said.split()[1]))  # told to stop, it takes the server with it
+
+
+async def test_switching_browsers_retires_keeper_and_pending_calls(tmp_path):
+    server = engine(tmp_path, tmp_path / "starts")
+    try:
+        await server.ready()
+        pid = int((tmp_path / "starts").read_text())
+        pending = asyncio.create_task(server.handle(call(1, wait=10)))
+        await asyncio.sleep(0.1)
+        assert not pending.done()
+        await asyncio.wait_for(server.close(retire=True), 8)
+        assert "error" in await pending
+        assert not alive(pid) and not browser_keeper.note_file(tmp_path).exists()
+        assert "error" in await server.handle(call(2))
+    finally:
+        await stop_keeper(tmp_path)
+
+
+async def test_switch_before_startup_reconnect_retires_detached_keeper(tmp_path):
+    starts = tmp_path / "starts"
+    first = engine(tmp_path, starts)
+    try:
+        await first.ready()
+        pid = int(starts.read_text())
+        await first.close()
+        second = engine(tmp_path, starts)
+        await asyncio.wait_for(second.close(retire=True), 8)
+        assert not alive(pid) and not browser_keeper.note_file(tmp_path).exists()
+        assert starts.read_text().split() == [str(pid)]
+    finally:
+        await stop_keeper(tmp_path)
 
 
 async def test_an_answer_meant_for_the_last_engine_is_not_taken_for_this_ones(tmp_path):

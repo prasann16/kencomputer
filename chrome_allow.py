@@ -102,9 +102,9 @@ class _Tree:
 def listener(port: int) -> int:
     """The process listening on a local port (the Chrome Ken connects to), 0 when it can't be told."""
     try:
-        out = subprocess.run(["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+        out = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN", "-t"],
                              capture_output=True, text=True, timeout=5).stdout.split()
-        return int(out[0]) if out else 0
+        return int(out[0]) if len(out) == 1 else 0
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return 0
 

@@ -132,7 +132,7 @@ async def keep(home: Path, path: str, ident: str, argv: list, alone: float = ALO
         except (OSError, ValueError):
             pass
         finally:
-            if engine is writer:
+            if engine is writer and not done.is_set():
                 engine, left = None, time.monotonic()
                 writer.close()
 
@@ -161,8 +161,6 @@ async def keep(home: Path, path: str, ident: str, argv: list, alone: float = ALO
     if _note(home).get("pid") == os.getpid():
         note.unlink(missing_ok=True)
     listener.close()
-    if engine is not None:
-        engine.close()
     try:
         os.unlink(path)
     except OSError:
@@ -173,6 +171,9 @@ async def keep(home: Path, path: str, ident: str, argv: list, alone: float = ALO
             await asyncio.wait_for(server.wait(), 5)
         except asyncio.TimeoutError:
             server.kill()
+            await server.wait()
+    if engine is not None:
+        engine.close()  # acknowledge STOP only once the old server has exited
 
 
 def main() -> None:

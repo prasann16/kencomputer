@@ -4,6 +4,8 @@ import asyncio
 import sys
 import textwrap
 
+import pytest
+
 import chrome_allow
 import engine as engine_mod
 import ken_mcp
@@ -40,11 +42,16 @@ async def test_a_job_gets_kens_own_chrome_and_theirs_under_another_name(engine):
     engine.own_browser = lambda: {"is": "own"}
     tools = engine.job_tools("home")
     assert tools["browser"] == {"is": "own"} and tools["their_chrome"] == {"is": "browser"}
+    job_session = engine._session_tools("home", job=True)
+    assert job_session() == tools
     assert engine.agent_tools("home")["browser"] == {"is": "browser"}  # the chat itself keeps their Chrome
     assert "their_chrome" in engine_mod.JOB_BROWSER and "A job has a hidden Chrome" in engine.system("home")
     engine.create_agent("Reader")
     (engine.agents_dir / "reader/tools.json").write_text('{"use": ["email"]}')
     assert "their_chrome" not in engine.job_tools("reader") and "browser" not in engine.job_tools("reader")
+    engine.browser_changed()
+    with pytest.raises(engine_mod._BrowserChanged):
+        job_session()
 
 
 def test_kens_own_chrome_is_hidden_empty_and_only_beside_theirs(monkeypatch, tmp_path):
@@ -57,6 +64,7 @@ def test_kens_own_chrome_is_hidden_empty_and_only_beside_theirs(monkeypatch, tmp
     theirs, own = bot.browser_command()["browser"], bot.own_browser_command()
     assert "--autoConnect" in theirs["args"]
     assert "--autoConnect" not in own["args"] and "--headless" in own["args"] and "--isolated" in own["args"]
+    assert not any(a.startswith("--userDataDir") for a in own["args"])
     assert [a for a in own["args"] if a.startswith("--workspace=")] == [a for a in theirs["args"] if a.startswith("--workspace=")]
     kept = bot.their_chrome(theirs["args"])
     assert kept["keep"] == bot.KEN_HOME and bot.their_chrome(own["args"]) == {}  # only their Chrome needs keeping
@@ -121,6 +129,7 @@ async def test_only_the_installed_app_goes_to_their_chrome_unasked(monkeypatch):
     import connections
 
     class Server:
+        closed = False
         allow, calls, kept = staticmethod(lambda: 0), [], None
 
         async def ready(self, start=True):
@@ -130,7 +139,7 @@ async def test_only_the_installed_app_goes_to_their_chrome_unasked(monkeypatch):
             self.calls.append(msg["params"]["name"])
 
     monkeypatch.setattr(chrome_allow, "allowed", lambda: True)
-    monkeypatch.setattr(connections, "chrome_connected", lambda: True)
+    monkeypatch.setattr(connections, "browser_listening", lambda key: key == "chrome")
     monkeypatch.delenv("KEN_APP_VERSION", raising=False)
     server = Server()
     await bot.reach_chrome(server)  # a checkout, a test
