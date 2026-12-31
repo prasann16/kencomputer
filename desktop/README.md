@@ -139,7 +139,7 @@ python desktop/engine_track.py release    # take the hold off
 
 **Hold.** `hold` keeps what beta has now, and everything before it, off stable. It lasts until `release` (then it goes at the next hourly look, if its three days are over) or until a newer version lands on beta, which is not held and goes three days after it landed. An `undo` holds too, so the version just taken back is not sent out again an hour later.
 
-Apps look once an hour, so a move reaches every Mac within the hour (plus the wait for a quiet moment). The undo goes one step back; after it there is nothing more to undo until the next push. All of these are also on **Actions → Engine update → Run workflow**. Apps from before the tracks (0.1.39 and its first engine updates) only move forward: they take the next version that reaches stable, and can be undone from then on.
+Apps look once an hour, so a move reaches every Mac within the hour (plus the wait for a quiet moment). Hosted Ken (a computer in the cloud, `deploy/agent37`) follows the same two tracks from the same two files: it checks out the commit its track names (`hosted_track.py`), looking when it starts and when it has been quiet for two minutes, so a move to stable, a push or an undo reaches it within minutes. It follows stable unless `~/.ken/engine/track` on that computer says `beta`. The undo goes one step back; after it there is nothing more to undo until the next push. All of these are also on **Actions → Engine update → Run workflow**. Apps from before the tracks (0.1.39 and its first engine updates) only move forward: they take the next version that reaches stable, and can be undone from then on.
 
 ### What travels with an engine update, and what needs an app build
 

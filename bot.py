@@ -16,6 +16,15 @@ _libs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "libs")
 if os.path.isdir(_libs) and _libs not in sys.path:
     sys.path.append(_libs)
 
+# Hosted Ken, as it starts: be on the version this computer's track names (hosted_track.py). Before anything else is
+# loaded, so a version that can't start still moves when its track is pointed at another one (the undo).
+if __name__ == "__main__" and len(sys.argv) == 1 and not getattr(sys, "frozen", False):
+    try:
+        import hosted_track
+        hosted_track.at_start()  # exits when it moved the checkout: the supervisor starts that version
+    except Exception:  # never a reason not to start
+        pass
+
 if "--ken-mcp" in sys.argv[1:]:
     from ken_mcp import main as mcp_main
     mcp_main()
@@ -192,6 +201,7 @@ from dotenv import load_dotenv
 
 import crash
 import engine_updates
+import hosted_track
 import runtimes
 
 from brains import ClaudeBrain
@@ -1617,40 +1627,53 @@ def update_would_cut_in() -> bool:
 
 async def update_when_quiet(app_dir: Path) -> None:
     """Hosted Ken: its computer sleeps after 5 minutes without requests, and waking resumes it exactly as it was, so
-    it would never start fresh to pick up a new version (ken-supervise pulls only when Ken starts). So once nobody has
-    used it for 2 minutes (no page open, nothing running, no message coming in), it looks for a new version and, when
-    the engine changed, exits: ken-supervise pulls and starts the new one before the computer goes to sleep. Nobody is
-    ever cut off, and the next visit finds the newest Ken."""
+    it would never start fresh to pick up a new version. So once nobody has used it for 2 minutes (no page open,
+    nothing running, no message coming in), it looks at the version its track names (hosted_track.py: stable unless
+    this computer follows beta) and, when the engine differs, moves to it and exits: ken-supervise starts it before the
+    computer goes to sleep. Nobody is ever cut off. A checkout on a branch someone is trying follows that branch."""
     global RUNNING_REV
     import web as web_module
 
     quiet = lambda: web_module.quiet_seconds() >= QUIET_BEFORE_UPDATE and not restart_would_cut_in()
+    tracked = hosted_track.following(app_dir)
+
+    async def git(*args: str) -> tuple[int, str]:
+        proc = await asyncio.create_subprocess_exec(
+            "git", "-C", str(app_dir), *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(), 60)
+        return proc.returncode, out.decode().strip()
+
+    async def wanted() -> str:
+        if tracked:
+            rev = await asyncio.to_thread(hosted_track.named, KEN_HOME)
+            return rev if rev and rev != RUNNING_REV and await asyncio.to_thread(hosted_track.has, app_dir, rev) else ""
+        await git("fetch", "-q")
+        return (await git("rev-parse", "@{u}"))[1]
+
+    async def take(rev: str) -> bool:
+        if tracked:
+            return await asyncio.to_thread(hosted_track.move, app_dir, rev)
+        return (await git("pull", "--ff-only", "-q"))[0] == 0
+
     checked = 0.0
     while True:
         await asyncio.sleep(QUIET_CHECK_EVERY)
         try:
+            if engine_updates.LOOK_NOW:  # this computer was just put on the other track
+                engine_updates.LOOK_NOW, checked = False, 0.0
             if not quiet() or (checked and time.monotonic() - checked < 600):
                 continue
             checked = time.monotonic()
-            fetch = await asyncio.create_subprocess_exec(
-                "git", "-C", str(app_dir), "fetch", "-q", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-            await asyncio.wait_for(fetch.communicate(), 60)
-            head = await asyncio.create_subprocess_exec(
-                "git", "-C", str(app_dir), "rev-parse", "@{u}", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-            out, _ = await head.communicate()
-            newest = out.decode().strip()
+            newest = await wanted()
             if not newest or newest == RUNNING_REV:
                 continue
             if not await engine_changed(app_dir, RUNNING_REV, newest):  # only screens or docs: no restart needed
-                pull = await asyncio.create_subprocess_exec(
-                    "git", "-C", str(app_dir), "pull", "--ff-only", "-q", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-                await pull.communicate()
-                if pull.returncode == 0:
+                if await take(newest):
                     RUNNING_REV = newest
                 continue
-            if quiet():
+            if quiet() and (not tracked or await take(newest)):
                 log.info("quiet: updating %s -> %s (restarting)", RUNNING_REV[:8], newest[:8])
-                os._exit(0)  # ken-supervise pulls the new version and starts it
+                os._exit(0)  # ken-supervise starts the new version (and, on a branch, pulls it first)
         except Exception as e:
             log.warning("update check failed: %r", e)
 
