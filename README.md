@@ -52,6 +52,8 @@ curl -fsSL https://kencomputer.dev/install | bash
 - **Your tools.** Chrome (your signed-in browser), email and calendar connect in
   Settings → Tools. Anything with a CLI, an API or an MCP server, Ken can set up itself;
   [recipes](recipes/) cover the fiddly sign-ins.
+- **Optional plugins.** Add Computer Use on Mac to let Claude or ChatGPT through Codex
+  see screenshots, click, scroll, type and use keyboard shortcuts in the main chat.
 - **Claude and ChatGPT, side by side.** Connect either or both, and pick the AI and model
   for each chat from the menu at the top.
 - **Agents.** Ask Ken to give an ongoing job its own agent ("run my newsletter"), with its
@@ -67,6 +69,47 @@ curl -fsSL https://kencomputer.dev/install | bash
 - A Mac (Apple Silicon or Intel) for the app, or macOS/Linux with `git` for the terminal install
 - A Claude subscription (Pro or Max) or a paid ChatGPT plan
 - Telegram, only if you want Ken on your phone
+
+## Plugins on Mac
+
+Open **Settings → Plugins** to see the tools bundled with Ken and what each can access.
+Plugins are off until you add them. Your choices are saved on this Mac.
+
+### Computer Use
+
+Choose **Built-in** or **Freefall** on the Computer Use card, then click **Add to Ken**.
+Hide private windows and notifications first. Try asking “Use my Mac to start a new note
+in Notes.” You can switch options on the same card or click **Remove** to revoke access.
+The first screen request in a reply asks for approval on the Mac, even if you asked from
+your phone. Approval lasts for that reply or 15 minutes, whichever ends first. Stop the
+reply in Ken to end access sooner. Scheduled jobs and separate agents don't get this tool.
+With a plugin installed, a correction that needs the busy main chat queues for a fresh
+reply and ends current plugin access. Choose **Send now** to interrupt the reply and
+handle the correction immediately. Use **Stop** to interrupt without sending a message.
+
+- **Built-in** is the default. Keep the Mac unlocked and the app on the main display.
+  Allow Accessibility and Screen Recording for the process macOS names in System
+  Settings → Privacy & Security. You may need to restart Ken and ask again after each
+  permission. Leave the pointer in the main display's top-left corner to stop further input.
+  Ken skips keyboard input if it can't locate focus on the main display.
+- **Freefall** uses a running [Freefall for Mac](https://github.com/walidboulanouar/freefall/releases/tag/v0.6.0).
+  Finish setup in Freefall and connect one app to its local brain. Choose Background or
+  approve Drive there. Dry Run and Guide allow viewing only. Ken uses Freefall's shared
+  view and sends one command at a time through its safety checks. Press Esc twice in
+  Freefall to interrupt it and stop the reply in Ken. If Freefall disconnects, Ken stops.
+
+Both drivers require a US or ABC keyboard layout for shortcuts with letters, digits or
+punctuation. On other layouts, ask Ken to use menus. Normal text uses Unicode.
+If the screen changes significantly before an action, Ken asks the AI to check again.
+Pause videos or animations if they keep interrupting the task.
+
+Each screen request and each input can send a screenshot to your selected AI. This can
+include your entire main display. Screenshots may be retained in the AI session.
+Freefall's own capture, permissions and configured services also apply when you select it.
+These controls govern Ken's computer-use tools. Ken still has the terminal access below.
+Set `KEN_COMPUTER_USE=0` before starting the engine to disable the plugin and hide its listing.
+Source installs need PyAV and NumPy for screen comparisons. Ken hides the listing when
+either dependency is missing.
 
 ## Privacy and security, honestly
 

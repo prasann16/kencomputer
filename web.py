@@ -360,7 +360,7 @@ class WebApp:
                       "timezone": os.environ.get("TZ", ""), "account_url": os.environ.get("KEN_ACCOUNT_URL", ""),
                       "logout_url": logout_url(), "off": self.engine.is_off(),
                       # Agents (a chat per part of their life) in the sidebar: on for everyone
-                      "agents": True})
+                      "agents": True, "plugins": bool(self.engine.plugins.entries) and request.headers.get("x-ken-client") != "phone"})
 
     async def engine_update(self, request):
         """The Mac app: which engine update is running and what it changed (engine_updates.py). {} where there are none."""
@@ -436,6 +436,24 @@ class WebApp:
             log.exception("Connecting the brain failed")
             return _json({"error": "Something went wrong connecting. Click Connect to try again."}, 500)
         return _json({"error": "Nothing to do."}, 400)
+
+    async def plugins(self, request):
+        plugins = self.engine.plugins
+        if not plugins.entries or request.headers.get("x-ken-client") == "phone":
+            raise web.HTTPNotFound()
+        if request.method in ("PUT", "DELETE"):
+            option = None
+            if request.method == "PUT":
+                option = (await self._body(request)).get("option")
+                if not isinstance(option, str):
+                    return _json({"error": "Choose a plugin option."}, 400)
+            try:
+                plugins.change(request.match_info["name"], option)
+            except KeyError:
+                raise web.HTTPNotFound()
+            except ValueError as exc:
+                return _json({"error": str(exc)}, 400)
+        return _json(plugins.view())
 
     async def connections_status(self, request):
         return _json(self.connections.status() if self.connections else {})
@@ -1958,7 +1976,13 @@ class WebApp:
         return ws
 
     async def mcp(self, request: web.Request) -> web.Response:
-        server = self.shared.get(request.match_info["name"])
+        name = request.match_info["name"]
+        if request.match_info.route.name == "plugin-mcp":
+            server = self.engine.plugins.installed.get(name)
+            if server and not hmac.compare_digest(request.headers.get("X-Ken-Plugin", "").encode(), server.key.encode()):
+                return web.Response(status=403)
+        else:
+            server = self.shared.get(name)
         if server is None:
             return web.Response(status=404)
         if request.method != "POST":
@@ -1969,6 +1993,8 @@ class WebApp:
     # -------------------------------------------------------------- lifecycle
 
     async def shutdown(self, app):
+        if getattr(self.engine, "plugins", None):
+            self.engine.plugins.end()
         # An open app window must not hold engine shutdown until aiohttp's
         # request timeout expires. The frontend reconnects to the new engine.
         await asyncio.gather(*(ws.close(code=1001, message=b'Ken is restarting') for ws in list(self.websockets)), return_exceptions=True)
@@ -2096,6 +2122,10 @@ class WebApp:
         r.add_delete("/api/connections/{kind}", self.connections_change)
         r.add_post("/api/setup", self.setup_action)
         r.add_get("/api/events", self.events)
+        r.add_get("/api/plugins", self.plugins)
+        r.add_put("/api/plugins/{name}", self.plugins)
+        r.add_delete("/api/plugins/{name}", self.plugins)
+        r.add_route("*", "/mcp/plugins/{name}", self.mcp, name="plugin-mcp")
         r.add_route("*", "/mcp/{name}", self.mcp)
         r.add_get("/{name:.+}", self.static_file)
         return app
@@ -2104,4 +2134,6 @@ class WebApp:
         self.runner = web.AppRunner(self.build(), access_log=None)
         await self.runner.setup()
         await web.TCPSite(self.runner, host, port).start()
+        if not hosted_web() and host in ("127.0.0.1", "localhost"):
+            self.engine.plugins.connect(f"http://{host}:{port}", self.token)
         log.info("app on http://%s:%d (run `ken open` to sign in)", host, port)

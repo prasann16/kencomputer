@@ -2484,6 +2484,61 @@ function moveChoice(e) {
   choice.click();
 }
 
+// Plugin metadata is local. The catalog can offer options and describe access without running plugin code.
+function PluginCard({ item, saving, change }) {
+  const [choice, setChoice] = useState(item.options[0]?.[0] || 'default');
+  const selected = item.installed || choice;
+  const detail = item.options.find(([id]) => id === selected)?.[2];
+  const choose = (id) => {
+    if (selected === id || saving) return;
+    if (item.installed) change(item, id);
+    else setChoice(id);
+  };
+  return html`<article class="plugin-card" aria-label=${item.title}>
+    <div class="plugin-head">
+      <span class="plugin-icon"><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d=${item.icon}/></svg></span>
+      <h3>${item.title}</h3>
+      <button class=${item.installed ? 'btn sm' : 'btn sm primary'} disabled=${saving} onClick=${() => change(item, item.installed ? null : choice)}>${item.installed ? 'Remove' : 'Add to Ken'}</button>
+    </div>
+    <p>${item.description}</p>
+    <p class="plugin-access">${item.access}</p>
+    ${item.options.length > 0 && html`<div class="plugin-options">
+      <div class="segmented" role="radiogroup" aria-label=${item.title + ' options'} onKeyDown=${moveChoice}>
+        ${item.options.map(([id, label]) => html`<button role="radio" tabindex=${selected === id ? 0 : -1} aria-checked=${selected === id} aria-disabled=${saving} onClick=${() => choose(id)}>${label}</button>`)}
+      </div>
+      ${item.link.length > 0 && html`<a class="text-action" href=${item.link[1]} target="_blank" rel="noopener">${item.link[0]} ↗</a>`}
+    </div>`}
+    ${detail && html`<p class="plugin-access">${detail}</p>`}
+    ${item.installed && item.example && html`<p class="plugin-example">Try asking “${item.example}”</p>`}
+  </article>`;
+}
+
+function PluginCatalog({ toast }) {
+  const [items, setItems] = useState(null), [error, setError] = useState(''), [saving, setSaving] = useState(false);
+  const load = () => {
+    setError('');
+    api('/api/plugins', { list: true }).then(setItems).catch((e) => setError(e.message));
+  };
+  useEffect(load, []);
+  const change = async (item, option) => {
+    setSaving(true); setError('');
+    try {
+      const opts = option ? { method: 'PUT', json: { option } } : { method: 'DELETE' };
+      setItems(await api('/api/plugins/' + encodeURIComponent(item.id), { ...opts, list: true }));
+      toast(!option ? `${item.title} removed.` : item.installed ? `${item.title} updated.` : `${item.title} added to Ken.`);
+    } catch (e) { setError(e.message); }
+    finally { setSaving(false); }
+  };
+  return html`<p class="np-help">Add optional tools to Ken’s main chat. Changes apply to your next message. Removing a plugin stops its access immediately.</p>
+    ${error && html`<p class="connect-error" role="alert">${error} <button class="text-action" onClick=${load}>Retry</button></p>`}
+    ${!items && !error && html`<p class="np-note">Loading…</p>`}
+    ${items && [true, false].map((installed) => {
+      const group = items.filter((item) => !!item.installed === installed);
+      return group.length > 0 && html`<div class="plugin-group"><div class="plugin-label">${installed ? 'Installed' : 'Available'}</div>
+        ${group.map((item) => html`<${PluginCard} key=${item.id} item=${item} saving=${saving} change=${change}/>`)}</div>`;
+    })}`;
+}
+
 function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta = {}, tab }) {
   const overlay = usePageOverlay();
   const [offAsk, setOffAsk] = useState(false), [me, setMe] = useState(null);
@@ -2532,7 +2587,7 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
   // Ken's site: the AI and the plan are one tab, "Plan & AI" (what Ken runs on and how much is left are one question
   // when Ken stops). The Mac has no plan, so it keeps its AI tab. Old links (#/settings/ai, /claude, /connect-…) still land.
   const tabsList = HOSTED ? [['plan', 'Plan & AI'], ['apps', 'Apps'], ['phone', 'Phone'], ['account', 'Account']]
-    : [['claude', 'AI'], ['phone', 'Phone'], ['tools', 'Tools'], ['account', 'Account']];
+    : [['claude', 'AI'], ['phone', 'Phone'], ['tools', 'Tools'], ...(meta.plugins ? [['plugins', 'Plugins']] : []), ['account', 'Account']];
   const aiTab = HOSTED ? 'plan' : 'claude';
   const wanted = tab && (tab.startsWith('connect-') || tab === 'claude' || tab === 'plan') ? aiTab : ['privacy', 'appearance', 'general'].includes(tab) ? 'account' : tab;
   const current = wanted === 'feedback' ? 'account' : tabsList.some(([id]) => id === wanted) ? wanted : tabsList[0][0];
@@ -2583,6 +2638,7 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
   ${section('phone', 'Phone', HOSTED ? html`<${HostedPhone}/>`
     : html`<div class="phone-body"><p class="np-help">Text or talk to Ken from anywhere with Telegram. Same Ken, same chat.</p><${PhoneSteps} toast=${toast}/></div><${PhoneAppRow} toast=${toast}/>`)}
   ${section('tools', 'Tools', html`<p class="np-help">What Ken can use on this computer and online.</p>${tools instanceof Error ? html`<p class="np-note">${tools.message}</p>` : tools ? html`<${ToolList} switches=${false} tools=${tools} onAddTool=${onAddTool}/>` : html`<p class="np-note">Loading…</p>`}${!HOSTED && html`<${StickRow} toast=${toast}/>`}`)}
+  ${section('plugins', 'Plugins', html`<${PluginCatalog} toast=${toast}/>`)}
   ${section('account', 'Account', html`<div class="tool-list">
     ${me?.signedIn && row(icon('M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0'), me.name || 'Signed in', me.email,
       meta.logout_url && html`<a class="btn sm light" href=${meta.logout_url}>Sign out</a>`)}

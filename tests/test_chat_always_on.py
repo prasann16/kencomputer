@@ -257,6 +257,8 @@ async def open_chat(case: str, tmp_path: Path):
     site = aioweb.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
     port = site._server.sockets[0].getsockname()[1]
+    if case == "plugins":
+        ken.engine.plugins.connect(f"http://127.0.0.1:{port}", ken.app.token)
     session = aiohttp.ClientSession()
     chrome = Chrome()
 
@@ -363,6 +365,38 @@ async def test_settings_keyboard_and_narrow_layout(tmp_path):
                 assert await chrome.until("document.querySelector('#set-tools')?.textContent.includes('unavailable')", 3)
         await chrome.call("Input.dispatchKeyEvent", type="keyDown", key="Escape")
         assert await chrome.until("!document.querySelector('.settings-page')", 3)
+        assert not chrome.errors and not ken.reports
+    finally:
+        await close()
+
+
+async def test_plugin_catalog(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import ken_plugins
+
+    monkeypatch.setattr(ken_plugins, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.delenv("KEN_COMPUTER_USE", raising=False)
+    ken, chrome, close = await open_chat("plugins", tmp_path)
+    try:
+        assert await chrome.until(f"{MESSAGES} >= 12", 10)
+        await chrome.call("Emulation.setDeviceMetricsOverride", width=320, height=640, deviceScaleFactor=1, mobile=True)
+        await chrome.eval("location.hash = '#/settings'")
+        assert await chrome.until("!!document.querySelector('.sp-tabs')", 5)
+        await chrome.eval("[...document.querySelectorAll('.sp-tabs button')].find(b => b.textContent === 'Plugins').click()")
+        button = "document.querySelector('#set-plugins .plugin-head button')"
+        assert await chrome.until(f"{button}?.textContent.includes('Add to Ken')", 5)
+        assert not ken.engine.plugins.installed
+        await chrome.eval(f"{button}.click()")
+        assert await chrome.until(f"{button}?.textContent.includes('Remove')", 5)
+        assert ken.engine.plugins.installed["computer"].option == "builtin"
+        await chrome.eval("""[...document.querySelectorAll('#set-plugins [role=radio]')]
+                          .find(b => b.textContent === 'Freefall').click()""")
+        assert await chrome.until("document.querySelector('#set-plugins [aria-checked=true]')?.textContent === 'Freefall'", 5)
+        assert ken.engine.plugins.installed["computer"].option == "freefall"
+        assert await chrome.eval("['.sp-tabs', '.settings-page'].every(s => { const el = document.querySelector(s); return el.scrollWidth <= el.clientWidth; })")
+        await chrome.eval(f"{button}.click()")
+        assert await chrome.until(f"{button}?.textContent.includes('Add to Ken')", 5)
+        assert not ken.engine.plugins.installed
         assert not chrome.errors and not ken.reports
     finally:
         await close()

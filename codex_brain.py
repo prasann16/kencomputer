@@ -73,6 +73,9 @@ def mcp_config(servers: dict) -> dict:
             if kind == "sse":
                 raise ValueError(f"Codex needs a streamable HTTP or stdio MCP server: {name} uses legacy SSE.")
             result[name] = {"url": server["url"]}
+            if name.startswith("ken_plugin_"):
+                # Local approval plus pre- and post-action screenshots can exceed a minute.
+                result[name]["tool_timeout_sec"] = 120
             if server.get("headers"):
                 result[name]["http_headers"] = server["headers"]
         else:

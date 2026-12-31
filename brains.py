@@ -167,6 +167,7 @@ _TOOL_WORDS = {
     "WebSearch": "Searching the web", "WebFetch": "Reading a web page", "Task": "Getting help with part of this",
     "Agent": "Getting help with part of this", "TodoWrite": "Planning the steps", "Skill": "Using a skill",
     "transcribe_media": "Transcribing",
+    "mac_screen": "Using your Mac", "mac_input": "Using your Mac",
 }
 
 

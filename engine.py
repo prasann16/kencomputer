@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from brains import AIUnavailable, Brain
+from ken_plugins import Plugins
 import cards
 import crash
 import joblogs
@@ -790,6 +791,7 @@ class Engine:
         # The built-in tools ("browser", "email", "calendar") an agent may be given: MCP servers, and their prompt.
         self.tools: Callable[[set, str], dict] = lambda only, backend: {}
         self.own_browser = None  # -> how a job reaches Ken's own Chrome, where there is one beside theirs (job_tools)
+        self.plugins = Plugins(self.kv_get, self.kv_set)  # opt-in tools for direct requests in Home
         self.tools_prompt: Callable[[set], str] = lambda only: ""
         # What's new in their Library since a time (epoch s), in a line for the turn's notes; '' when nothing or it's off (bot.py).
         self.library_since: Callable[[float], str] = lambda since: ""
@@ -1624,6 +1626,8 @@ class Engine:
         """Changes when its tools, keys or skills do, so an open chat reopens with them."""
         # The apps server too (hosted Ken: bot.use_apps_server moves it without a restart).
         out = [self.backend(pid), os.environ.get("KEN_APPS_MCP_URL", "")]
+        if pid == HOME:
+            out.append(self.plugins.version)
         others = [d for dirs in self.other_skills.values() for d in dirs]
         for f in (self._tools_file(pid), self.keys_dir(pid) / "keys.json", self.keys_dir(pid) / "files", self.home / "skills",
                   self.home / "skills-off.json", *others):
@@ -2412,9 +2416,11 @@ class Engine:
                 self._share_skills(self.home_cwd if pid == HOME else self.workdir(self.get_agent(pid)))
             self.chat_tools[pid] = self._tools_stamp(pid)
             if pid == HOME:
-                s = brain.session(cwd=str(self.home_cwd), system=lambda: self.system(pid), resume=self.kv_get(self.session_key(pid)),
+                s = brain.session(cwd=str(self.home_cwd), system=lambda: self.system(pid) + self.plugins.prompt(),
+                                  resume=self.kv_get(self.session_key(pid)),
                                   model_fn=lambda: self.model_for(pid),
-                                  mcp_fn=lambda: self.agent_tools(pid), env_fn=lambda: self._session_env(pid))
+                                  mcp_fn=lambda: {**self.agent_tools(pid), **self.plugins.servers()},
+                                  env_fn=lambda: self._session_env(pid))
             else:
                 s = brain.session(
                     cwd=str(self.workdir(self.get_agent(pid))), system=lambda: self.system(pid),
@@ -2545,6 +2551,9 @@ class Engine:
                 "carries on and reports back by itself. They've just written something new: answer it here, now, fully. "
                 "If it is about the work in progress (a change to it, a correction, stop, how it's going), reply with only "
                 "the word STEER and the main chat takes it. Don't redo or repeat the work in progress.")
+        if pid == HOME and self.plugins.installed:
+            note += (" If this needs an installed plugin (" + ", ".join(self.plugins.installed)
+                     + "), reply only STEER. Never work around plugin permissions with shell commands.")
         cwd = self.home_cwd if pid == HOME else self.workdir(self.get_agent(pid))
         if self.brain_for(pid).name == "codex":
             self._share_skills(cwd)
@@ -2679,9 +2688,15 @@ class Engine:
             if text.strip() and await self._reply_aside(pid, text, body, via, listener):
                 return True
             wait(True)
-            read = lambda: wait(False)  # noqa: E731
-            if await session.steer(f"(Sent while you were working, {WHERE.get(via, 'from them')}.)\n{body}", read):
-                return True
+            # A provider may answer a steered message in another reply inside the same ask().
+            # Give plugin requests their own turn so consent always names the right message.
+            if pid == HOME and self.plugins.installed:
+                # This may be a correction or a stop request. Don't keep acting while it waits.
+                self.plugins.end()
+            else:
+                read = lambda: wait(False)  # noqa: E731
+                if await session.steer(f"(Sent while you were working, {WHERE.get(via, 'from them')}.)\n{body}", read):
+                    return True
         try:
             await lock.acquire()
         except BaseException:
@@ -2711,6 +2726,8 @@ class Engine:
             back = self.back_from_credits()
             session = self._chat_session(pid)
             backend = self.backend(pid)
+            if pid == HOME and via in WHERE and text.strip() and job is None and not quiet:
+                self.plugins.begin(text, backend)
             previous_brain = self.kv_get(f"brain:{pid}")
             if not previous_brain and backend == "codex" and self.kv_get(f"session:{pid}"):
                 previous_brain = "claude"  # existing installations predate the backend marker
@@ -2781,6 +2798,8 @@ class Engine:
                         raise
                     raise _Switched(switched) from e
             except _Switched as sw:
+                if pid == HOME:
+                    self.plugins.end()  # approval named the original provider
                 # Their own plan hit its limit and they want Ken to keep going: the same turn, on Ken AI credits. When it
                 # had already said or done something, it carries on from there (the same Claude session, which saw it).
                 log.warning("chat %s: their own plan is at its limit; carrying on with Ken AI credits", pid)
@@ -2837,6 +2856,7 @@ class Engine:
             return outcome == 'ok'
         finally:
             if pid == HOME:
+                self.plugins.end()
                 self.chat_origin = None
             lock.release()
             self.chat_tasks.discard(asyncio.current_task())
@@ -3091,6 +3111,8 @@ class Engine:
         if not s.busy:
             return False
         self._cut_short.add(pid)
+        if pid == HOME:
+            self.plugins.end()
         try:
             await s.interrupt()
         except Exception:
@@ -3098,14 +3120,18 @@ class Engine:
             self.chats.pop(pid, None)
         return True
 
-    async def stop_chat(self, pid: str) -> bool:
+    async def stop_chat(self, pid: str, *, from_run: bool = False) -> bool:
         # A side answer being written stops too. A reply that became a background job is stopped from its pill, not
         # from the chat: Stop showing for a side answer must not end that job.
         answering = self._answering.get(pid, [])
         for stop in answering:
             stop.set()
+        if answering and pid in self.handed and not from_run:
+            return True
+        if pid == HOME:
+            self.plugins.end()
         s = self.chats.get(pid)
-        if s is None or not s.busy or (answering and pid in self.handed):
+        if s is None or not s.busy:
             return bool(answering)
         try:
             await s.interrupt()
@@ -3198,6 +3224,7 @@ class Engine:
             note.unlink(missing_ok=True)
         else:
             note.write_text(time.strftime("%Y-%m-%d %H:%M") + "\n")
+            self.plugins.end()
             kill_children()
             for t in [*self.run_tasks.values(), *self.chat_tasks]:
                 if t is not asyncio.current_task():
@@ -3993,7 +4020,7 @@ class Engine:
                 if made else ""), via="background")
         for pid, handed in list(self.handed.items()):
             if handed == rid:  # a chat reply that became this job: stopping it stops the reply
-                await self.stop_chat(pid)
+                await self.stop_chat(pid, from_run=True)
         session = self.run_sessions.get(rid)
         if session is not None:
             try:
