@@ -631,6 +631,11 @@ ol.conn-steps li { margin: 2px 0; }
 .tg-qr svg { display: block; width: 100%; height: 100%; }
 .phone-app { margin-top: var(--s4); }
 .phone-app-error { color: var(--danger, #b3261e); }
+.phone-app-guide { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); margin-top: var(--s2); font-size: var(--text-ui); }
+.phone-app-guide .text-action { font-size: var(--text-sm); }
+.phone-app-guide p { margin: 0; color: var(--muted); }
+.phone-app-guide ol { display: flex; flex-direction: column; gap: var(--s2); margin: 0; padding-left: 20px; line-height: 1.5; }
+.phone-app-guide a, .phone-app-pair a { color: inherit; text-decoration: underline; }
 .phone-app-phone { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
 .phone-app-phone span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .phone-app-phone b { font-size: var(--text-ui); font-weight: 600; overflow-wrap: anywhere; }
