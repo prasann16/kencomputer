@@ -9,6 +9,9 @@ on:
       release:
         description: "Release tag to install (empty = the newest)"
         default: ""
+      slow:
+        description: "Hold the installer for this many seconds after Restart is pressed (0 = don't)"
+        default: "0"
       hidden:
         description: "Start hidden (an update then installs by itself) instead of pressing Restart"
         default: "no"
@@ -43,7 +46,11 @@ jobs:
             if [ "$pressed" = 0 ] && [ "${{ inputs.hidden }}" != yes ]; then
               case "$item" in "Restart to update"*)
                 [ "$answers" = 000 ] && { echo "update is ready; waiting for the old engine to answer first"; sleep 10; continue; }
-                osascript -e 'tell application "System Events" to tell process "Ken" to click menu item 2 of menu 1 of menu bar item 2 of menu bar 1' && pressed=$i && echo "pressed: $item" ;;
+                osascript -e 'tell application "System Events" to tell process "Ken" to click menu item 2 of menu 1 of menu bar item 2 of menu bar 1' && pressed=$i && echo "pressed: $item"
+                if [ "${{ inputs.slow }}" != 0 ]; then
+                  (t0=$(date +%s); while ! pgrep -x ShipIt >/dev/null; do sleep 0.2; done; sleep 1; pkill -STOP -x ShipIt; echo "installer held at $(( $(date +%s) - t0 ))s after the press"
+                   while [ $(( $(date +%s) - t0 )) -lt ${{ inputs.slow }} ]; do sleep 1; done; pkill -CONT -x ShipIt; echo "installer let go at $(( $(date +%s) - t0 ))s") &
+                fi ;;
               esac
             fi
             [ "$v" != "$first" ] && [ "$answers" != 000 ] && [ -n "$(pgrep -x Ken)" ] && back=$((back+1))
@@ -52,8 +59,27 @@ jobs:
           done
           echo "windows: $(osascript -e 'tell application "System Events" to tell process "Ken" to get {name, position, size} of every window' 2>&1)"
           echo "visible: $(osascript -e 'tell application "System Events" to get visible of process "Ken"' 2>&1)"
+          echo "ken processes: $(pgrep -lf 'Ken.app/Contents/MacOS/Ken$' | tr '\n' ';')"
           [ "${{ inputs.hidden }}" = yes ] || [ "$pressed" != 0 ] || { echo "::error::Restart to update never appeared in the Ken menu"; exit 1; }
           [ "$back" -ge 1 ] || { echo "::error::Ken did not come back on a newer version with its engine answering"; exit 1; }
+      # Whatever state the update left: what gets a person going again, and does their data survive?
+      - if: always()
+        run: |
+          set +e
+          state() { echo "   app=$(defaults read /Applications/Ken.app/Contents/Info.plist CFBundleShortVersionString 2>&1 | tail -1) ken: $(pgrep -x Ken | tr '\n' ' ') engine: $(pgrep -f 'engine/ken-engine$' | tr '\n' ' ') answers: $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7777/) windows: $(osascript -e 'tell application "System Events" to tell process "Ken" to get name of every window' 2>&1) failed-note: $(cat ~/.ken/desktop-data/update-failed 2>/dev/null)"; }
+          token="$(cat ~/.ken/web-token)"; echo keep > ~/.ken/their-file
+          echo "== as the update left it"; state; screencapture -x shots/left.png
+          echo "== step 1: open Ken again from Applications"; open /Applications/Ken.app; sleep 20; state; screencapture -x shots/step1.png
+          echo "== step 2: quit Ken, open it again"; osascript -e 'quit app "Ken"'; sleep 5; pkill -x Ken; sleep 3; open /Applications/Ken.app; sleep 40; state; screencapture -x shots/step2.png
+          echo "== step 3: install the newest dmg over it, open it"
+          osascript -e 'quit app "Ken"'; sleep 5; pkill -9 -x Ken; sleep 2
+          rm -f ${{ matrix.dmg }}; gh release download --repo ${{ github.repository }} -p ${{ matrix.dmg }}
+          hdiutil attach -nobrowse -quiet ${{ matrix.dmg }} -mountpoint /tmp/kendmg2
+          rm -rf /Applications/Ken.app; cp -R /tmp/kendmg2/Ken.app /Applications/ && hdiutil detach -quiet /tmp/kendmg2
+          xattr -d com.apple.quarantine /Applications/Ken.app 2>/dev/null
+          open /Applications/Ken.app; sleep 60; state; screencapture -x shots/step3.png
+          [ "$(cat ~/.ken/web-token)" = "$token" ] && [ "$(cat ~/.ken/their-file)" = keep ] && echo "their data is still there" || echo "::error::data in the Ken home changed"
+        env: { GH_TOKEN: "${{ github.token }}" }
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "shots-${{ matrix.runner }}", path: shots }
