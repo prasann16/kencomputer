@@ -1,6 +1,7 @@
-# Runs a Ken for Mac release on a real M-series Mac: install it, start it hidden (as it is
-# after an update), and watch it for six minutes. Give it an older release to watch that
-# release update itself to the newest one. Actions → M1 check → Run workflow.
+# Runs a Ken for Mac release on a real Mac the way a person meets an update: install an older
+# release, leave its window open, wait for the update to download, press "Restart to update"
+# in the Ken menu, then watch for six minutes whether Ken comes back with its engine.
+# Actions → M1 check → Run workflow.
 name: M1 check
 on:
   workflow_dispatch:
@@ -8,34 +9,59 @@ on:
       release:
         description: "Release tag to install (empty = the newest)"
         default: ""
+      hidden:
+        description: "Start hidden (an update then installs by itself) instead of pressing Restart"
+        default: "no"
 jobs:
   m1:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, dmg: Ken-arm64.dmg }
+          - { runner: macos-15-intel, dmg: Ken-x64.dmg }
+    runs-on: ${{ matrix.runner }}
     permissions: { contents: write }  # also lets it install a draft release
     steps:
       - run: |
-          gh release download ${{ inputs.release }} --repo ${{ github.repository }} -p Ken-arm64.dmg
-          hdiutil attach -nobrowse -quiet Ken-arm64.dmg -mountpoint /tmp/kendmg
+          gh release download ${{ inputs.release }} --repo ${{ github.repository }} -p ${{ matrix.dmg }}
+          hdiutil attach -nobrowse -quiet ${{ matrix.dmg }} -mountpoint /tmp/kendmg
           cp -R /tmp/kendmg/Ken.app /Applications/ && hdiutil detach -quiet /tmp/kendmg
           xattr -d com.apple.quarantine /Applications/Ken.app 2>/dev/null || true
-          mkdir -p ~/.ken/desktop-data && touch ~/.ken/desktop-data/updated   # start hidden: an update then installs at once
-          nohup /Applications/Ken.app/Contents/MacOS/Ken > ~/app.log 2>&1 &
+          defaults read /Applications/Ken.app/Contents/Info.plist CFBundleShortVersionString > first-version
+          if [ "${{ inputs.hidden }}" = yes ]; then mkdir -p ~/.ken/desktop-data && touch ~/.ken/desktop-data/updated; fi
+          open /Applications/Ken.app
         env: { GH_TOKEN: "${{ github.token }}" }
       - run: |
-          set +e; mkdir -p shots
-          for i in $(seq 1 36); do
+          set +e; mkdir -p shots; pressed=0; first="$(cat first-version)"; back=0
+          for i in $(seq 1 60); do
             v=$(defaults read /Applications/Ken.app/Contents/Info.plist CFBundleShortVersionString 2>/dev/null)
-            echo "== $((i*10))s app=$v ken: $(pgrep -f 'MacOS/Ken$' | tr '\n' ' ') engine: $(pgrep -f 'engine/ken-engine$' | tr '\n' ' ') installer: $(pgrep -x ShipIt | tr '\n' ' ')"
-            screencapture -x shots/$i.png; sleep 10
+            answers="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7777/)"
+            item="$(osascript -e 'tell application "System Events" to tell process "Ken" to get name of menu item 2 of menu 1 of menu bar item 2 of menu bar 1' 2>&1)"
+            echo "== $((i*10))s app=$v ken: $(pgrep -x Ken | tr '\n' ' ') engine: $(pgrep -f 'engine/ken-engine$' | tr '\n' ' ') installer: $(pgrep -x ShipIt | tr '\n' ' ') engine answers: $answers menu: $item"
+            screencapture -x shots/$i.png
+            if [ "$pressed" = 0 ] && [ "${{ inputs.hidden }}" != yes ]; then
+              case "$item" in "Restart to update"*)
+                [ "$answers" = 000 ] && { echo "update is ready; waiting for the old engine to answer first"; sleep 10; continue; }
+                osascript -e 'tell application "System Events" to tell process "Ken" to click menu item 2 of menu 1 of menu bar item 2 of menu bar 1' && pressed=$i && echo "pressed: $item" ;;
+              esac
+            fi
+            [ "$v" != "$first" ] && [ "$answers" != 000 ] && [ -n "$(pgrep -x Ken)" ] && back=$((back+1))
+            [ "$back" -ge 12 ] && break   # two minutes back and answering
+            sleep 10
           done
-          curl -s -o /dev/null -w "engine answers: HTTP %{http_code}\n" http://127.0.0.1:7777/
+          echo "windows: $(osascript -e 'tell application "System Events" to tell process "Ken" to get {name, position, size} of every window' 2>&1)"
+          echo "visible: $(osascript -e 'tell application "System Events" to get visible of process "Ken"' 2>&1)"
+          [ "${{ inputs.hidden }}" = yes ] || [ "$pressed" != 0 ] || { echo "::error::Restart to update never appeared in the Ken menu"; exit 1; }
+          [ "$back" -ge 1 ] || { echo "::error::Ken did not come back on a newer version with its engine answering"; exit 1; }
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: shots, path: shots }
+        with: { name: "shots-${{ matrix.runner }}", path: shots }
       - if: always()
         run: |
           set +e
-          echo "===== app log"; cat ~/app.log
-          for f in ~/.ken/logs/*; do echo "===== $f"; tail -40 "$f"; done
+          for f in ~/.ken/logs/*; do echo "===== $f"; tail -60 "$f"; done
+          echo "===== desktop-data"; ls -la ~/.ken/desktop-data
           echo "===== installer logs"; for f in ~/Library/Caches/*ShipIt*/*.log; do echo "--- $f"; tail -40 "$f"; done
           echo "===== crash reports"; ls -t ~/Library/Logs/DiagnosticReports | head
+          echo "===== launchd"; launchctl print gui/$(id -u)/dev.kencomputer.app 2>&1 | head -30
