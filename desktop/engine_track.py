@@ -1,4 +1,5 @@
-"""Move the stable track of engine updates (engine_updates.py): the version every Mac app on stable runs.
+"""Move the stable track of engine updates (engine_updates.py): the version every Mac app on stable runs, and
+every hosted Ken on stable (hosted_track.py: it checks out the commit the same file names).
 
     python desktop/engine_track.py show       what beta and stable name now, and what an undo would go back to
     python desktop/engine_track.py everyone   push to everyone: stable names the version beta has now

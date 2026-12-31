@@ -133,7 +133,7 @@ python desktop/engine_track.py everyone   # push to everyone: stable gets the ex
 python desktop/engine_track.py undo       # stable goes back to the version before the last push
 ```
 
-Apps look once an hour, so either reaches every Mac within the hour (plus the wait for a quiet moment). The undo goes one step back; after it there is nothing more to undo until the next push. The same three are on **Actions → Engine update → Run workflow**. Apps from before this (0.1.39 and its first engine updates) only move forward: they take the next version pushed to everyone, and can be undone from then on.
+Apps look once an hour, so either reaches every Mac within the hour (plus the wait for a quiet moment). Hosted Ken (a computer in the cloud, `deploy/agent37`) follows the same two tracks from the same two files: it checks out the commit its track names (`hosted_track.py`), looking when it starts and when it has been quiet for two minutes, so a push or an undo reaches it within minutes. It follows stable unless `~/.ken/engine/track` on that computer says `beta`. The undo goes one step back; after it there is nothing more to undo until the next push. The same three are on **Actions → Engine update → Run workflow**. Apps from before this (0.1.39 and its first engine updates) only move forward: they take the next version pushed to everyone, and can be undone from then on.
 
 ### What travels with an engine update, and what needs an app build
 
