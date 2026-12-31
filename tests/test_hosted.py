@@ -905,3 +905,35 @@ async def test_the_phone_app_open_on_screen_is_known(engine, aiohttp_client):
         await asyncio.sleep(0.02)
     assert not app.phones
     await page.close()
+
+
+@posix_only
+def test_supervisor_puts_ken_on_the_version_its_track_names(tmp_path):
+    """Before starting Ken the supervisor asks hosted_track.py; main moving on changes nothing."""
+    git = lambda *a, cwd=None: subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+    origin, app, venv = tmp_path / "origin", tmp_path / "home" / ".ken" / "app", tmp_path / "venv"
+    git("init", "-q", "-b", "main", str(origin))
+    for name in ("hosted_track.py", "engine_updates.py", "pins.py"):
+        (origin / name).write_text((ROOT / name).read_text())
+    (origin / "requirements.txt").write_text("")
+    (origin / "bot.py").write_text("v1\n")
+    git("add", ".", cwd=origin); git("commit", "-qm", "v1", cwd=origin)
+    stable = git("rev-parse", "HEAD", cwd=origin)
+    git("clone", "-q", str(origin), str(app))
+    (origin / "bot.py").write_text("v2\n"); git("commit", "-qam", "v2", cwd=origin)
+    git("pull", "-q", cwd=app)  # this computer was following main: it has v2
+    (venv / "bin").mkdir(parents=True)
+    # Python, with GitHub's answer stood in for: stable names v1.
+    (venv / "sitecustomize.py").write_text(
+        "import io, json, urllib.request\n"
+        f"urllib.request.urlopen = lambda req, timeout=None: io.BytesIO(json.dumps({{'rev': {stable!r}}}).encode())\n")
+    (venv / "bin" / "python").write_text(f'#!/bin/sh\nPYTHONPATH="{venv}" exec "{sys.executable}" "$@"\n')
+    (venv / "bin" / "pip").write_text("#!/bin/sh\nexit 0\n")
+    for name in ("python", "pip"):
+        (venv / "bin" / name).chmod(0o755)
+    script = ROOT / "deploy" / "agent37" / "ken-supervise"
+    env = {"HOME": str(tmp_path / "home"), "PATH": os.environ["PATH"]}
+    r = subprocess.run(["bash", "-c", f'source "{script}"; VENV={venv}; update'], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (app / "bot.py").read_text() == "v1\n" and git("rev-parse", "HEAD", cwd=app) == stable, r.stdout
+    assert "update: stable: " in r.stdout

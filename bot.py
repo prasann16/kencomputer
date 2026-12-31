@@ -16,9 +16,23 @@ _libs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "libs")
 if os.path.isdir(_libs) and _libs not in sys.path:
     sys.path.append(_libs)
 
+# Hosted Ken, as it starts: be on the version this computer's track names (hosted_track.py). Before anything else is
+# loaded, so a version that can't start still moves when its track is pointed at another one (the undo).
+if __name__ == "__main__" and len(sys.argv) == 1 and not getattr(sys, "frozen", False):
+    try:
+        import hosted_track
+        hosted_track.at_start()  # exits when it moved the checkout: the supervisor starts that version
+    except Exception:  # never a reason not to start
+        pass
+
 if "--ken-mcp" in sys.argv[1:]:
     from ken_mcp import main as mcp_main
     mcp_main()
+    raise SystemExit(0)
+
+if sys.argv[1:2] == ["--browser-keeper"]:  # holds the connection to their Chrome across engine restarts
+    from browser_keeper import main as keeper_main
+    keeper_main()
     raise SystemExit(0)
 
 if sys.argv[1:2] in (["--video-setup"], ["--video-cut"], ["--video-render"], ["--video-captions"], ["--video-stills"], ["--video-colors"]):  # Ken sets up Remotion the first time it's needed
@@ -187,6 +201,7 @@ from dotenv import load_dotenv
 
 import crash
 import engine_updates
+import hosted_track
 import runtimes
 
 from brains import ClaudeBrain
@@ -277,6 +292,40 @@ def browser_folders() -> list[str]:
         if not any(folder == k or k in folder.parents for k in kept):
             kept.append(folder)
     return [str(k) for k in kept]
+
+
+def press_allow() -> int:
+    """Click Allow on Chrome's "Allow remote debugging?" box, on a Mac that lets Ken press buttons (chrome_allow.py)."""
+    import chrome_allow
+    from connections import chrome_profile
+
+    try:
+        port = int((chrome_profile() / "DevToolsActivePort").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return 0
+    return chrome_allow.click_allow(chrome_allow.listener(port))
+
+
+def their_chrome(args: list) -> dict:
+    """How the shared server is run when it drives their own Chrome: under a keeper, so a restart of Ken is not a
+    new connection (Chrome asks "Allow remote debugging?" for each one), and with Allow clicked for them on a Mac
+    where Ken may (KEN_CHROME_ALLOW=0 in .env leaves the box to them)."""
+    if "--autoConnect" not in args:
+        return {}
+    return {"keep": KEN_HOME, "allow": press_allow if sys.platform == "darwin" and os.environ.get("KEN_CHROME_ALLOW") != "0" else None}
+
+
+OWN_BROWSER_REST = 10 * 60  # Ken's own Chrome is closed when no job has used it for this long
+
+
+def own_browser_command() -> dict:
+    """Ken's own Chrome for background jobs on their computer: started by the browser server itself, hidden, with
+    an empty profile that is thrown away. So testing and scraping stay out of their Chrome. {} where their Chrome
+    isn't what `browser` is (a computer in the cloud already has only Ken's own)."""
+    theirs = browser_command().get("browser")
+    if not theirs or "--autoConnect" not in theirs["args"] or os.environ.get("KEN_JOB_BROWSER") == "theirs":
+        return {}
+    return {**theirs, "args": [a if a != "--autoConnect" else "--headless" for a in theirs["args"]] + ["--isolated"]}
 
 
 def browser_command() -> dict:
@@ -421,7 +470,10 @@ BROWSER_PROMPT = (
     "for anything that needs a website, a login or a form, including posting to their social accounts. "
     "Before you post, send, buy, or change an account setting, show them exactly what you'll do and wait "
     "for a yes. If the browser tools can't reach Chrome, it isn't connected. Tell them in one line: Settings → Tools → Chrome → Connect, then switch on “Allow remote "
-    "debugging” in the Chrome page that opens. Say you'll carry on once it's connected."
+    "debugging” in the Chrome page that opens. Say you'll carry on once it's connected. "
+    "Reach their Chrome only through these tools, never with a script, Playwright or Puppeteer of your own (its "
+    "debugging port, its DevToolsActivePort file): Chrome shows them an “Allow remote debugging?” box for every new "
+    "connection, and the tools share one. A script that needs a browser starts its own Chrome with its own profile folder."
 )
 
 # Email and calendars; connecting or disconnecting reopens sessions so they get the right tools.
@@ -1575,40 +1627,53 @@ def update_would_cut_in() -> bool:
 
 async def update_when_quiet(app_dir: Path) -> None:
     """Hosted Ken: its computer sleeps after 5 minutes without requests, and waking resumes it exactly as it was, so
-    it would never start fresh to pick up a new version (ken-supervise pulls only when Ken starts). So once nobody has
-    used it for 2 minutes (no page open, nothing running, no message coming in), it looks for a new version and, when
-    the engine changed, exits: ken-supervise pulls and starts the new one before the computer goes to sleep. Nobody is
-    ever cut off, and the next visit finds the newest Ken."""
+    it would never start fresh to pick up a new version. So once nobody has used it for 2 minutes (no page open,
+    nothing running, no message coming in), it looks at the version its track names (hosted_track.py: stable unless
+    this computer follows beta) and, when the engine differs, moves to it and exits: ken-supervise starts it before the
+    computer goes to sleep. Nobody is ever cut off. A checkout on a branch someone is trying follows that branch."""
     global RUNNING_REV
     import web as web_module
 
     quiet = lambda: web_module.quiet_seconds() >= QUIET_BEFORE_UPDATE and not restart_would_cut_in()
+    tracked = hosted_track.following(app_dir)
+
+    async def git(*args: str) -> tuple[int, str]:
+        proc = await asyncio.create_subprocess_exec(
+            "git", "-C", str(app_dir), *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(), 60)
+        return proc.returncode, out.decode().strip()
+
+    async def wanted() -> str:
+        if tracked:
+            rev = await asyncio.to_thread(hosted_track.named, KEN_HOME)
+            return rev if rev and rev != RUNNING_REV and await asyncio.to_thread(hosted_track.has, app_dir, rev) else ""
+        await git("fetch", "-q")
+        return (await git("rev-parse", "@{u}"))[1]
+
+    async def take(rev: str) -> bool:
+        if tracked:
+            return await asyncio.to_thread(hosted_track.move, app_dir, rev)
+        return (await git("pull", "--ff-only", "-q"))[0] == 0
+
     checked = 0.0
     while True:
         await asyncio.sleep(QUIET_CHECK_EVERY)
         try:
+            if engine_updates.LOOK_NOW:  # this computer was just put on the other track
+                engine_updates.LOOK_NOW, checked = False, 0.0
             if not quiet() or (checked and time.monotonic() - checked < 600):
                 continue
             checked = time.monotonic()
-            fetch = await asyncio.create_subprocess_exec(
-                "git", "-C", str(app_dir), "fetch", "-q", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-            await asyncio.wait_for(fetch.communicate(), 60)
-            head = await asyncio.create_subprocess_exec(
-                "git", "-C", str(app_dir), "rev-parse", "@{u}", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-            out, _ = await head.communicate()
-            newest = out.decode().strip()
+            newest = await wanted()
             if not newest or newest == RUNNING_REV:
                 continue
             if not await engine_changed(app_dir, RUNNING_REV, newest):  # only screens or docs: no restart needed
-                pull = await asyncio.create_subprocess_exec(
-                    "git", "-C", str(app_dir), "pull", "--ff-only", "-q", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-                await pull.communicate()
-                if pull.returncode == 0:
+                if await take(newest):
                     RUNNING_REV = newest
                 continue
-            if quiet():
+            if quiet() and (not tracked or await take(newest)):
                 log.info("quiet: updating %s -> %s (restarting)", RUNNING_REV[:8], newest[:8])
-                os._exit(0)  # ken-supervise pulls the new version and starts it
+                os._exit(0)  # ken-supervise starts the new version (and, on a branch, pulls it first)
         except Exception as e:
             log.warning("update check failed: %r", e)
 
@@ -2871,6 +2936,28 @@ async def brain_connected(backend=None) -> None:
     await asyncio.gather(*(refresh_models_file(backend=name) for name in ([backend] if backend else BRAINS)))
 
 
+async def reach_chrome(server: SharedServer, wait: float = 180) -> None:
+    """At start: take up the connection to their Chrome that the keeper held while Ken was away. When there is none
+    (the computer or Chrome has just started) and Ken can click Allow itself, connect now rather than at the first
+    browser call: after a restart a Mac that signs in by itself is unlocked for a few minutes, the one time the
+    box can be clicked with nobody there."""
+    import chrome_allow
+    from connections import chrome_connected
+
+    try:
+        if await server.ready(start=False) or not server.allow or not os.environ.get("KEN_APP_VERSION"):
+            return  # only the installed app goes to their Chrome unasked: never a checkout or a test
+        if not await asyncio.to_thread(chrome_allow.allowed):
+            return
+        for _ in range(int(wait / 3)):  # Chrome may still be starting
+            if await asyncio.to_thread(chrome_connected):
+                await server.handle({"jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": {"name": "list_pages", "arguments": {}}})
+                return
+            await asyncio.sleep(3)
+    except Exception as exc:
+        log.warning("couldn't reach Chrome at start: %s", exc)
+
+
 async def start_engine() -> WebApp | None:
     ENGINE.configure_home(WORKSPACE, build_system, lambda: AGENT_PROMPT)
     ENGINE.tools = lambda only, backend: {**(browser_mcp() if "browser" in only else {}), **media_mcp(backend), **apps_mcp(),
@@ -2909,8 +2996,10 @@ async def start_engine() -> WebApp | None:
     ACCOUNTS = setup
     ENGINE.forget_dead_claude = setup.providers["claude"].forget_if_dead
     use_signed_in_account()
-    browser = browser_command().get("browser")
-    shared = {"browser": SharedServer(browser["command"], browser["args"], browser.get("env"))} if browser else {}
+    browser, own = browser_command().get("browser"), own_browser_command()
+    shared = {"browser": SharedServer(browser["command"], browser["args"], browser.get("env"), **their_chrome(browser["args"]))} if browser else {}
+    if own:
+        shared["own_browser"] = SharedServer(own["command"], own["args"], own.get("env"), idle=OWN_BROWSER_REST)
     web_app = WebApp(ENGINE, KEN_HOME, RUNNING_REV, transcribe if voice_available() else None, COMMANDS, setup, CONNECTIONS, (list_jobs, set_job), PHONE, (privacy_status, set_privacy), shared, apply_onboarding)
     if os.environ.get("KEN_NOTIFY_URL"):
         task = asyncio.create_task(notify_app(web_app))
@@ -2937,6 +3026,10 @@ async def start_engine() -> WebApp | None:
             for name in shared:
                 SHARED_MCP[name] = {"type": "http", "url": f"http://{local}:{port}/mcp/{name}",
                                     "headers": {"Authorization": f"Bearer {web_app.token}"}}
+            if "own_browser" in shared:
+                ENGINE.own_browser = lambda: SHARED_MCP["own_browser"]
+            if browser and their_chrome(browser["args"]):
+                APP_TASKS.add(asyncio.create_task(reach_chrome(shared["browser"])))
             return web_app
         except OSError as e:
             if attempt == 14:
