@@ -245,6 +245,82 @@ async def test_a_paused_job_resumes_by_itself_after_the_reset_with_a_resume_head
     assert "finished the rest" in report(engine)
 
 
+async def test_overdue_job_uses_isolated_browser_during_account_refresh(engine, monkeypatch):
+    import bot
+
+    sessions, _ = limited(monkeypatch, times=1)
+    rid = engine.start_run(HOME, "Read", "check the browser")["id"]
+    await all_done(engine)
+    assert engine._run_row(rid)["status"] == "paused"
+    engine.db.execute("UPDATE runs SET resume_at=0 WHERE id=?", (rid,))
+    sessions.clear()
+
+    async def delayed_refresh(self):
+        await asyncio.Future()  # the shared HTTP route isn't ready yet
+
+    monkeypatch.setattr(bot, "ENGINE", engine)
+    monkeypatch.setattr(bot, "KEN_HOME", engine.home)
+    monkeypatch.setattr(bot, "WORKSPACE", engine.home_cwd)
+    monkeypatch.setattr(bot, "BORN_FLAG", engine.home / "born")
+    monkeypatch.setattr(bot, "HISTORY_DIR", engine.home / "history")
+    monkeypatch.setattr(bot, "build_system", lambda: "KEN SOUL")
+    monkeypatch.setattr(bot, "load_sessions", lambda: {})
+    monkeypatch.setattr(bot, "migrate_jobs", lambda: None)
+    monkeypatch.setattr(bot, "refresh_default_jobs", lambda: None)
+    monkeypatch.setattr(bot.CodexOnboarding, "refresh", delayed_refresh)
+    monkeypatch.setattr(engine, "agent_tools", lambda pid: {"browser": {"name": "signed-in"}})
+    monkeypatch.setenv("KEN_WEB", "1")
+    monkeypatch.delenv("KEN_PLATFORM", raising=False)
+    monkeypatch.delenv("KEN_JOB_BROWSER", raising=False)
+    monkeypatch.setenv("KEN_NODE", "node")
+    monkeypatch.setenv("KEN_BROWSER_MCP", __file__)
+    startup = asyncio.create_task(bot.start_engine())
+    try:
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if sessions or startup.done():
+                break
+        if startup.done():
+            await startup
+        assert sessions and not startup.done()
+        tools = sessions[0].mcp_fn()
+        assert "--isolated" in tools["browser"]["args"]
+        assert tools["their_chrome"] == {"name": "signed-in"}
+        assert engine_mod.JOB_BROWSER in sessions[0].system()
+    finally:
+        startup.cancel()
+        await asyncio.gather(startup, return_exceptions=True)
+        await engine.close()
+
+
+async def test_paused_job_cannot_resume_in_another_browser_after_restart(engine, monkeypatch):
+    limited(monkeypatch, times=1)
+    rid = engine.start_run(HOME, "Read", "check the browser")["id"]
+    await all_done(engine)
+    assert engine._run_row(rid)["status"] == "paused"
+    engine.browser_changed()
+    restarted = Engine(engine.home, FakeBrain())
+    restarted.configure_home(engine.home_cwd, lambda: "KEN SOUL", lambda: "KEN AT WORK")
+    restarted.resume_run(rid, by="auto")
+    await all_done(restarted)
+    row = restarted._run_row(rid)
+    assert row["status"] == "failed" and "browser changed" in row["summary"]
+    assert restarted.job_logs.state(rid)["status"] == "failed"
+    assert not asks(restarted)
+
+
+async def test_browser_change_while_selecting_job_model_stops_before_first_call(engine):
+    async def choices(backend):
+        engine.browser_changed()
+        return ["other"]
+
+    engine.model_choices = choices
+    rid = engine.start_run(HOME, "Read", "check the browser", model="other")["id"]
+    await all_done(engine)
+    assert "browser changed" in engine._run_row(rid)["summary"]
+    assert not asks(engine)
+
+
 async def test_resume_now_and_cancel(engine, monkeypatch):
     limited(monkeypatch, times=1)
     run = engine.start_run(HOME, "Now", "brief now", source="ken")

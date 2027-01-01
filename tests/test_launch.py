@@ -195,6 +195,7 @@ def test_the_package_the_release_makes_is_one_the_app_accepts(tmp_path):
     assert manifest["serial"] == pointer["serial"] and manifest["fingerprint"] == engine_package.fingerprint()
     names = set(manifest["files"])
     assert {"bot.py", "engine.py", "held.py", "web/app.js", "SOUL.template.md", "jobs.default.json"} <= names
+    assert {"safari.py", "data/browsers.json"} <= names
     assert "launch.py" not in names and not any(n.startswith(("tests/", "desktop/")) for n in names)
     # What the engine needs and the released app lacks is in it, with the module that proves it at the app's try-out.
     assert {"libs/esptool/__init__.py", "libs/serial/tools/__init__.py", "carried.py"} <= names
