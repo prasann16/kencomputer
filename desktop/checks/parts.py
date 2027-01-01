@@ -42,3 +42,20 @@ if getattr(sys, "frozen", False) and sys.platform != "win32":
                            capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "HOME": tmp, "KEN_HOME": tmp + "/ken"})
     assert (r.returncode, r.stdout) == (3, "hi\n"), (r.returncode, r.stdout, r.stderr[-400:])
     print("a chat's command runs through the app's own program")
+
+# The Ken stick: its program is in the app, and the tool that writes it over USB runs inside the app's own program.
+sys.path.insert(0, ".")  # run from the repo root; inside the app the modules are already there
+import stick  # noqa: E402
+import stick_setup  # noqa: E402
+import serial.tools.list_ports  # noqa: E402, F401
+
+program = stick.PROGRAM / "firmware.bin"
+assert program.read_bytes()[0] == 0xE9, "the stick's program"
+if getattr(sys, "frozen", False) and sys.platform != "win32":
+    r = subprocess.run([*stick_setup.writer(), "image-info", str(program)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and "ESP32-S3" in r.stdout, (r.returncode, r.stdout[-400:], r.stderr[-400:])
+    # Its helper for the stick's chip is a data file: a write would fail at the stick without it.
+    from esptool.targets import ESP32S3ROM  # noqa: E402
+    from esptool.loader import StubFlasher  # noqa: E402
+    assert StubFlasher(ESP32S3ROM).text, "the writer's helper for the stick's chip"
+    print("the stick's program is here and its writer runs")

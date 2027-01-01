@@ -117,3 +117,44 @@ Repository secrets the release workflow needs:
 ```sh
 tests/check.sh
 ```
+
+## Engine updates: beta and stable
+
+Between app builds, Ken's engine and pages update by themselves (`launch.py`, `engine_updates.py`): a small signed package the installed app fetches, tries out and starts at a quiet moment. There are two tracks.
+
+- **Beta**: every change that reaches main and passes its tests, published within minutes by the Engine update workflow.
+- **Stable**: what every app follows unless its owner turned on **Settings → Beta updates**. A version goes to stable by itself once it has been on beta for three days.
+
+An app runs the version its track names. Nothing is built or signed to move stable: it is a small file that names one of beta's packages.
+
+```
+python desktop/engine_track.py show       # what beta and stable name now, and what is waiting for its three days
+python desktop/engine_track.py everyone   # push to everyone now, no waiting: stable gets the exact version beta has
+python desktop/engine_track.py undo       # stable goes back to the version before the last push, and beta is held
+python desktop/engine_track.py hold       # what is on beta now stays on beta, it does not go to everyone by itself
+python desktop/engine_track.py release    # take the hold off
+```
+
+**After three days, by itself.** The Engine update workflow looks once an hour (`engine_track.py auto`). Each version's three days start when it lands on beta (the time GitHub recorded for its file there, `1017.json`). The newest version whose three days are over goes to stable, the same way `everyone` sends it. Each version has its own clock. A version younger than three days never goes by itself, and a newer one landing does not start an older one's wait again: the older one still goes when its own three days are over, and the newer one three days after it landed.
+
+**Hold.** `hold` keeps what beta has now, and everything before it, off stable. It lasts until `release` (then it goes at the next hourly look, if its three days are over) or until a newer version lands on beta, which is not held and goes three days after it landed. An `undo` holds too, so the version just taken back is not sent out again an hour later.
+
+Apps look once an hour, so a move reaches every Mac within the hour (plus the wait for a quiet moment). Hosted Ken (a computer in the cloud, `deploy/agent37`) follows the same two tracks from the same two files: it checks out the commit its track names (`hosted_track.py`), looking when it starts and when it has been quiet for two minutes, so a move to stable, a push or an undo reaches it within minutes. It follows stable unless `~/.ken/engine/track` on that computer says `beta`. The undo goes one step back; after it there is nothing more to undo until the next push. All of these are also on **Actions → Engine update → Run workflow**. Apps from before the tracks (0.1.39 and its first engine updates) only move forward: they take the next version that reaches stable, and can be undone from then on.
+
+### What travels with an engine update, and what needs an app build
+
+An engine update is made for the oldest app still out there, and so runs on every app since. `desktop/app-base.json` is that app, read from the real build (0.1.39): its Python, its libraries, every module it can import. When a package is made (`desktop/engine_package.py`), whatever the engine now needs beyond that goes inside it, in `libs/`:
+
+- **A new library** added to `requirements.in` / `requirements.txt`, with the libraries it needs in turn, as long as it is plain Python (esptool and pyserial for the Ken stick were the first).
+- **A module of Python itself the app was built without.** A build only packs the modules it saw imported (0.1.39 has no `wave`).
+
+The engine finds them after everything the app has, so an app that already has a library uses its own. Each app proves it before switching: the try-out it gives every update imports what was brought, and an update that fails it is dropped there and the version before keeps running.
+
+An app build is needed only for:
+
+- **The window itself**: `desktop/main.cjs`, `desktop/preload.cjs`, the launcher (`launch.py`), signing. Engine updates keep reaching older windows meanwhile, so a page that uses something new in the window has to cope when it isn't there.
+- **A library with a compiled part**, new or as a new piece of Python: it would have to be built and signed for both kinds of Mac.
+- **A newer version of a library the app already has**: the app keeps the version it was built with. Say what the engine needs with a floor in `requirements.in` (`aiohttp>=3.14`); the weekly version bumps don't count.
+- A new Python, or new versions of Claude Code and Codex (`runtimes.json` is made per build).
+
+For the second and third, no package is made and the workflow fails naming what couldn't travel, instead of sending apps something they can't run. Then make the build that has it, read it into the base (`desktop/app_base.py`, with `--new`), and release it: apps older than that build stay on their last update until they install it.

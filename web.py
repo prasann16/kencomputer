@@ -257,6 +257,8 @@ class WebApp:
         self.connections = connections
         self.jobs = jobs  # (list, set): the engine's standing jobs
         self.phone = phone  # Ken on your phone (bot.py's Phone)
+        self.stick = None  # the Ken stick's set-up on this Mac (stick_setup.Setup), when there is one
+        self.phone_door = None  # the Ken phone app's way in to this computer's Ken (phone_door.PhoneDoor), where there is one
         self.privacy = privacy  # (status, set): share anonymous crash reports and usage
         self.shared = shared or {}  # MCP servers every chat shares (ken_mcp.SharedServer), at /mcp/<name>
         self.onboarding = onboarding or (lambda facts: {"covered": engine.apply_onboarding(facts)})  # bot.py adds jobs + checklist
@@ -363,6 +365,13 @@ class WebApp:
     async def engine_update(self, request):
         """The Mac app: which engine update is running and what it changed (engine_updates.py). {} where there are none."""
         import engine_updates
+        if request.method == "PUT":  # {track: "beta" | "stable"}: Settings' switch
+            track = (await self._body(request)).get("track")
+            if track not in engine_updates.TRACKS:
+                return _json({"error": "say track: stable or beta"}, 400)
+            if engine_updates.launcher() is None:
+                return _json({"error": "This Ken doesn't update this way."}, 400)
+            engine_updates.set_track(self.engine.home, track)
         return _json(engine_updates.status(self.engine.home) or {})
 
     async def engine_update_back(self, request):
@@ -429,7 +438,7 @@ class WebApp:
         return _json({"error": "Nothing to do."}, 400)
 
     async def connections_status(self, request):
-        return _json(self.connections.status() if self.connections else {})
+        return _json(await asyncio.to_thread(self.connections.status) if self.connections else {})
 
     async def connections_change(self, request):
         """Connect or disconnect: email {address, password, imap_host?} or ?address=, calendar {url} or ?index=,
@@ -438,6 +447,8 @@ class WebApp:
             return _json({"error": "Connections aren't available here."}, 400)
         kind, b = request.match_info["kind"], (await self._body(request) if request.method == "POST" else {})
         try:
+            if kind == "browser" and request.method == "POST":
+                return _json(await self.connections.choose_browser(str(b.get("id", "")), str(b.get("action", "select"))))
             if kind == "email-provider":  # who runs their email, and how to make the password Ken signs in with
                 from connections import email_provider
                 return _json(await asyncio.to_thread(email_provider, str(b.get("address", ""))))
@@ -509,6 +520,63 @@ class WebApp:
             return _json(await self.phone.connect(str((await self._body(request)).get("token", ""))))
         except ValueError as exc:
             return _json({"error": str(exc)}, 400)
+
+    async def phone_door_status(self, request):
+        return _json(self.phone_door.view() if self.phone_door else {})
+
+    async def phone_door_change(self, request):
+        """The Ken phone app and this computer's Ken. {do: "on"} opens the door (paired phones only, through Tailscale),
+        {do: "off"} closes it and forgets every phone, {do: "pair"} shows a new code for a phone, {do: "cancel"} ends
+        it, {do: "remove", id} removes one phone, {do: "remove-all"} every phone. Done on this computer only: the door
+        itself never passes these on."""
+        if not self.phone_door:
+            return _json({"error": "The Ken phone app connects to your own computer from the Ken app on that computer."}, 400)
+        b = await self._body(request)
+        do = b.get("do")
+        try:
+            if do in ("on", "off"):
+                return _json(await self.phone_door.switch(do == "on"))
+            if do == "pair":
+                return _json(self.phone_door.pair())
+            if do == "cancel":
+                return _json(self.phone_door.cancel_pairing())
+            if do == "remove":
+                return _json(self.phone_door.remove(str(b.get("id", ""))))
+            if do == "remove-all":
+                return _json(self.phone_door.remove_all())
+        except ValueError as exc:
+            return _json({"error": str(exc)}, 400)
+        return _json({"error": "Nothing to do."}, 400)
+
+    async def stick_status(self, request):
+        return _json(self.stick.view() if self.stick else {})
+
+    async def stick_change(self, request):
+        """The Ken stick. {do: "setup"} starts set-up or carries on after their hand step, {do: "wifi", name, password}
+        gives the stick its Wi-Fi (passed on to the stick, never kept or logged here), {do: "later"} stops asking about
+        the one plugged in, {do: "forget"} removes the stick from this computer."""
+        if not self.stick:
+            return _json({"error": "The Ken stick is set up from the Ken app on a Mac."}, 400)
+        b = await self._body(request)
+        do = b.get("do")
+        if do == "setup":
+            self.stick.begin()
+        elif do == "wifi":
+            name, password = str(b.get("name", "")).strip(), str(b.get("password", ""))
+            if not name or len(name) > 32 or len(password) > 63 or re.search(r"[\t\r\n]", name + password):
+                return _json({"error": "Check the Wi-Fi name and password."}, 400)
+            self.stick.begin({"name": name, "password": password})
+        elif do == "later":
+            self.stick.not_now()
+        elif do == "forget":
+            if self.stick.busy():
+                return _json({"error": "Set-up is still running."}, 409)
+            await self.stick.door.forget()
+            self.stick.state = {"step": "idle"}
+            self.stick.changed()
+        else:
+            return _json({"error": "unknown"}, 400)
+        return _json(self.stick.view())
 
     async def telegram_update(self, request):
         """Hosted Ken: a Telegram update its host pushes (see bot.py's Phone.receive)."""
@@ -1906,8 +1974,11 @@ class WebApp:
         # An open app window must not hold engine shutdown until aiohttp's
         # request timeout expires. The frontend reconnects to the new engine.
         await asyncio.gather(*(ws.close(code=1001, message=b'Ken is restarting') for ws in list(self.websockets)), return_exceptions=True)
+        await asyncio.gather(*(server.close() for server in self.shared.values()), return_exceptions=True)
         if warmer := getattr(self, "_warmer", None):
             warmer.cancel()
+        if self.phone_door:
+            await self.phone_door.stop()
 
     def build(self) -> web.Application:
         app = web.Application(middlewares=[self.auth_mw], client_max_size=MAX_UPLOAD)
@@ -1921,6 +1992,7 @@ class WebApp:
         r.add_get("/api/models", self.model_catalog)
         r.add_get("/api/limits", self.plan_limits)
         r.add_get("/api/engine-update", self.engine_update)
+        r.add_put("/api/engine-update", self.engine_update)
         r.add_post("/api/engine-update/back", self.engine_update_back)
         r.add_get("/api/chats", self.chats)
         r.add_get("/api/library", self.library)
@@ -2003,6 +2075,10 @@ class WebApp:
         r.add_get("/api/phone", self.phone_status)
         r.add_post("/api/phone", self.phone_change)
         r.add_delete("/api/phone", self.phone_change)
+        r.add_get("/api/phone-door", self.phone_door_status)
+        r.add_post("/api/phone-door", self.phone_door_change)
+        r.add_get("/api/stick", self.stick_status)
+        r.add_post("/api/stick", self.stick_change)
         r.add_post("/api/telegram/update", self.telegram_update)
         r.add_post("/api/apps/connected", self.app_connected)
         r.add_post("/api/credits/low", self.credits_low)
