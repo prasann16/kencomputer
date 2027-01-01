@@ -732,6 +732,27 @@ class WebApp:
         return (f"Ken's answer: {answer}\n\n(What Ken said earlier while working, usually just thinking out loud. "
                 f"Don't read it out; use it only if the answer above doesn't answer them: {notes})")
 
+    async def voice_say(self, request):
+        """Ken's reply as sound for a Ken stick's speaker, for the phone app that carries a stick's notes over
+        Bluetooth: the same voice, cut into the same sentences, as a stick on Wi-Fi hears (stick.py). Made in a file,
+        never played on this computer. Only where that voice exists (a Mac)."""
+        text = str((await self._body(request)).get("text", ""))[:20000]
+        if not text.strip():
+            return _json({"error": "nothing to say"}, 400)
+        import base64
+        import sys
+        if sys.platform != "darwin":
+            return _json({"error": "This Ken has no voice for the stick."}, 501)
+        import stick
+        room = asyncio.Semaphore(4)  # the sentences are made side by side (the voice takes about a second each)
+
+        async def one(sentence: str) -> bytes:
+            async with room:
+                return await stick.speak(sentence)
+
+        sounds = await asyncio.gather(*map(one, stick.to_say(text)))
+        return _json({"rate": stick.RATE, "pieces": [base64.b64encode(pcm).decode() for pcm in sounds if pcm]})
+
     async def voice_remember(self, request):
         try:
             fact = self.engine.remember(str((await self._body(request)).get("fact", "")))
@@ -1038,11 +1059,14 @@ class WebApp:
                 # goes to Ken the moment they choose (_release_first_task), on what they chose.
                 return _json({"ok": True, "message": self.engine.log_message(pid, "you", text, files=files, via="app", held=True, **extra)})
             await self._choose_ai("credits")  # wrote without choosing (an app without the screen): Ken AI credits
-        message = self.engine.log_message(pid, "you", text, files=files, via="app", **extra)
+        # Said into their Ken stick and carried here by the phone app (Bluetooth): Ken is told so, exactly as for a
+        # stick on Wi-Fi (stick.py), and answers short. An app that doesn't say so sends a message like any other.
+        via = "stick" if b.get("via") == "stick" else "app"
+        message = self.engine.log_message(pid, "you", text, files=files, via=via, **extra)
         self._release_first_task()
         # A voice note's files are its recording and anything attached with it: Ken gets them all, and knows the
         # recording is the note it already has in words (see send_message).
-        self._spawn(self.engine.send_message(pid, text, files, log_user=False, via="app", steer=True, library=library,
+        self._spawn(self.engine.send_message(pid, text, files, log_user=False, via=via, steer=True, library=library,
                                              message_id=message["id"]))
         return _json({"ok": True, "message": message})
 
@@ -2156,6 +2180,7 @@ class WebApp:
         r.add_post("/api/onboarding", self.onboarding_facts)
         r.add_get("/api/voice/context", self.voice_context)
         r.add_post("/api/voice/ask", self.voice_ask)
+        r.add_post("/api/voice/say", self.voice_say)
         r.add_post("/api/voice/remember", self.voice_remember)
         r.add_post("/api/voice/done", self.voice_done)
         r.add_post("/api/command", self.command)

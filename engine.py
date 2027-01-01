@@ -2690,7 +2690,7 @@ class Engine:
         takes messages while it works, instead of waiting for it to finish.
         `message_id`: their message's id when the caller logged it (log_user=False), so screens can mark it Queued.
         `waiting`: told True when the message starts waiting for Ken to read it, and False once it has been read
-        (Telegram shows its Stop-and-answer-now button in between)."""
+        (for a caller that wants to show it; Telegram deliberately shows nothing)."""
         if pid != HOME:
             self.get_agent(pid)
         if self.is_off():
@@ -3194,8 +3194,9 @@ class Engine:
         self.broadcast("chat.queued", pid, ids=ids)
 
     async def send_now(self, pid: str) -> bool:
-        """Send now on a Queued message (the app), Stop and answer this now (Telegram): Ken stops what it's on and reads
-        what's waiting. A message waiting inside the reply under way is read there, and Ken carries on from it. One
+        """Send now on a Queued message (the app; Telegram has no such button, there /stop interrupts): Ken stops what
+        it's on and reads what's waiting. A message waiting inside the reply under way is read there, and Ken carries
+        on from it. One
         the AI couldn't take into that reply waits for it to end, so the reply is stopped and the message starts its
         own turn, which is told the last one was cut short. Stop is different: it ends the work, and a message waiting
         in it goes unanswered. False when nothing waits (Ken got to it first)."""
