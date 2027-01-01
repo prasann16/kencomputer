@@ -7,11 +7,32 @@ is just plumbing. https://kencomputer.dev
 
 from __future__ import annotations
 
+import os
 import sys
+
+# An engine update brings the libraries the app it runs in was built without, in libs/ beside this file
+# (desktop/engine_package.py). Last on the path: what the app has itself is always the copy that's used.
+_libs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "libs")
+if os.path.isdir(_libs) and _libs not in sys.path:
+    sys.path.append(_libs)
+
+# Hosted Ken, as it starts: be on the version this computer's track names (hosted_track.py). Before anything else is
+# loaded, so a version that can't start still moves when its track is pointed at another one (the undo).
+if __name__ == "__main__" and len(sys.argv) == 1 and not getattr(sys, "frozen", False):
+    try:
+        import hosted_track
+        hosted_track.at_start()  # exits when it moved the checkout: the supervisor starts that version
+    except Exception:  # never a reason not to start
+        pass
 
 if "--ken-mcp" in sys.argv[1:]:
     from ken_mcp import main as mcp_main
     mcp_main()
+    raise SystemExit(0)
+
+if sys.argv[1:2] == ["--browser-keeper"]:  # holds the connection to their Chrome across engine restarts
+    from browser_keeper import main as keeper_main
+    keeper_main()
     raise SystemExit(0)
 
 if sys.argv[1:2] in (["--video-setup"], ["--video-cut"], ["--video-render"], ["--video-captions"], ["--video-stills"], ["--video-colors"]):  # Ken sets up Remotion the first time it's needed
@@ -137,6 +158,10 @@ if sys.argv[1:2] == ["--apps-file"]:  # hosted Ken: a file here, ready for an ap
     import apps
     raise SystemExit(apps.file_main(sys.argv[2:]))
 
+if sys.argv[1:2] == ["--esptool"]:  # the tool that puts the Ken stick's program on it, run by Ken's own Python (stick_setup.py)
+    import esptool
+    raise SystemExit(esptool.main(sys.argv[2:]))
+
 if sys.argv[1:2] == ["--held"]:  # a chat's command, run so that a long one carries on by itself (held.py, brains.held_hooks)
     import held
     raise SystemExit(held.main(sys.argv[2:]))
@@ -176,6 +201,7 @@ from dotenv import load_dotenv
 
 import crash
 import engine_updates
+import hosted_track
 import runtimes
 
 from brains import ClaudeBrain
@@ -183,7 +209,7 @@ from codex_brain import CodexBrain
 from engine import CREDIT_MODELS, HOME, OTHER_SKILLS, Engine, first_contact_prompt, prepare_skills
 from usage import Usage
 from web import DOWNLOADS, UPLOADS, WebApp, share_download, use_ai
-from connections import Connections
+from connections import BROWSERS, Connections, browser_installed, browser_profile
 from onboarding import (Onboarding, CodexOnboarding, BrainOnboarding, drop_env, included_ai_in_use, included_ai_key,
                         included_ai_model, own_claude, save_env, use_included_ai, voice_installed)
 from ken_mcp import SharedServer, external_server, media_server
@@ -243,12 +269,17 @@ SHARED_MCP: dict[str, dict] = {}  # name -> how a chat reaches a server every ch
 
 
 def browser_mcp() -> dict:
-    """The user's own Chrome, through Google's Chrome DevTools MCP server.
-
-    The Mac app ships the server and its own Node (KEN_NODE, KEN_BROWSER_MCP); a
-    terminal install uses Node from PATH. Without Node, Ken has no browser tools.
-    Chats share one server through the app server, so Chrome asks to allow Ken once."""
-    return {"browser": SHARED_MCP["browser"]} if "browser" in SHARED_MCP else browser_command()
+    """Chats share one connection through the app server so the browser asks for access once."""
+    if "browser" in SHARED_MCP:
+        return {"browser": SHARED_MCP["browser"]}
+    config = browser_command()
+    browser = config.get("browser")
+    if browser and "--autoConnect" in browser["args"]:
+        # Without the HTTP app, run the same per-call listener check over stdio.
+        proxy = external_server("browser", KEN_HOME)
+        proxy["args"].extend([CONNECTIONS.browser(), browser["command"], *browser["args"]])
+        config["browser"] = {**proxy, "env": browser["env"]}
+    return config
 
 
 def browser_folders() -> list[str]:
@@ -268,11 +299,47 @@ def browser_folders() -> list[str]:
     return [str(k) for k in kept]
 
 
-def browser_command() -> dict:
-    import shutil
+def press_allow() -> int:
+    """Click Allow on Chrome's "Allow remote debugging?" box, on a Mac that lets Ken press buttons (chrome_allow.py)."""
+    import chrome_allow
+    from connections import browser_listening
 
-    env = {"CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1", "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"}
-    args = ["--autoConnect"]
+    try:
+        port = int((browser_profile("chrome") / "DevToolsActivePort").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return 0
+    pid = chrome_allow.listener(port)
+    if not pid or not browser_listening("chrome") or chrome_allow.listener(port) != pid or CONNECTIONS.browser() != "chrome":
+        return 0
+    return chrome_allow.click_allow(pid)
+
+
+def their_chrome(args: list) -> dict:
+    """How the shared server is run when it drives their own Chrome: under a keeper, so a restart of Ken is not a
+    new connection (Chrome asks "Allow remote debugging?" for each one), and with Allow clicked for them on a Mac
+    where Ken may (KEN_CHROME_ALLOW=0 in .env leaves the box to them)."""
+    if "--autoConnect" not in args or CONNECTIONS.browser() != "chrome":
+        return {}
+    return {"keep": KEN_HOME, "allow": press_allow if sys.platform == "darwin" and os.environ.get("KEN_CHROME_ALLOW") != "0" else None}
+
+
+OWN_BROWSER_REST = 10 * 60  # Ken's own Chrome is closed when no job has used it for this long
+
+
+def own_browser_command() -> dict:
+    """Ken's own Chrome for background jobs on their computer: started by the browser server itself, hidden, with
+    an empty profile that is thrown away. So testing and scraping stay out of their Chrome. {} where their Chrome
+    isn't what `browser` is (a computer in the cloud already has only Ken's own), and where they chose another
+    browser and have no Chrome: the server can only start a Chrome, so there a job uses their browser."""
+    if os.environ.get("KEN_PLATFORM") or os.environ.get("KEN_JOB_BROWSER") == "theirs":
+        return {}
+    if CONNECTIONS.browser() != "chrome" and not browser_installed("chrome"):
+        return {}
+    # Never inherit the signed-in browser's userDataDir or Safari adapter.
+    return devtools_command(["--headless", "--isolated"]).get("browser", {})
+
+
+def browser_command() -> dict:
     if os.environ.get("KEN_PLATFORM"):
         # A computer in the cloud has no Chrome of theirs: Ken's own headless Chromium, if this plan has one.
         chromium = os.environ.get("KEN_CHROMIUM", "")
@@ -280,6 +347,21 @@ def browser_command() -> dict:
             return {}
         args = ["--headless", "--isolated", f"--executablePath={chromium}", "--chromeArg=--no-sandbox",
                 "--chromeArg=--disable-dev-shm-usage"]
+    else:
+        key = CONNECTIONS.browser()
+        if key == "safari":
+            return {"browser": external_server("safari", KEN_HOME)}
+        # Chrome is found by the server itself, with the options it has always had: the keeper holding the one
+        # allowed connection is known by them (browser_keeper.identity), so changing them would end it and
+        # Chrome would ask everyone to allow Ken again.
+        args = ["--autoConnect"] + ([] if key == "chrome" else [f"--userDataDir={browser_profile(key)}"])
+    return devtools_command(args)
+
+
+def devtools_command(args: list[str]) -> dict:
+    import shutil
+
+    env = {"CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1", "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"}
     args += [f"--workspace={folder}" for folder in browser_folders()]
     node, script = os.environ.get("KEN_NODE"), os.environ.get("KEN_BROWSER_MCP")
     if node and script and Path(script).exists():
@@ -405,12 +487,14 @@ def video_prompt() -> str:
 
 
 BROWSER_PROMPT = (
-    "BROWSER: the `browser` tools drive the user's own Chrome, signed in to their accounts: open a "
-    "new tab for your work (don't take over theirs), read pages, click, type, take screenshots. Use it "
+    "BROWSER: the `browser` tools drive the user's own {name}, signed in to their accounts: "
+    "{abilities} Use it "
     "for anything that needs a website, a login or a form, including posting to their social accounts. "
     "Before you post, send, buy, or change an account setting, show them exactly what you'll do and wait "
-    "for a yes. If the browser tools can't reach Chrome, it isn't connected. Tell them in one line: Settings → Tools → Chrome → Connect, then switch on “Allow remote "
-    "debugging” in the Chrome page that opens. Say you'll carry on once it's connected."
+    "for a yes. If the tools can't reach {name}, ask them to go to Settings → Tools → Browser, "
+    "choose {name} and click Connect. {setup} Say you'll carry on once it's connected. "
+    "Reach their {name} only through these shared tools, never with a script, Playwright or Puppeteer of your own. "
+    "A script that needs a browser starts its own with an isolated profile."
 )
 
 # Email and calendars; connecting or disconnecting reopens sessions so they get the right tools.
@@ -1120,7 +1204,7 @@ def where_facts() -> dict:
         "app": kind != "server",  # the Ken app (on this computer, or in their browser for one in the cloud)
         "mac_app": kind == "mac" and bool(os.environ.get("KEN_APP_VERSION")),
         "keep_awake": kind == "mac",  # coffee: only a Mac can be kept awake (coffee())
-        "browser": ("theirs" if own else "own") if browser_mcp() else "",  # their Chrome, or Ken's own headless one
+        "browser": ("theirs" if own else "own") if browser_mcp() else "",  # their browser, or Ken's own headless one
         "telegram": bool(ALLOWED_USER_ID),
         "voice": voice_available(),
     }
@@ -1156,7 +1240,7 @@ def where_you_are(f: dict | None = None) -> str:
         app = ("The Ken app, in their web browser, has" if kind == "cloud" else "The Ken app on this computer has")
         settings = ("Plan (what's left of it), AI (their own Claude or ChatGPT, or Ken AI credits), Apps (Gmail, "
                     "Calendar and more), Phone (Telegram) and Account" if kind == "cloud" else
-                    "AI accounts (connect Claude, Codex, or both), Tools (Chrome, email and calendar plus any tool you "
+                    "AI accounts (connect Claude, Codex, or both), Tools (browser, email and calendar plus any tool you "
                     "add), Phone and Privacy")
         phone = ("Ken on your phone is Telegram" if kind == "cloud" else "Ken on your phone is their own Telegram bot")
         lines.append(
@@ -1203,8 +1287,15 @@ def where_you_are(f: dict | None = None) -> str:
 
 
 def browser_prompt() -> str:
-    """Their own Chrome on their computer; Ken's own browser on a computer in the cloud."""
-    return {"theirs": BROWSER_PROMPT, "own": HEADLESS_BROWSER_PROMPT}.get(where_facts()["browser"], "")
+    kind = where_facts()["browser"]
+    if kind != "theirs":
+        return HEADLESS_BROWSER_PROMPT if kind == "own" else ""
+    key = CONNECTIONS.browser()
+    if key == "safari":
+        return BROWSER_PROMPT.format(name="Safari", abilities="Open a new window for your work, read pages, click and fill forms. "
+                                     "Use new_page for cross-site links. Redirect-based sign-in and screenshots are unavailable.", setup="Follow the Safari permission steps there.")
+    return BROWSER_PROMPT.format(name=BROWSERS[key]["name"], abilities="Open a new tab for your work (don't take over theirs), "
+                                 "read pages, click, type, take screenshots.", setup="Switch on “Allow remote debugging” there.")
 
 
 def agent_tools_prompt(only) -> str:
@@ -1314,6 +1405,13 @@ def split_chunks(text: str, limit: int = TELEGRAM_MAX) -> list[str]:
         text = text[cut:].lstrip("\n")
     chunks.append(text)
     return chunks
+
+
+async def reply_long(msg, text: str, **first) -> None:
+    """A plain reply of any length: Telegram refuses a message over 4,096 characters, so a long one goes out as
+    several, cut between lines. `first` (the quote) goes with the first message only."""
+    for i, chunk in enumerate(split_chunks(text)):
+        await msg.reply_text(chunk, **(first if i == 0 else {}))
 
 
 def quoting(message_id: int | None) -> dict:
@@ -1557,40 +1655,53 @@ def update_would_cut_in() -> bool:
 
 async def update_when_quiet(app_dir: Path) -> None:
     """Hosted Ken: its computer sleeps after 5 minutes without requests, and waking resumes it exactly as it was, so
-    it would never start fresh to pick up a new version (ken-supervise pulls only when Ken starts). So once nobody has
-    used it for 2 minutes (no page open, nothing running, no message coming in), it looks for a new version and, when
-    the engine changed, exits: ken-supervise pulls and starts the new one before the computer goes to sleep. Nobody is
-    ever cut off, and the next visit finds the newest Ken."""
+    it would never start fresh to pick up a new version. So once nobody has used it for 2 minutes (no page open,
+    nothing running, no message coming in), it looks at the version its track names (hosted_track.py: stable unless
+    this computer follows beta) and, when the engine differs, moves to it and exits: ken-supervise starts it before the
+    computer goes to sleep. Nobody is ever cut off. A checkout on a branch someone is trying follows that branch."""
     global RUNNING_REV
     import web as web_module
 
     quiet = lambda: web_module.quiet_seconds() >= QUIET_BEFORE_UPDATE and not restart_would_cut_in()
+    tracked = hosted_track.following(app_dir)
+
+    async def git(*args: str) -> tuple[int, str]:
+        proc = await asyncio.create_subprocess_exec(
+            "git", "-C", str(app_dir), *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(), 60)
+        return proc.returncode, out.decode().strip()
+
+    async def wanted() -> str:
+        if tracked:
+            rev = await asyncio.to_thread(hosted_track.named, KEN_HOME)
+            return rev if rev and rev != RUNNING_REV and await asyncio.to_thread(hosted_track.has, app_dir, rev) else ""
+        await git("fetch", "-q")
+        return (await git("rev-parse", "@{u}"))[1]
+
+    async def take(rev: str) -> bool:
+        if tracked:
+            return await asyncio.to_thread(hosted_track.move, app_dir, rev)
+        return (await git("pull", "--ff-only", "-q"))[0] == 0
+
     checked = 0.0
     while True:
         await asyncio.sleep(QUIET_CHECK_EVERY)
         try:
+            if engine_updates.LOOK_NOW:  # this computer was just put on the other track
+                engine_updates.LOOK_NOW, checked = False, 0.0
             if not quiet() or (checked and time.monotonic() - checked < 600):
                 continue
             checked = time.monotonic()
-            fetch = await asyncio.create_subprocess_exec(
-                "git", "-C", str(app_dir), "fetch", "-q", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-            await asyncio.wait_for(fetch.communicate(), 60)
-            head = await asyncio.create_subprocess_exec(
-                "git", "-C", str(app_dir), "rev-parse", "@{u}", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-            out, _ = await head.communicate()
-            newest = out.decode().strip()
+            newest = await wanted()
             if not newest or newest == RUNNING_REV:
                 continue
             if not await engine_changed(app_dir, RUNNING_REV, newest):  # only screens or docs: no restart needed
-                pull = await asyncio.create_subprocess_exec(
-                    "git", "-C", str(app_dir), "pull", "--ff-only", "-q", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-                await pull.communicate()
-                if pull.returncode == 0:
+                if await take(newest):
                     RUNNING_REV = newest
                 continue
-            if quiet():
+            if quiet() and (not tracked or await take(newest)):
                 log.info("quiet: updating %s -> %s (restarting)", RUNNING_REV[:8], newest[:8])
-                os._exit(0)  # ken-supervise pulls the new version and starts it
+                os._exit(0)  # ken-supervise starts the new version (and, on a branch, pulls it first)
         except Exception as e:
             log.warning("update check failed: %r", e)
 
@@ -1935,7 +2046,7 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not text:
         await msg.reply_text("🎙️ Couldn't make out any speech in that one.")
         return
-    await msg.reply_text(f"🎙️ “{text}”", do_quote=True, allow_sending_without_reply=True)
+    await reply_long(msg, f"🎙️ “{text}”", do_quote=True, allow_sending_without_reply=True)
     log_history("you", f"[sent voice note: {kept.name}]")
     await handle_prompt(update, voice_prompt(text, kept), reply_context(msg), said=text, files=[kept.name])
 
@@ -2008,7 +2119,7 @@ async def cmd_stop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     elif jobs:  # nothing in the chat: /stop means the work in the background
         for run in jobs:
             asyncio.create_task(ENGINE.stop_run(run["id"], by="you"))
-        await update.effective_message.reply_text("🛑 Stopping " + ", ".join(r["title"] for r in jobs) + ".")
+        await reply_long(update.effective_message, "🛑 Stopping " + ", ".join(r["title"] for r in jobs) + ".")
     else:
         await update.effective_message.reply_text("Nothing is running.")
 
@@ -2853,6 +2964,51 @@ async def brain_connected(backend=None) -> None:
     await asyncio.gather(*(refresh_models_file(backend=name) for name in ([backend] if backend else BRAINS)))
 
 
+async def share_browser(web_app: WebApp, origin: str) -> None:
+    """Retire the old URL too. A task in progress must never switch accounts mid-action."""
+    initial = not hasattr(web_app, "browser_route")
+    old = web_app.shared.pop(getattr(web_app, "browser_route", ""), None)
+    web_app.browser_route = ""
+    SHARED_MCP.pop("browser", None)
+    if browser := browser_command().get("browser"):
+        route = web_app.browser_route = "browser-" + secrets.token_hex(8)
+        key = CONNECTIONS.browser() if "--autoConnect" in browser["args"] else ""
+        web_app.shared[route] = SharedServer(browser["command"], browser["args"], browser.get("env"),
+                                            browser_key=key, **their_chrome(browser["args"]))
+        SHARED_MCP["browser"] = {"type": "http", "url": f"{origin}/mcp/{route}",
+                                 "headers": {"Authorization": f"Bearer {web_app.token}"}}
+    if initial:
+        ENGINE.chat_tools.clear()
+    else:
+        ENGINE.browser_changed()
+    if old:
+        await old.close(retire=True)
+
+
+async def reach_chrome(server: SharedServer, wait: float = 180) -> None:
+    """At start: take up the connection to their Chrome that the keeper held while Ken was away. When there is none
+    (the computer or Chrome has just started) and Ken can click Allow itself, connect now rather than at the first
+    browser call: after a restart a Mac that signs in by itself is unlocked for a few minutes, the one time the
+    box can be clicked with nobody there."""
+    import chrome_allow
+    from connections import browser_listening
+
+    try:
+        if await server.ready(start=False) or not server.allow or not os.environ.get("KEN_APP_VERSION"):
+            return  # only the installed app goes to their Chrome unasked: never a checkout or a test
+        if not await asyncio.to_thread(chrome_allow.allowed):
+            return
+        for _ in range(int(wait / 3)):  # Chrome may still be starting
+            if server.closed or CONNECTIONS.browser() != "chrome":
+                return
+            if await asyncio.to_thread(browser_listening, "chrome"):
+                await server.handle({"jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": {"name": "list_pages", "arguments": {}}})
+                return
+            await asyncio.sleep(3)
+    except Exception as exc:
+        log.warning("couldn't reach Chrome at start: %s", exc)
+
+
 async def start_engine() -> WebApp | None:
     ENGINE.configure_home(WORKSPACE, build_system, lambda: AGENT_PROMPT)
     ENGINE.tools = lambda only, backend: {**(browser_mcp() if "browser" in only else {}), **media_mcp(backend), **apps_mcp(),
@@ -2872,6 +3028,10 @@ async def start_engine() -> WebApp | None:
     old = load_sessions().get(str(ALLOWED_USER_ID))
     if old and not ENGINE.kv_get(f"session:{HOME}"):
         ENGINE.kv_set(f"session:{HOME}", old)  # keep the conversation from before the app existed
+    # Overdue jobs can resume while account setup is still waiting. Use the
+    # isolated server directly until the shared HTTP route is available.
+    own = own_browser_command()
+    ENGINE.own_browser = (lambda: own) if own else None
     ENGINE.start()
     try:
         migrate_jobs()
@@ -2891,13 +3051,27 @@ async def start_engine() -> WebApp | None:
     ACCOUNTS = setup
     ENGINE.forget_dead_claude = setup.providers["claude"].forget_if_dead
     use_signed_in_account()
-    browser = browser_command().get("browser")
-    shared = {"browser": SharedServer(browser["command"], browser["args"], browser.get("env"))} if browser else {}
+    shared = {}
+    if own:
+        shared["own_browser"] = SharedServer(own["command"], own["args"], own.get("env"), idle=OWN_BROWSER_REST)
     web_app = WebApp(ENGINE, KEN_HOME, RUNNING_REV, transcribe if voice_available() else None, COMMANDS, setup, CONNECTIONS, (list_jobs, set_job), PHONE, (privacy_status, set_privacy), shared, apply_onboarding)
     if os.environ.get("KEN_NOTIFY_URL"):
         task = asyncio.create_task(notify_app(web_app))
         APP_TASKS.add(task)
+    if sys.platform == "darwin":  # the Ken stick: set up over this Mac's USB, then it talks to this Mac over Wi-Fi
+        import stick
+        import stick_setup
+        door = stick.Stick(ENGINE, KEN_HOME, transcribe if voice_available() else None, lambda: web_app._brain_connected(HOME))
+        web_app.stick = stick_setup.Setup(door, lambda: ENGINE.broadcast("stick", None, **web_app.stick.view()))
+        APP_TASKS.add(asyncio.create_task(web_app.stick.watch()))
     host, port = os.environ.get("KEN_WEB_HOST", "127.0.0.1"), int(os.environ.get("KEN_WEB_PORT", "7777"))
+    if not os.environ.get("KEN_PLATFORM") and host in ("127.0.0.1", "localhost"):
+        # The Ken phone app talking to this computer's Ken (Settings → Phone): off until switched on, paired phones only.
+        # Never beside an app that listens beyond this computer: the door stands in front of a loopback-only Ken.
+        import phone_door
+        web_app.phone_door = phone_door.PhoneDoor(KEN_HOME, port, notify=phone_door_news,
+                                                  changed=lambda: ENGINE.broadcast("phone-door", None, **web_app.phone_door.view()))
+        APP_TASKS.add(asyncio.create_task(web_app.phone_door.watch()))
     # After a restart the old process may hold the port for a moment; wait for it.
     for attempt in range(15):
         try:
@@ -2906,6 +3080,18 @@ async def start_engine() -> WebApp | None:
             for name in shared:
                 SHARED_MCP[name] = {"type": "http", "url": f"http://{local}:{port}/mcp/{name}",
                                     "headers": {"Authorization": f"Bearer {web_app.token}"}}
+            if "own_browser" in shared:
+                # Asked each time: after a switch to a browser that leaves Ken no Chrome to start, a job uses theirs.
+                ENGINE.own_browser = lambda: SHARED_MCP["own_browser"] if own_browser_command() else None
+
+            async def switch_browser():
+                await share_browser(web_app, f"http://{local}:{port}")
+
+            CONNECTIONS.on_browser_change = switch_browser
+            await switch_browser()
+            server = web_app.shared.get(web_app.browser_route)
+            if server and server.keep:
+                APP_TASKS.add(asyncio.create_task(reach_chrome(server)))
             return web_app
         except OSError as e:
             if attempt == 14:
@@ -2934,6 +3120,23 @@ def two_places() -> bool:
 def elsewhere(place: str) -> bool:
     """They're talking to Ken in the other place, so this one stays quiet."""
     return two_places() and LAST_PLACE not in ("", place)
+
+
+async def phone_door_news(text: str) -> None:
+    """A phone was paired with this computer's Ken (or its list was tampered with): said where the owner will see it,
+    a notification on this Mac (no sound) and a line on Telegram."""
+    if sys.platform == "darwin":
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "osascript", "-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "Ken"', "-e", "end run", text,
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            await asyncio.wait_for(proc.wait(), 10)
+        except (OSError, asyncio.TimeoutError):
+            pass
+    try:
+        await send_outbound(PHONE.bot, text)
+    except Exception as e:
+        log.warning("couldn't say on Telegram that a phone was paired: %s", e)
 
 
 async def notify_telegram(app) -> None:
@@ -3098,7 +3301,9 @@ async def on_approval_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def refresh_models_file(app=None, *, backend="claude") -> None:
     """Fetch the selected backend's model list; leave it on disk
-    for the assistant to read when asked about switching."""
+    for the assistant to read when asked about switching. A fetch that fails changes nothing: the list on disk stays
+    as it is until the next normal check (the runtime's own list is shorter and misses the newest models, so it only
+    fills in when there is no list at all)."""
     try:
         if backend == "codex":
             from codex_brain import codex_client
@@ -3137,8 +3342,8 @@ async def refresh_models_file(app=None, *, backend="claude") -> None:
         models_file(backend).write_text("\n".join(models) + "\n")
         log.info("refreshed model list (%d models)", len(models))
     except Exception as e:
-        log.warning("model list refresh failed: %s", e)
-        if backend == "claude" and not os.environ.get("ANTHROPIC_API_KEY"):
+        log.warning("%s model list refresh failed: %s", backend, e)
+        if backend == "claude" and not os.environ.get("ANTHROPIC_API_KEY") and not available_models(backend):
             try:
                 from brains import claude_models
                 models = await claude_models()
@@ -3274,23 +3479,19 @@ async def model_choices(backend):
         return list(CREDIT_MODELS)
     if ACCOUNTS is not None and backend not in usable_brains():
         return []
-    # The list comes from the account's own /v1/models; refresh it daily as models change, and at once when the AI
-    # login changes (Ken AI credits list two models; their own Claude lists every model it offers).
+    # The list comes from the account's own /v1/models. Ken checks it once a day, and at once when the AI login changes
+    # (Ken AI credits list two models; their own Claude lists every model it offers). The stamp file says which login
+    # was last checked, and its age says when. A check that fails still counts as that day's check: the list stays as
+    # it is and nothing is asked again until the next day or login, however often the menu opens.
     path = models_file(backend)
     stamp, login = path.with_name(path.name + ".from"), models_login(backend)
     try:
-        listed_for = stamp.read_text().strip()
+        checked, listed_for = stamp.stat().st_mtime, stamp.read_text().strip()
     except OSError:
-        listed_for = ""
-    before = path.stat().st_mtime if path.exists() else 0
-    stale = not before or time.time() - before > 86400
-    if stale or not available_models(backend) or listed_for != login:
-        def seen():  # the list file as it is now; Windows' clock can give a rewrite the same timestamp
-            return (path.stat().st_mtime_ns, path.read_bytes()) if path.exists() else None
-        was = seen()
+        checked, listed_for = 0, ""
+    if time.time() - checked > 86400 or listed_for != login:
+        stamp.write_text(login + "\n")  # before asking, so two menus opening together make one request
         await refresh_models_file(backend=backend)
-        if path.exists() and seen() != was:  # only a list that came back is marked as this login's
-            stamp.write_text(login + "\n")
     return available_models(backend)
 
 
@@ -3333,8 +3534,11 @@ async def model(arg: str = "") -> dict:
                     "choices": [], "current": ""}
         return {"reply": "On Ken AI credits Ken picks the model for you. For other models, connect your own Claude or ChatGPT in Settings.",
                 "choices": [], "current": ""}
+    current = active_model(backend)
+    if current and current not in models:  # the one in use is always shown, even when the account's list lacks it
+        models = [current, *models]
     if not want:
-        return {"reply": f"Model — current: {active_model(backend) or 'default'}", "choices": models, "current": active_model(backend)}
+        return {"reply": f"Model — current: {current or 'default'}", "choices": models, "current": current}
     match = next((m for m in models if m == want), None) or next((m for m in models if want in m), None)
     if not match:
         return {"reply": f"No model matching “{want}”."}
@@ -3355,17 +3559,13 @@ async def cmd_usage(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.effective_message.reply_text((await usage())["reply"])
 
 
-TODO_SHOWN = 40  # to-dos in one phone message; the rest are counted
-
-
 def todo_text() -> str:
-    """/todo: their open to-dos as plain lines (no table, no Markdown: it is read on a phone)."""
+    """/todo: every open to-do as a plain line (no table, no Markdown: it is read on a phone). A long list goes out as
+    several messages (reply_long), so nothing is left off."""
     lines = ENGINE.todo_lines()
     if not lines:
         return "Nothing on your to-do list. Tell me what you have to do and I'll keep it here."
-    more = len(lines) - TODO_SHOWN
-    return "\n".join([f"To do ({len(lines)}):", *(f"• {ln}" for ln in lines[:TODO_SHOWN]),
-                      *([f"and {more} more."] if more > 0 else [])])
+    return "\n".join([f"To do ({len(lines)}):", *(f"• {ln}" for ln in lines)])
 
 
 def _run_for(run: dict, now: float) -> str:
@@ -3391,17 +3591,17 @@ def jobs_text() -> str:
              (("Running now", running), ("Waiting to start", waiting), ("Paused at a usage limit", paused)) if rows]
     if not parts:
         return "Nothing is running in the background right now."
-    return "\n\n".join("\n".join(p) for p in parts)[:3900]
+    return "\n\n".join("\n".join(p) for p in parts)
 
 
 async def cmd_todo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if authorized(update):
-        await update.effective_message.reply_text(todo_text())
+        await reply_long(update.effective_message, todo_text())
 
 
 async def cmd_jobs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if authorized(update):
-        await update.effective_message.reply_text(jobs_text())
+        await reply_long(update.effective_message, jobs_text())
 
 
 async def cmd_coffee(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

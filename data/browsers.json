@@ -1,0 +1,13 @@
+{
+  "chrome": {"name": "Chrome", "app": "Google Chrome", "scheme": "chrome", "darwin": "Google/Chrome", "win32": "Google/Chrome/User Data", "linux": "google-chrome"},
+  "dia": {"name": "Dia", "scheme": "dia", "darwin": "Dia/User Data"},
+  "safari": {"name": "Safari", "darwin": null},
+  "edge": {"name": "Microsoft Edge", "scheme": "edge", "darwin": "Microsoft Edge", "win32": "Microsoft/Edge/User Data", "linux": "microsoft-edge"},
+  "brave": {"name": "Brave", "app": "Brave Browser", "scheme": "brave", "darwin": "BraveSoftware/Brave-Browser", "win32": "BraveSoftware/Brave-Browser/User Data", "linux": "BraveSoftware/Brave-Browser"},
+  "arc": {"name": "Arc", "scheme": "chrome", "darwin": "Arc/User Data"},
+  "vivaldi": {"name": "Vivaldi", "scheme": "vivaldi", "darwin": "Vivaldi", "win32": "Vivaldi/User Data", "linux": "vivaldi"},
+  "chromium": {"name": "Chromium", "scheme": "chrome", "darwin": "Chromium", "win32": "Chromium/User Data", "linux": "chromium"},
+  "chrome-beta": {"name": "Chrome Beta", "app": "Google Chrome Beta", "scheme": "chrome", "darwin": "Google/Chrome Beta", "win32": "Google/Chrome Beta/User Data", "linux": "google-chrome-beta"},
+  "chrome-dev": {"name": "Chrome Dev", "app": "Google Chrome Dev", "scheme": "chrome", "darwin": "Google/Chrome Dev", "win32": "Google/Chrome Dev/User Data", "linux": "google-chrome-unstable"},
+  "chrome-canary": {"name": "Chrome Canary", "app": "Google Chrome Canary", "scheme": "chrome", "darwin": "Google/Chrome Canary", "win32": "Google/Chrome SxS/User Data"}
+}
