@@ -1,5 +1,6 @@
 """Hosted Ken's apps: Ken asks its host what's connected (never guesses), hands out the host's one-tap Connect
 link for the rest, and carries on in the chat that gave the link once the host says it's connected."""
+import datetime
 import hashlib
 import io
 import json
@@ -207,7 +208,15 @@ async def test_credits_note_is_only_for_ken_in_the_cloud(engine, aiohttp_client,
 
 # ------------------------------------------------------------------ more than one account of an app
 
-NOV5 = 1793900000000  # 2026-11-05, ms
+NOV5 = int(datetime.datetime(datetime.date.today().year, 11, 5, 12).timestamp() * 1000)  # Nov 5 of this year, ms
+
+
+def test_a_connection_date_names_its_year_only_when_it_is_not_this_year():
+    """The labels below say "Nov 5" in whatever year the tests run (a date written in here broke them at New Year)."""
+    assert apps._when(NOV5) == "Nov 5"
+    last_year = datetime.datetime(datetime.date.today().year - 1, 11, 5, 12)
+    assert apps._when(int(last_year.timestamp() * 1000)) == f"Nov 5, {last_year.year}"
+    assert apps._when(None) == "" and apps._when("soon") == ""
 
 
 class AppsServer:
