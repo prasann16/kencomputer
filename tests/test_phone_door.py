@@ -459,7 +459,7 @@ async def test_allowlist_refuses(rig, method, path, body):
 @pytest.mark.parametrize("method, path, body", [
     ("GET", "/api/chats", None), ("GET", "/api/meta", None), ("POST", "/api/chats/home/messages", {"text": "hi", "files": [], "client_id": "1"}),
     ("PUT", "/api/chats/home/runtime", {"model": "x"}), ("POST", "/api/voice", None), ("POST", "/api/voice/ask", {"request": "x"}),
-    ("POST", "/api/setup", {"action": "use", "ai": "claude"}), ("POST", "/api/setup", {"action": "skip-phone"}),
+    ("POST", "/api/voice/say", {"text": "x"}), ("POST", "/api/setup", {"action": "use", "ai": "claude"}), ("POST", "/api/setup", {"action": "skip-phone"}),
     ("POST", "/api/approvals/a1", {"decision": "approve"}), ("POST", "/api/runs/r1/stop", None), ("GET", "/api/about/home", None),
     ("PUT", "/api/about/home/memory/note.md", {"text": "x"}), ("PATCH", "/api/jobs/morning-brief", {"on": False}),
     ("POST", "/api/power", {"on": False}), ("GET", "/api/canvas/c1", None), ("GET", "/api/chats/home/preview/a%20b.pdf", None),

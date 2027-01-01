@@ -64,7 +64,7 @@ ALLOWED: list[tuple[str, re.Pattern, bool]] = [(m, re.compile(p), q) for m, p, q
     ("PUT", rf"/api/chats/{SEG}/uploads/{SEG}", Q),
     ("POST", rf"/api/chats/{SEG}/uploads/{SEG}/done", False),
     ("GET", r"/api/(file|poster|watching)", Q),
-    ("POST", r"/api/voice(/ask|/remember|/done)?", False),
+    ("POST", r"/api/voice(/ask|/remember|/done|/say)?", False),
     ("POST", r"/api/power", False),
     ("POST", r"/api/setup", False),  # only the actions in SETUP_ACTIONS (checked in the body)
     ("POST", rf"/api/approvals/{SEG}", False),

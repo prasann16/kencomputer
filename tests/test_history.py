@@ -58,9 +58,9 @@ async def test_hearing_a_voice_note_leaves_no_files_in_kens_chat(engine, aiohttp
 def test_a_telegram_voice_note_keeps_its_recording(tmp_path, monkeypatch):
     import bot
     monkeypatch.setattr(bot, "INBOX_DIR", tmp_path)
-    first = bot.keep_voice_note(None, ".oga")
+    first = bot.free_name("voice-20261201-101500.oga")
     first.write_bytes(b"x")
-    second = bot.keep_voice_note(first.name, ".oga")
+    second = bot.free_name(first.name)
     assert first.parent == tmp_path and first.suffix == ".oga" and second != first
     assert str(first) in bot.voice_prompt("My voiceover.", first) and bot.voice_prompt("My voiceover.", first).startswith("My voiceover.")
 
