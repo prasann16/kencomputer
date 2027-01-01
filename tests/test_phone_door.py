@@ -419,12 +419,13 @@ async def test_someone_else_on_the_tailnet_is_refused(rig):
 async def test_caller_headers_dropped(rig):
     await rig.start()
     await rig.pair()
-    sent = {**rig.auth(), "X-Forwarded-Host": "evil.example", "X-Forwarded-Proto": "https", "Cookie": "ken_token=x", "x-ken-client": "phone",
+    sent = {**rig.auth(), "X-Forwarded-Host": "evil.example", "X-Forwarded-Proto": "https", "Cookie": "ken_token=x", "x-ken-client": "desktop",
             "x-ken-usage": '{"plan":"x"}', "X-Custom": "1", "x-ken-app": "1.1.2"}
     async with rig.http.get(rig.base + "/app/ken/api/meta?token=leak&x=1", headers=sent) as r:
         assert r.status == 200
     got = rig.seen[-1]
-    assert not {"x-forwarded-host", "x-forwarded-proto", "x-forwarded-for", "cookie", "x-ken-client", "x-ken-usage", "x-custom", "origin"} & set(got["headers"])
+    assert not {"x-forwarded-host", "x-forwarded-proto", "x-forwarded-for", "cookie", "x-ken-usage", "x-custom", "origin"} & set(got["headers"])
+    assert got["headers"]["x-ken-client"] == "phone"
     assert got["headers"]["x-ken-app"] == "1.1.2" and got["query"] == {"x": "1"}
     assert got["headers"]["host"] == f"127.0.0.1:{rig.engine_port}"
 
@@ -432,6 +433,8 @@ async def test_caller_headers_dropped(rig):
 # ---------------------------------------------------------------------- what gets through
 
 MAC_ONLY = [("POST", "/mcp/browser", None), ("POST", "/api/chats/home/files/paths", {"paths": ["/etc/passwd"]}),
+            ("GET", "/api/plugins", None), ("PUT", "/api/plugins/computer", {"option": "builtin"}),
+            ("DELETE", "/api/plugins/computer", None), ("POST", "/mcp/plugins/computer", {}),
             ("POST", "/api/agents/import", None), ("POST", "/api/phone", {"token": "1:abc"}), ("DELETE", "/api/phone", None),
             ("POST", "/api/phone/handoff", None), ("POST", "/api/setup", {"action": "token", "token": "x"}),
             ("POST", "/api/setup", {"action": "api-key", "key": "x"}), ("POST", "/api/setup", {"action": "disconnect"}),

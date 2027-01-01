@@ -573,6 +573,8 @@ class PhoneDoor:
             self.say("did", f"{phone.get('name', 'Phone')} {method} {path[:120]}")
         mine = self.open.setdefault(phone["id"], set())
         headers = {k: request.headers[k] for k in PASS_UP if k in request.headers}
+        if path == "/api/meta":
+            headers["x-ken-client"] = "phone"  # omit settings available only on the Mac
         try:
             headers["Authorization"] = "Bearer " + (self.home / "web-token").read_text().strip()
         except OSError:

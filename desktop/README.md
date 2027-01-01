@@ -12,6 +12,20 @@ First-run setup lives in the engine (`onboarding.py`): Connect Claude runs `clau
 
 Closing the window hides it. Quitting the app leaves the service (and Telegram) running.
 
+## Adding a bundled plugin
+
+Register a stable ID and a `Listing` in [ken_plugins.py](../ken_plugins.py) under
+`catalog()`. Include the access disclosure, an example and a factory that imports
+the implementation only when enabled. The factory receives a declared option ID
+or `default` for a plugin without options. Settings renders the listing and saves
+the selection locally. Only trusted code shipped with Ken can register plugins.
+
+Implement `Plugin` with MCP tool definitions, an optional prompt and async `call`.
+Use `begin` for per-reply state. Make `end` idempotent and ensure pending operations
+check for revocation before taking action or returning private data. Both providers
+share the same interface. See [Computer Use](../computer.py) and the
+[catalog tests](../tests/test_plugins.py).
+
 ## Development
 
 To run this checkout alongside an installed Ken:

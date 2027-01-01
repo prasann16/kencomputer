@@ -751,6 +751,26 @@ ol.conn-steps li { margin: 2px 0; }
 .sp-tabs button:hover:not(.on) { color: var(--ink); }
 .settings-page .sp-section h2 { display: none; } /* the tab already names the section */
 
+/* Optional tools, grouped by whether Ken has them. */
+.plugin-group { margin-top: var(--s6); display: grid; gap: var(--s3); }
+.plugin-label { color: var(--muted); font-size: var(--text-ui); font-weight: 500; }
+.plugin-card { min-width: 0; border: 1px solid var(--line-strong); border-radius: var(--r-card); padding: var(--s5); }
+.plugin-head, .plugin-options { display: flex; align-items: center; gap: var(--s3); }
+.plugin-icon { display: grid; place-items: center; width: 44px; height: 44px; background: var(--well); border-radius: var(--r-md); }
+.plugin-head h3 { flex: 1; font-size: var(--text-lg); font-weight: 600; line-height: 1.2; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.plugin-card p { margin: var(--s3) 0 0; line-height: 1.5; }
+.plugin-card .plugin-access { margin-top: var(--s2); color: var(--muted); font-size: var(--text-ui); }
+.plugin-options { flex-wrap: wrap; justify-content: space-between; margin-top: var(--s4); padding-top: var(--s4); border-top: 1px solid var(--line-strong); }
+.plugin-example { padding: var(--s3) var(--s4); border-radius: var(--r-md); background: var(--well); font-size: var(--text-ui); }
+@media (max-width: 420px) {
+  .sp-tabs:has(button:nth-child(5)) { gap: 0; }
+  .sp-tabs:has(button:nth-child(5)) button { padding-inline: 3px; font-size: var(--text-sm); }
+  .plugin-card { padding: var(--s3); }
+  .plugin-head { gap: var(--s2); }
+  .plugin-head h3 { font-size: var(--text-md); }
+  .plugin-icon { width: 34px; height: 34px; }
+}
+
 /* Hosted Settings → Apps: each connected app with its accounts, Disconnect on each, and Add another account. */
 .app-accounts { display: flex; flex-direction: column; gap: var(--s3); margin-bottom: var(--s4); }
 .app-group { display: flex; flex-direction: column; padding: var(--s2) var(--s5); border-radius: var(--r-card); background: var(--well); }
