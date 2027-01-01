@@ -1931,7 +1931,7 @@ function FirstThink({ usage, onPick, onConnected, onCredits }) {
 }
 
 
-// What Ken can use, connected right here: Chrome, email, calendar, plus any tool Ken adds itself.
+// What Ken can use, connected right here: browser, email, calendar, plus any tool Ken adds itself.
 // A connected tool has a switch (does Ken use it); one that isn't connected has Connect.
 // Connect any inbox over IMAP with its password. Ken finds who runs the email they typed (from the address, or a
 // business domain's mail records) and shows the steps to make the password it signs in with. onDone gets the new
@@ -1992,17 +1992,70 @@ function EmailForm({ onDone, onCancel }) {
   </div>`;
 }
 
+function BrowserTool({ browser, refresh }) {
+  const { id, choices, connected } = browser;
+  const { name, page } = choices.find((b) => b.id === id) || {};
+  const [open, setOpen] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const change = async (id, action) => {
+    setBusy(true); setError('');
+    try {
+      refresh(await api('/api/connections/browser', { json: { id, action }, timeout: 60000 }));
+      setOpen('');
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+  const safari = id === 'safari';
+  // A Mac app from before the picker only knows how to open Chrome's page: keep that working with a newer engine.
+  const desktop = window.kenDesktop?.connectBrowser || (id === 'chrome' && window.kenDesktop?.connectChrome ? () => window.kenDesktop.connectChrome() : undefined);
+  const waiting = !safari && (open === 'connect' && !connected || open === 'disconnect' && connected);
+  useEffect(() => {
+    if (!waiting || busy) return;
+    let live = true;
+    const t = setInterval(() => api('/api/connections').then((r) => { if (live) refresh(r); }).catch(() => {}), 1500);
+    return () => { live = false; clearInterval(t); };
+  }, [waiting, busy]);
+  if (!choices.length) return html`<p class="conn-steps">No supported browser found on this computer. Install a supported browser, then reopen Tools.</p>`;
+  const start = () => {
+    if (safari && connected) return change(id, 'disconnect');
+    setOpen(connected ? 'disconnect' : 'connect');
+    desktop?.(id);
+  };
+  return html`<div class="browser-tool">
+    ${browser.missing && html`<p class="conn-steps">Ken couldn’t find ${browser.missing} on this computer. Choose another browser or reinstall it.</p>`}
+    <div class="conn-list"><div>
+      <select class="np-input" aria-label="Browser Ken uses" value=${id} disabled=${busy} onChange=${(e) => {
+        const next = e.target.value;
+        e.target.value = id;
+        change(next, 'select');
+      }}>${!id && html`<option value="" disabled>Choose a browser</option>`}${choices.map((b) => html`<option value=${b.id}>${b.name}</option>`)}</select>
+      ${connected && html`<span class="conn-on"><i></i>${safari ? 'Enabled' : 'Debugging detected'}</span>`}
+      ${id && !waiting && !(safari && open && !connected) && html`<button class="text-action" disabled=${busy} onClick=${start}>${connected ? 'Disconnect' : 'Connect'}</button>`}
+    </div></div>
+    ${error && html`<p class="connect-error" role="alert">${error}</p>`}
+    ${safari && html`<p class="conn-steps">Ken can open new Safari windows, read pages, click and fill forms. Screenshots aren’t available.</p>`}
+    ${safari && open === 'connect' && !connected && html`<div class="conn-form">
+      <ol class="conn-steps">
+        <li>In Safari → Settings → Advanced, turn on <b>Show features for web developers</b>.</li>
+        <li>In Settings → Developer, turn on <b>Allow JavaScript from Apple Events</b>. This lets apps with Safari automation access run scripts on web pages.</li>
+        <li>Check access below and allow control of Safari if asked. Ken tests a blank window.</li>
+      </ol>
+      <div class="row np-actions"><button class="btn ghost" disabled=${busy} onClick=${() => { setOpen(''); setError(''); }}>Cancel</button>
+        <button class="btn primary" disabled=${busy} onClick=${() => change(id, 'connect')}>${busy ? 'Checking…' : 'Check access'}</button></div>
+    </div>`}
+    ${waiting && html`<div class="conn-form">
+      <p class="conn-steps">In ${name}, open <b>${page}</b> and switch ${connected ? 'off' : 'on'} <b>Allow remote debugging</b>.</p>
+      ${!connected && html`<p class="conn-steps">${id === 'chrome' ? 'Needs Chrome 144 or newer.' : 'If this switch is missing, update your browser or choose another one.'} Waiting for ${name}…</p>`}
+      <div class="row np-actions"><button class="btn ghost" onClick=${() => setOpen('')}>Cancel</button>
+        ${desktop && html`<button class="btn ghost" onClick=${() => desktop(id)}>Open ${name} again</button>`}</div>
+    </div>`}
+    ${!safari && connected && open === 'connect' && html`<p class="conn-steps">When ${name} asks, click <b>Allow</b> to let Ken use your browser.</p>`}
+  </div>`;
+}
+
 function ToolList({ tools, onUse, onAddTool, switches = true }) {
   const [state, setState] = useState(null), [open, setOpen] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [url, setUrl] = useState(''), [want, setWant] = useState('');
   useEffect(() => { api('/api/connections').then(setState).catch((e) => setError(e.message)); }, []);
-  // Connecting or disconnecting Chrome happens in Chrome, so watch until it actually changes.
-  const waitingChrome = state && ((open === 'chrome' && !state.chrome) || (open === 'chrome-off' && state.chrome));
-  useEffect(() => {
-    if (!waitingChrome) return;
-    const t = setInterval(() => api('/api/connections').then(setState).catch(() => {}), 1500);
-    return () => clearInterval(t);
-  }, [waitingChrome]);
   const act = async (path, opts, after) => {
     setBusy(true); setError('');
     try { setState(await api(path, opts)); setOpen(''); after?.(); } catch (e) { setError(e.message); }
@@ -2024,16 +2077,9 @@ function ToolList({ tools, onUse, onAddTool, switches = true }) {
   return html`<div class="tool-list">
     ${HOSTED ? row(globe, 'Browser', HOSTED_BROWSER ? 'Ken’s own browser on its computer: opens websites, reads them and fills in forms.' : 'Ken’s own browser isn’t part of your plan.',
       HOSTED_BROWSER ? use('browser', true, null) || on('On') : null)
-    : row(globe, 'Chrome', 'Browse websites, fill forms and post, using your signed-in Chrome.',
-      use('browser', state.chrome, open !== 'chrome' && html`<button class="text-action" onClick=${() => { window.kenDesktop?.connectChrome?.(); setOpen('chrome'); }}>Connect</button>`),
-      state.chrome ? html`<div class="conn-list"><div>${on('Connected')}<button class="text-action" onClick=${() => { window.kenDesktop?.connectChrome?.(); setOpen('chrome-off'); }}>Disconnect</button></div></div>
-        ${open === 'chrome' && html`<p class="conn-steps">The first time Ken uses Chrome, Chrome asks: click <b>Allow</b>.</p>`}
-        ${open === 'chrome-off' && html`<p class="conn-steps">${window.kenDesktop ? 'In the Chrome tab that opened' : html`In Chrome, at <b>chrome://inspect/#remote-debugging</b>`}, switch off <b>Allow remote debugging</b>. <button class="text-action" onClick=${() => setOpen('')}>Cancel</button></p>`}`
-      : open === 'chrome' && html`<div class="conn-form"><ol class="conn-steps">
-            <li>${window.kenDesktop ? 'Ken opens' : 'In Chrome, open'} <b>chrome://inspect/#remote-debugging</b>${window.kenDesktop ? ' in Chrome. There' : '. There'}, switch on <b>Allow remote debugging</b>.${window.kenDesktop ? ' No tab? Paste that address into Chrome, it’s copied.' : ''}</li>
-            <li>Ken connects by itself. Waiting for Chrome…</li></ol>
-            <p class="conn-steps">Needs Chrome 144 or newer.</p>
-            <div class="row np-actions"><button class="btn ghost" onClick=${() => setOpen('')}>Cancel</button>${window.kenDesktop && html`<button class="btn ghost" onClick=${() => window.kenDesktop.connectChrome()}>Open Chrome page again</button>`}</div></div>`)}
+    : row(globe, 'Browser', 'Choose the signed-in browser Ken uses for websites and forms.',
+      use('browser', state.browser?.connected, null),
+      state.browser && html`<${BrowserTool} key=${state.browser.id} browser=${state.browser} refresh=${setState}/>`)}
     ${emailRow}
     ${row(icon('M4 6h16v14H4zM4 10h16M9 3v4M15 3v4'), 'Calendar', 'Ken reads your schedule for briefs and planning. Read-only.',
       use('calendar', state.calendars.length > 0, open !== 'calendar' && html`<button class="text-action" onClick=${() => { setOpen('calendar'); setError(''); }}>Connect</button>`),
@@ -2581,7 +2627,7 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
   ${HOSTED && current === 'plan' && html`<section class="sp-section" id="set-plan"><h2>Your plan</h2>${meta.usage ? html`<${PlanUsage} usage=${meta.usage} accountUrl=${meta.account_url}/>` : meta.account_url && html`<p class="np-note"><a class="text-action" href="/account/card?back=ken">Plan and billing</a></p>`}</section>`}
   ${HOSTED && section('apps', 'Apps', html`<${HostedApps}/>`)}
   ${section('phone', 'Phone', HOSTED ? html`<${HostedPhone}/>`
-    : html`<div class="phone-body"><p class="np-help">Text or talk to Ken from anywhere with Telegram. Same Ken, same chat.</p><${PhoneSteps} toast=${toast}/></div>`)}
+    : html`<div class="phone-body"><p class="np-help">Text or talk to Ken from anywhere with Telegram. Same Ken, same chat.</p><${PhoneSteps} toast=${toast}/></div><${PhoneAppRow} toast=${toast}/>`)}
   ${section('tools', 'Tools', html`<p class="np-help">What Ken can use on this computer and online.</p>${tools instanceof Error ? html`<p class="np-note">${tools.message}</p>` : tools ? html`<${ToolList} switches=${false} tools=${tools} onAddTool=${onAddTool}/>` : html`<p class="np-note">Loading…</p>`}${!HOSTED && html`<${StickRow} stick=${stick} onStick=${onStick} onSetup=${onStickSetup} toast=${toast}/>`}`)}
   ${section('account', 'Account', html`<div class="tool-list">
     ${me?.signedIn && row(icon('M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0'), me.name || 'Signed in', me.email,
@@ -2725,7 +2771,7 @@ function Keys({ pid, initial }) {
 // What an empty chat suggests: three of these at random each time it's opened.
 const EXAMPLES = ['Turn my video into reels', 'Find a laptop under $1,000', 'Send me news every morning', 'Plan a weekend trip for me', 'Write a birthday message for my mom', 'Sort out my inbox', 'Draft a reply to a tricky email', 'Make a meal plan for this week', 'Find cheap flights to New York', 'Summarize a PDF for me', 'Remind me to call the bank on Friday', 'Compare phone plans for me', 'Write a post for LinkedIn', 'Make me a beginner workout plan', 'Tell me when a price drops', 'Plan my week', 'Write a cover letter for a job', 'Find gift ideas under $50', 'Turn my notes into a to-do list', 'Make a slide deck from my notes'];
 const someExamples = () => [...EXAMPLES].sort(() => Math.random() - 0.5).slice(0, 3);
-const TOOL_NAMES = { browser: 'Chrome', email: 'Email', calendar: 'Calendar' };
+const TOOL_NAMES = { browser: 'your browser', email: 'Email', calendar: 'Calendar' };
 
 // A project's folder below its page: files and folders, newest first, a page of rows at a time. Pictures show small;
 // a folder opens in place; a picture or a text file opens to look at or read; anything else downloads.
@@ -3105,6 +3151,48 @@ function StickRow({ stick, onStick, onSetup, toast }) {
       : html`<button class="text-action" onClick=${() => confirm('Remove the stick from this computer? It stops working until you set it up again.') && api('/api/stick', { json: { do: 'forget' } }).then((r) => { onStick(r); toast('Stick removed.'); }).catch((e) => toast(e.message))}>Remove</button>`}</div></div></div>`;
 }
 
+// The Ken phone app using this Mac's Ken instead of one in the cloud (phone_door.py). Off until switched on here. A phone
+// gets in by pairing once with a code from this screen; the list shows every paired phone, each with Remove.
+// The setup steps are for someone who has never heard of Tailscale: open while this Mac lacks it (or says something is
+// wrong with it) and no phone is paired, one line to open them otherwise.
+const TAILSCALE_URL = 'https://tailscale.com/download';
+function PhoneAppRow({ toast }) {
+  const [door, setDoor] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [steps, setSteps] = useState(null);
+  useEffect(() => {
+    api('/api/phone-door').then(setDoor).catch(() => {});
+    const live = (e) => setDoor(e.detail);
+    window.addEventListener('ken-phone-door', live);
+    return () => window.removeEventListener('ken-phone-door', live);
+  }, []);
+  if (!door || !('on' in door)) return '';
+  const ask = (json, done) => { setBusy(true); setError(''); return api('/api/phone-door', { json }).then((r) => { setDoor(r); done && done(r); }).catch((e) => setError(e.message)).finally(() => setBusy(false)); };
+  const when = (at) => { const min = Math.max(0, Math.round((Date.now() / 1000 - at) / 60)); return min < 2 ? 'just now' : min < 60 ? `${min} min ago` : min < 48 * 60 ? `${Math.round(min / 60)} h ago` : `${Math.round(min / 1440)} days ago`; };
+  const turn = (on) => on ? ask({ do: 'on' }, (r) => r.problem ? null : toast('On. Now pair your phone.'))
+    : (!door.phones.length || confirm('Turn this off? Every paired phone is removed and has to be paired again.')) && ask({ do: 'off' }, () => toast('Off. No phone can reach this Mac.'));
+  const text = door.problem || (door.listening ? 'On. Only phones you pair here get in, through your own Tailscale network, never the open internet.'
+    : 'Use the Ken app on your phone with the Ken on this Mac, instead of one in the cloud. Needs Tailscale on this Mac and on the phone.');
+  const guide = steps ?? (!door.phones.length && (!door.tailscale || !!door.problem));
+  return html`<div class="conn phone-app"><div class="conn-row"><span class="conn-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18.5h2"/></svg></span>
+    <div class="conn-text"><b>Ken app on your phone</b><span>${text}</span>${error && html`<span class="phone-app-error">${error}</span>`}</div>
+    <div class="conn-right"><input class="job-switch" type="checkbox" role="switch" aria-label="Let the Ken phone app use this Mac" checked=${door.on} disabled=${busy} onChange=${(e) => turn(e.target.checked)}/></div></div>
+    <div class="phone-app-guide"><button class="text-action" aria-expanded=${guide} onClick=${() => setSteps(!guide)}>${guide ? 'Hide setup steps' : 'New to Tailscale? See how to set up'}</button>
+      ${guide && html`<p>Tailscale is a free app that lets your phone reach your Mac privately, from anywhere.</p>
+      <ol><li>Install Tailscale on this Mac and on your phone. <a href=${TAILSCALE_URL} target="_blank" rel="noopener">Get Tailscale</a></li>
+        <li>Sign in with the same account on both, and leave it switched on.</li>
+        <li>Turn on “Ken app on your phone” here, press Pair a phone, and scan the code with your phone.</li></ol>`}</div>
+    ${door.listening && html`<div class="conn-list phone-app-list">
+      ${door.phones.map((p) => html`<div class="phone-app-phone" key=${p.id}><span><b>${p.name}</b><i>Paired ${when(p.paired)} · last used ${when(p.seen)}</i></span>
+        <button class="text-action" disabled=${busy} onClick=${() => confirm(`Remove ${p.name}? It is cut off at once and has to be paired again.`) && ask({ do: 'remove', id: p.id }, () => toast(`${p.name} removed.`))}>Remove</button></div>`)}
+      <div class="phone-app-actions"><button class="btn sm" disabled=${busy} onClick=${() => ask({ do: 'pair' })}>Pair a phone</button>
+        ${door.phones.length > 1 && html`<button class="text-action" disabled=${busy} onClick=${() => confirm('Remove every phone?') && ask({ do: 'remove-all' }, () => toast('Every phone removed.'))}>Remove all</button>`}</div></div>`}
+    ${door.pairing && html`<${Modal} title="Pair a phone" className="phone-app-pair" closeX onClose=${() => ask({ do: 'cancel' })}>
+      <p class="np-help">Scan this with your phone's camera. Or in the Ken app: Settings → Account → Ken runs on → My Mac, and type the address and code.</p>
+      <p class="np-help">The phone needs <a href=${TAILSCALE_URL} target="_blank" rel="noopener">Tailscale</a> (free), switched on and signed in to the same account as this Mac.</p>
+      ${door.pairing.qr && html`<div class="tg-qr" dangerouslySetInnerHTML=${{ __html: door.pairing.qr }}></div>`}
+      <dl class="phone-app-code"><dt>Address</dt><dd>${door.address}</dd><dt>Code</dt><dd class="code">${door.pairing.code}</dd></dl>
+      <p class="np-note">The code works once and for 10 minutes. Only show it to a phone that is yours.</p><//>`}</div>`;
+}
+
 function App() {
   const [route, setRoute] = useState(parseHash());
   const [stick, setStick] = useState(null), [stickOpen, setStickOpen] = useState(false);  // the Ken stick on this Mac's USB (StickSetup)
@@ -3343,6 +3431,7 @@ function App() {
         if (ev.type === 'ping') return;
         if (ev.type === 'hello') { if (rev === null) rev = ev.rev; else if (ev.rev !== rev) location.reload(); return; }
         if (ev.type === 'stick') { setStick(ev); return; }
+        if (ev.type === 'phone-door') { window.dispatchEvent(new window.CustomEvent('ken-phone-door', { detail: ev })); return; }
         if (ev.type === 'ken.power') { setMeta((m) => ({ ...m, off: !ev.on })); return; }
         if (ev.type === 'coffee') { setAwake(ev.awake); window.kenDesktop?.coffeeChanged?.(); return; }
         if (ev.type === 'chat.runtime') { if(project===pidRef.current)loadModel(); return; }

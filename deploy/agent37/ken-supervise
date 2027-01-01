@@ -1,7 +1,7 @@
 #!/bin/bash
 # Keeps Ken running on a computer with no service manager.
 #   - First boot: Ken's code, memory folders and standing jobs go onto the persistent disk (~/.ken).
-#   - Every start: update Ken (git pull, then its Python packages), the same way a server Ken updates.
+#   - Every start: put Ken on the version this computer's track names (stable, or beta), then its Python packages.
 #   - Ken exits to restart into an update (and if it crashes): start it again, a little slower each
 #     time it keeps failing fast.
 # Everything is safe to run again with last time's files on disk.
@@ -38,7 +38,7 @@ NOTE
   cp "$APP/ken" "$HOME/.local/bin/ken" 2>/dev/null && chmod +x "$HOME/.local/bin/ken"
 }
 
-update() {
+pull() {
   if ! git -C "$APP" pull --ff-only -q; then
     # The code folder changed here (an edit, a local commit) so a plain pull can't move it: put Ken's own code back
     # on the branch it follows. Only ~/.ken/app, never their data; the old commit stays in git's reflog.
@@ -51,6 +51,19 @@ update() {
       log "update: git pull failed and the code couldn't be reset; starting the version that's here ($was)"
     fi
   fi
+}
+
+update() {
+  # The version this computer's track names (hosted_track.py: stable, or beta where it was asked for). A checkout
+  # on a branch of someone's own (exit 3), or a Ken from before tracks, is pulled as it always was.
+  local said code=3
+  if [ -f "$APP/hosted_track.py" ]; then
+    said=$(cd "$APP" && "$VENV/bin/python" hosted_track.py "$APP" 2>/dev/null); code=$?
+  fi
+  if [ "$code" = 0 ]; then log "update: $said"
+  elif [ "$code" != 3 ]; then log "update: couldn't look at this computer's track; starting the version that's here"
+  else pull
+  fi
   "$VENV/bin/python" "$APP/pins.py" "$APP/requirements.txt" > "$KEN_HOME/requirements-installed.txt" \
     && "$VENV/bin/pip" install -q -r "$KEN_HOME/requirements-installed.txt" \
     || log "update: installing Python packages failed; starting anyway"
@@ -60,7 +73,7 @@ update() {
 [ "${BASH_SOURCE[0]}" != "$0" ] && return 0
 setup
 export KEN_HOME APP VENV
-export -f log update
+export -f log pull update
 # The host's apps server (managed Composio on Agent37) reaches Ken under generic names. Its token
 # is issued fresh each time the instance boots, so it's read here, never saved.
 export KEN_APPS_MCP_URL="${KEN_APPS_MCP_URL:-${AGENT37_COMPOSIO_MCP_URL:-}}"
