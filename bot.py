@@ -1371,6 +1371,52 @@ def authorized(update: Update) -> bool:
     return update.effective_user is not None and update.effective_user.id == ALLOWED_USER_ID
 
 
+_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
+
+
+def _table_cells(line: str) -> list[str]:
+    line = line.strip()
+    line = line[1:] if line.startswith("|") else line
+    line = line[:-1] if line.endswith("|") and not line.endswith("\\|") else line
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line)]
+
+
+def tables_to_lines(text: str) -> str:
+    """Telegram can't draw a Markdown table: it arrives as rows of pipes nobody can read on a phone. Each row becomes
+    plain lines instead: "first cell: second cell" for two columns, and for more the first cell in bold with one
+    "heading: value" line per filled cell under it. A table inside a code block is left as it was written."""
+    lines, out, fenced, i = text.split("\n"), [], False, 0
+    while i < len(lines):
+        line = lines[i]
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        start = (not fenced and "|" in line and i + 1 < len(lines) and "|" in lines[i + 1]
+                 and _TABLE_RULE.match(lines[i + 1]))
+        if not start:
+            out.append(line)
+            i += 1
+            continue
+        heads, rows, i = _table_cells(line), [], i + 2
+        while i < len(lines) and "|" in lines[i] and lines[i].strip():
+            rows.append(_table_cells(lines[i]))
+            i += 1
+        blocks = []
+        for row in rows:
+            first, rest = row[0], [(h, c) for h, c in zip(heads[1:], row[1:]) if c]
+            if len(heads) <= 2:
+                blocks.append("• " + ": ".join(c for c in row[:2] if c))
+            else:
+                name = first if first.startswith("**") else f"**{first}**"
+                blocks.append("\n".join([name] * bool(first) + [f"{h}: {c}" if h else c for h, c in rest]))
+        out.append(("\n" if len(heads) <= 2 else "\n\n").join(b for b in blocks if b.strip("• ")))
+    return "\n".join(out)
+
+
+def for_telegram(text: str) -> str:
+    """Ken's words as they go to Telegram: no paths from this computer, no tables."""
+    return tables_to_lines(no_paths(text.strip()))
+
+
 def md_to_html(text: str) -> str:
     """Convert Claude's markdown to Telegram's HTML subset."""
     saved: list[str] = []
@@ -1437,7 +1483,7 @@ async def send_chunked(update: Update, text: str, quote: bool = True) -> None:
     """A reply quotes the message it answers (first chunk only), so it threads in the chat.
 
     Telegram only auto-quotes in groups; in a private chat the quote has to be asked for."""
-    text = no_paths(text.strip()) or "(done — no output)"
+    text = for_telegram(text) or "(done — no output)"
     for i, chunk in enumerate(split_chunks(text)):
         quote_kw = {"do_quote": quote and i == 0, "allow_sending_without_reply": True}
         try:
@@ -2241,7 +2287,7 @@ async def send_outbound(bot, text: str, reply_to: int | None = None, quiet: bool
     `quiet` lands it without a buzz."""
     if bot is None or not ALLOWED_USER_ID:
         return
-    for i, chunk in enumerate(split_chunks(no_paths(text.strip()) or "…")):
+    for i, chunk in enumerate(split_chunks(for_telegram(text) or "…")):
         quote = quoting(reply_to if i == 0 else None)
         try:
             await bot.send_message(ALLOWED_USER_ID, md_to_html(chunk), parse_mode=ParseMode.HTML,
@@ -4046,7 +4092,7 @@ class Phone:
         async def deliver(text: str) -> None:
             if bot is None:
                 return
-            for chunk in split_chunks(no_paths(text.strip()) or "(done — no output)"):
+            for chunk in split_chunks(for_telegram(text) or "(done — no output)"):
                 try:
                     await bot.send_message(chat_id, md_to_html(chunk), parse_mode=ParseMode.HTML)
                 except BadRequest:
