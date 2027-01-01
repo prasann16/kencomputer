@@ -276,3 +276,63 @@ async def test_a_photo_from_the_phone_shows_in_the_app_as_their_message(monkeypa
     await bot.handle_prompt(update, "(The human sent you an image…)", said="make this the cover", files=["photo.jpg"])
     await bot.handle_prompt(update, "(They pressed Start…)")  # Ken's own nudge: not shown as theirs
     assert calls == [("make this the cover", ["photo.jpg"], True, True), ("(They pressed Start…)", None, False, False)]
+
+
+def _telegram_files(monkeypatch, tmp_path):
+    """on_photo / on_file with Telegram and Ken stubbed at the edges: returns (what Ken was handed, a photo update maker)."""
+    from types import SimpleNamespace
+    monkeypatch.setattr(bot, "authorized", lambda update: True)
+    monkeypatch.setattr(bot, "INBOX_DIR", tmp_path)
+    monkeypatch.setattr(bot, "ALBUM_WAIT", 0.2)
+    monkeypatch.setattr(bot, "log_history", lambda *a: None)
+    handed = []
+    async def handle_prompt(update, prompt, context="", said=None, files=None):
+        handed.append(SimpleNamespace(first=update.effective_message.message_id, prompt=prompt, said=said, files=files))
+    monkeypatch.setattr(bot, "handle_prompt", handle_prompt)
+
+    def photo(message_id, body: bytes, album=None, caption=None, slow=0.0, fails=False):
+        class File:
+            async def download_to_drive(self, path):
+                await asyncio.sleep(slow)  # the download is awaited: this is where photos sent together used to collide
+                if fails:
+                    raise OSError("network")
+                open(path, "wb").write(body)
+        async def get_file():
+            return File()
+        async def nothing(*a, **k):
+            pass
+        msg = SimpleNamespace(photo=[SimpleNamespace(get_file=get_file)], document=None, caption=caption, chat_id=1,
+                              message_id=message_id, media_group_id=album, reply_text=nothing)
+        return SimpleNamespace(effective_message=msg, effective_chat=SimpleNamespace(send_action=nothing))
+    return handed, photo
+
+
+async def test_seven_photos_sent_together_all_reach_ken_as_one_message(tmp_path, monkeypatch):
+    """An album arrives as seven messages at the same moment. Each used to pick the same name for the same second and
+    then download, so they wrote over each other (7 sent, 2 kept), and Ken got seven separate messages."""
+    handed, photo = _telegram_files(monkeypatch, tmp_path)
+    bodies = [f"photo {i}".encode() for i in range(7)]
+    # out of order, the later ones finishing first, and the caption on the first
+    await asyncio.gather(*(bot.on_photo(photo(100 + i, bodies[i], album="g1", caption="list these" if i == 0 else None,
+                                              slow=0.05 * (7 - i)), None) for i in (3, 0, 6, 1, 5, 2, 4)))
+    assert len(handed) == 1 and handed[0].said == "list these" and handed[0].first == 100
+    kept = [tmp_path / name for name in handed[0].files]
+    assert [p.read_bytes() for p in kept] == bodies  # every photo, in the order they were sent
+    assert all(str(p) in handed[0].prompt for p in kept) and "7 files together" in handed[0].prompt
+    assert not bot.ALBUMS and not list((tmp_path / ".uploads").iterdir())
+
+
+async def test_photos_sent_at_the_same_moment_without_an_album_are_each_kept(tmp_path, monkeypatch):
+    handed, photo = _telegram_files(monkeypatch, tmp_path)
+    await asyncio.gather(*(bot.on_photo(photo(i, f"p{i}".encode(), slow=0.05), None) for i in range(4)))
+    assert len(handed) == 4 and len({h.files[0] for h in handed}) == 4
+    assert sorted((tmp_path / h.files[0]).read_bytes() for h in handed) == [b"p0", b"p1", b"p2", b"p3"]
+
+
+async def test_an_album_with_a_photo_that_fails_still_hands_over_the_rest(tmp_path, monkeypatch):
+    handed, photo = _telegram_files(monkeypatch, tmp_path)
+    await asyncio.gather(bot.on_photo(photo(1, b"a", album="g2"), None),
+                         bot.on_photo(photo(2, b"b", album="g2", fails=True, slow=0.4), None),  # slow: the album waits for it
+                         bot.on_photo(photo(3, b"c", album="g2"), None))
+    assert len(handed) == 1 and [(tmp_path / n).read_bytes() for n in handed[0].files] == [b"a", b"c"]
+    assert not bot.ALBUMS
