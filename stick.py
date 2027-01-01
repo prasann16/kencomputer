@@ -70,6 +70,18 @@ def sentences(text: str) -> list[str]:
     return out + ([rest] if rest else [])
 
 
+def to_say(text: str, spoken: int = 0, pieces: int = 0) -> list[str]:
+    """The sentences of a reply that are read out, after `spoken` characters in `pieces` pieces already were: the
+    start of an answer, not all of a long one (the rest is on the screen and in the chat)."""
+    out = []
+    for sentence in sentences(for_screen(text, 100000)):
+        if spoken >= SPEAK_MAX or pieces + len(out) >= PIECES_MAX:
+            break
+        spoken += len(sentence)
+        out.append(sentence)
+    return out
+
+
 async def speak(text: str) -> bytes:
     """Text as sound the stick plays as it is. The Mac's own voice (`say`): it is on every Mac, needs no download
     and writes straight to a file, so nothing is ever heard on the computer."""
@@ -282,11 +294,9 @@ class Stick:
             return
         press["replies"].append(shown)
         press["news"].set()
-        if not press["speak"]:
+        if not press["speak"] or press["muted"]:
             return
-        for sentence in sentences(for_screen(text, 100000)):
-            if press["muted"] or press["spoken"] >= SPEAK_MAX or len(press["pieces"]) >= PIECES_MAX:
-                break
+        for sentence in to_say(text, press["spoken"], len(press["pieces"])):
             press["spoken"] += len(sentence)
             piece = {"pcm": None}
             press["pieces"].append(piece)

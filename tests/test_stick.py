@@ -285,6 +285,55 @@ async def test_forgetting_the_stick_closes_the_door(door):
             await s.get(f"http://127.0.0.1:{stick.PORT}/ping", headers={"X-Stick-Key": key})
 
 
+# ------------------------------------------------------------------ a stick that reaches Ken through the phone app
+
+async def test_a_note_the_phone_app_carried_from_a_stick_gets_the_same_short_answer_rule(engine, aiohttp_client):
+    app = WebApp(engine, engine.home)
+    app._brain_connected = lambda pid: True
+    client = await aiohttp_client(app.build())
+    await client.get(f"/login?token={app.token}", allow_redirects=False)
+
+    async def sent(body):
+        r = await client.post(f"/api/chats/{HOME}/messages", json=body)
+        assert r.status == 200
+        await asyncio.gather(*app.bg)
+        return (await r.json())["message"]
+
+    mine = await sent({"text": "what time is it", "client_id": "stick-1f-3", "via": "stick"})
+    assert mine["via"] == "stick"
+    assert WHERE["stick"] in engine.brain.asks[-1]["prompt"]  # told as a stick on Wi-Fi is: one or two short sentences
+    assert [m["via"] for m in engine.messages(HOME)] == ["stick", "stick"]  # the chat says where it was said
+    # An app from before this, and anything that isn't the stick, is a message like any other.
+    for body in ({"text": "hello"}, {"text": "hello", "via": "telegram"}, {"text": "hello", "via": ["stick"]}):
+        assert (await sent(body))["via"] == "app"
+        assert WHERE["stick"] not in engine.brain.asks[-1]["prompt"] and WHERE["app"] in engine.brain.asks[-1]["prompt"]
+
+
+async def test_the_phone_app_gets_kens_reply_as_sound_for_the_stick(engine, quiet, aiohttp_client, monkeypatch):
+    import base64
+    app = WebApp(engine, engine.home)
+    client = await aiohttp_client(app.build())
+    assert (await client.post("/api/voice/say", json={"text": "hi"})).status == 401
+    await client.get(f"/login?token={app.token}", allow_redirects=False)
+    assert (await client.post("/api/voice/say", json={"text": "  "})).status == 400
+    monkeypatch.setattr(sys, "platform", "darwin")
+    got = await (await client.post("/api/voice/say", json={"text": "It is **ten past nine**. Bring a coat, it rains later."})).json()
+    assert quiet == ["It is ten past nine.", "Bring a coat, it rains later."]  # plain words, sentence by sentence
+    assert got["rate"] == 16000 and [base64.b64decode(p) for p in got["pieces"]] == [b"\x05\x00" * 800] * 2
+    # A long reply: the start is read out, as on Wi-Fi; the rest is on the screen and in the chat.
+    quiet.clear()
+    long = await (await client.post("/api/voice/say", json={"text": "This is one more sentence of it. " * 60})).json()
+    assert len(long["pieces"]) == len(quiet) <= stick.PIECES_MAX and sum(map(len, quiet)) < stick.SPEAK_MAX + 40
+    monkeypatch.setattr(sys, "platform", "linux")  # a Ken with no voice of its own says so, and the app shows the words only
+    assert (await client.post("/api/voice/say", json={"text": "hi"})).status == 501
+
+
+def test_what_is_read_out_carries_on_where_the_last_reply_stopped():
+    assert stick.to_say("One sentence here. And a second one.") == ["One sentence here.", "And a second one."]
+    assert stick.to_say("One sentence here.", spoken=stick.SPEAK_MAX) == [] == stick.to_say("One sentence here.", pieces=stick.PIECES_MAX)
+    assert len(stick.to_say("A short one here. " * 40, pieces=stick.PIECES_MAX - 3)) == 3
+
+
 # ------------------------------------------------------------------ the app's side
 
 async def test_the_app_asks_and_sets_up_through_its_own_signed_in_door(engine, door, aiohttp_client, monkeypatch):
