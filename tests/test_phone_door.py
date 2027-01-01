@@ -534,6 +534,20 @@ async def test_engine_down_is_503_never_a_fallback(rig):
         assert r.status == 503 and "json" in r.headers["Content-Type"]
 
 
+async def test_asking_for_the_sticks_voice_is_logged_with_how_it_went(rig):
+    """The other everyday calls aren't logged one by one. This one is: when a stick stays silent, the first question is
+    whether the phone asked for the sound at all, and what it was told."""
+    await rig.start()
+    await rig.pair()
+    async with rig.http.post(f"{rig.base}/app/ken/api/voice/say", headers=rig.auth(), json={"text": "Paris."}) as r:
+        assert r.status == 200
+    async with rig.http.post(f"{rig.base}/app/ken/api/voice", headers=rig.auth(), data=b"sound") as r:
+        assert r.status == 200
+    lines = [line for line in rig.log().splitlines() if " voice " in line]
+    assert len(lines) == 1 and "Test iPhone asked for an answer as sound for the stick: 200 after" in lines[0]
+    assert "Paris" not in rig.log()
+
+
 async def test_log_lines_have_no_secrets(rig):
     await rig.start()
     await rig.pair()

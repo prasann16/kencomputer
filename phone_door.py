@@ -592,7 +592,11 @@ class PhoneDoor:
         mine.add(task)
         try:
             data = body if body is not None else (request.content if request.can_read_body else None)  # streamed, never held whole
+            began = time.monotonic()
             async with self.session.request(method, url, headers=headers, data=data, allow_redirects=False) as up:
+                if path == "/api/voice/say":  # a quiet call, but "why didn't the stick speak?" starts with whether it was asked
+                    self.say("voice", f"{phone.get('name', 'Phone')} asked for an answer as sound for the stick: "
+                                      f"{up.status} after {time.monotonic() - began:.1f} s")
                 out = web.StreamResponse(status=up.status, headers={k: up.headers[k] for k in PASS_DOWN if k in up.headers})
                 await out.prepare(request)
                 async for chunk in up.content.iter_chunked(64 * 1024):
