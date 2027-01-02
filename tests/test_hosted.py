@@ -623,7 +623,7 @@ async def test_keep_awake_checks_in(monkeypatch):
     class Claude:
         def ai_choice(self):
             return "credits"
-    monkeypatch.setattr(bot, "ACCOUNTS", type("A", (), {"providers": {"claude": Claude()}, "active": False})())
+    monkeypatch.setattr(bot, "ACCOUNTS", type("A", (), {"providers": {"claude": Claude()}, "active": False, "ask_ai": lambda self: False})())
     with pytest.raises(SystemExit):
         await bot.keep_awake()
     assert posts[1][1]["ai"] == "credits"

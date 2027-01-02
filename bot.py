@@ -2800,6 +2800,10 @@ def next_job_time(jobs: list[dict], state: dict, now: float, hours: int = 48, ta
 def upcoming_job() -> float | None:
     if ENGINE.is_off():
         return None  # Ken in the cloud: nothing to wake the computer for
+    if asking_ai():
+        # Not told how to think yet: scheduler_tick starts nothing, so a job it would leave "due now" for hours
+        # mustn't be reported either (the host woke the computer for it and a free trial's hours went by themselves).
+        return None
     try:
         state = json.loads(JOB_STATE_FILE.read_text())
     except Exception:
