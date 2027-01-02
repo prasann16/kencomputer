@@ -376,7 +376,8 @@ def devtools_command(args: list[str]) -> dict:
 def apps_mcp() -> dict:
     """Their apps (Gmail, Google Calendar and more), when the computer's host provides an apps MCP server."""
     url, token = os.environ.get("KEN_APPS_MCP_URL", ""), os.environ.get("KEN_APPS_MCP_TOKEN", "")
-    if not url.startswith("https://") or not token:
+    import ken_account
+    if not ken_account.safe_url(url) or not token:
         return {}
     # Through this computer's own server, which hands files over to the tools (web.py apps_mcp, apps_files.py), when
     # it's there; straight to the host otherwise.
@@ -436,6 +437,14 @@ HOSTED_APPS_PROMPT = (
     + MULTI_ACCOUNT
 )
 
+
+# Their own computer with no apps yet: where they turn on, said only when it would help.
+NO_APPS_PROMPT = (
+    "APPS: their apps (Gmail, Google Calendar, Instagram, Notion and 1,700+ more) aren't connected on this computer "
+    "yet. When they ask for something that needs one and the tools you have can't do it, tell them in one line that "
+    "apps connect in Settings → Apps (they sign in to their Ken account there; apps come with Ken Pro), then carry on "
+    "with what you can do. Say it once, and don't bring it up otherwise."
+)
 
 # Ken's own Composio: a file on this computer goes to an apps tool through the host first (apps.py stage_file).
 APPS_FILES_PROMPT = (
@@ -514,7 +523,7 @@ ENGINE.limit_reset_at = USAGE.reset_at  # when a job paused at a limit may start
 def _connected_apps() -> str:
     """Ken in the cloud: what's connected, from the host's apps and what this computer connects itself."""
     import apps
-    if not apps.hosted():
+    if not apps.on():  # Ken in the cloud, or their own computer signed in to their Ken account (ken_account.py)
         return ""
     mine = CONNECTIONS.load()
     local = (["Apple Calendar"] if any(c.get("kind") == "apple" for c in mine.get("calendars", [])) else []) + \
@@ -528,6 +537,9 @@ def _apps_changed() -> None:
 
 
 ENGINE.connected_apps, ENGINE.apps_changed = _connected_apps, _apps_changed
+# Their own computer, signed in to their Ken account on Ken Pro: the apps tools point at the site from the start.
+import ken_account  # noqa: E402
+ken_account.apply_env()
 # Migrate the old process-wide setting once; saved in-app choices win afterwards.
 if not ENGINE.kv_get("backend-migrated"):
     initial_backend = os.environ.get("KEN_BRAIN", "claude").lower()
@@ -1320,7 +1332,7 @@ def agent_apps_prompt() -> str:
     if not apps_mcp():
         return ""
     import apps
-    return (HOSTED_APPS_PROMPT if apps.hosted() else APPS_PROMPT) + (" " + APPS_FILES_PROMPT if apps.files_ready() else "")
+    return (HOSTED_APPS_PROMPT if apps.on() else APPS_PROMPT) + (" " + APPS_FILES_PROMPT if apps.files_ready() else "")
 
 
 def build_system() -> str:
@@ -1347,9 +1359,11 @@ def build_system() -> str:
         system += "\n\n" + browser_prompt()
     if apps_mcp():
         import apps
-        system += "\n\n" + (HOSTED_APPS_PROMPT if apps.hosted() else APPS_PROMPT)
+        system += "\n\n" + (HOSTED_APPS_PROMPT if apps.on() else APPS_PROMPT)
         if apps.files_ready():
             system += " " + APPS_FILES_PROMPT
+    elif not ken_account.hosted():
+        system += "\n\n" + NO_APPS_PROMPT
     if video_prompt():
         system += "\n\n" + video_prompt()
     connected = CONNECTIONS.prompt()
@@ -4205,7 +4219,9 @@ async def run() -> None:
     background = [asyncio.create_task(scheduler()), asyncio.create_task(self_update()), asyncio.create_task(engine_updates.watch(KEN_HOME, update_would_cut_in, lambda: os._exit(0))), asyncio.create_task(warmup()),
                   asyncio.create_task(USAGE.watch_memory()), asyncio.create_task(USAGE.watch_disk(stop_all_work, more_space(), ask=ask_to_clear)),
                   asyncio.create_task(keep_awake()),
-                  asyncio.create_task(runtimes.watch(signed_in()))]
+                  asyncio.create_task(runtimes.watch(signed_in())),
+                  # Their own computer, signed in to their Ken account: apps follow their plan (ken_account.py).
+                  asyncio.create_task(ken_account.watch(_apps_changed))]
     try:
         await asyncio.gather(*(refresh_models_file(backend=name) for name in BRAINS))
         token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
