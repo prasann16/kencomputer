@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime
 import json
 import logging
 import os
@@ -687,6 +688,48 @@ def project_lines(soul: str) -> list[tuple[str, str]]:
                 out.append((name[:80], path))
     return out
 
+
+# A project's number: the one figure that says whether the project is working (sign-ups a week, replies, money in).
+# It lives in the project's page, so there is one file to keep: a "Results" heading, a line "Number: what it counts"
+# (ending "(lower is better)" when a falling number is the good direction), then one line per reading,
+# "- 2026-03-14: 42. what Ken changed, if anything". Anything else under the heading is left alone and not read.
+PROJECT_READINGS = 60  # the newest readings sent to the screen
+_READING = re.compile(r"\s*[-*+]\s+(\d{4}-\d{2}-\d{2})\s*:\s*(.*)")
+_AMOUNT = re.compile(r"([$€£]?)\s*(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(%?)")
+
+
+def project_number(page: str) -> dict | None:
+    """The number a project's page keeps under its Results heading: {label, lower, readings: [{date, value, shown,
+    note}]}, oldest reading first, one a day (the last written wins). None when the page has no such section."""
+    level, label, lower, found, by_day = 0, "", False, False, {}
+    for line in page.splitlines():
+        if h := re.match(r"\s{0,3}(#{1,6})\s+(.*)", line):
+            if level and len(h.group(1)) <= level:
+                break
+            if not level and re.match(r"results\b", re.sub(r"[*_`]", "", h.group(2)).strip(), re.I):
+                level = found = len(h.group(1))
+            continue
+        if not level:
+            continue
+        plain = re.sub(r"\*\*|__|`", "", line).strip()  # bold and code marks, never the "*" of a list line
+        if m := re.match(r"(?:[-*+]\s+)?number\s*:\s*(.+)", plain, re.I):
+            label = m.group(1).strip()
+            if low := re.search(r"\(\s*lower is better\s*\)", label, re.I):
+                label, lower = (label[:low.start()] + label[low.end():]).strip(), True
+            label = label.rstrip(" .")[:60]
+        elif (m := _READING.match(plain)) and (a := _AMOUNT.match(m.group(2))):
+            try:
+                datetime.date.fromisoformat(m.group(1))
+                value = float(a.group(2).replace(",", ""))
+            except ValueError:
+                continue
+            note = m.group(2)[a.end():].strip().strip(".,;:|-–—").strip()
+            if note.startswith("(") and note.endswith(")"):
+                note = note[1:-1].strip()
+            by_day[m.group(1)] = {"date": m.group(1), "value": value, "shown": "".join(a.groups()), "note": note[:200]}
+    if not found or not (label or by_day):
+        return None
+    return {"label": label, "lower": lower, "readings": [by_day[d] for d in sorted(by_day)][-PROJECT_READINGS:]}
 
 
 # Dates without a leading zero ("March 5", "9:05 AM") on every platform: "%-d" works on Mac and Linux but not Windows.
@@ -1880,7 +1923,8 @@ class Engine:
             return None
 
     def list_projects(self) -> list[dict]:
-        """Their projects, as SOUL.md lists them: {id (the folder, from the workspace), name, path, about}."""
+        """Their projects, as SOUL.md lists them: {id (the folder, from the workspace), name, path, about, number (its
+        readings, see project_number; None when its page keeps none)}."""
         try:
             soul = self.context_file(HOME).read_text(errors="replace")
         except OSError:
@@ -1892,14 +1936,16 @@ class Engine:
             if not key or key in seen or (page := self._project_page(folder)) is None:
                 continue
             seen.add(key)
-            about = ""
+            about, text = "", ""
             try:
-                with page.open(errors="replace") as fh:  # the first lines only: a page of any size costs the same
-                    lines = [ln.strip() for ln in fh.read(4000).splitlines() if ln.strip()]
+                with page.open(errors="replace") as fh:  # what the screen would show of it: a page of any size costs no more
+                    text = fh.read(PROJECT_PAGE_SHOWN)
+                lines = [ln.strip() for ln in text[:4000].splitlines() if ln.strip()]
                 about = next((ln for ln in lines if not ln.startswith("#")), lines[0].lstrip("#").strip() if lines else "")
             except OSError:
                 pass
-            out.append({"id": key, "name": name, "path": str(folder), "about": re.sub(r"[*_`]", "", about)[:140]})
+            out.append({"id": key, "name": name, "path": str(folder), "about": re.sub(r"[*_`]", "", about)[:140],
+                        "number": project_number(text)})
         return out
 
     def _project(self, key: str) -> tuple[dict, Path]:
@@ -1924,7 +1970,16 @@ class Engine:
                 text = fh.read(PROJECT_PAGE_SHOWN + 1)
         except OSError:
             text = ""  # listed, no page yet: saving writes the first one
-        return {**p, "text": text[:PROJECT_PAGE_SHOWN], "cut": len(text) > PROJECT_PAGE_SHOWN}
+        return {**p, "text": text[:PROJECT_PAGE_SHOWN], "cut": len(text) > PROJECT_PAGE_SHOWN, "did": self.project_runs(p)}
+
+    def project_runs(self, p: dict, limit: int = 8) -> list[dict]:
+        """What Ken did for a project: its newest background jobs (the ones sent with "for_project"), newest first."""
+        names = {p["id"].lower(), Path(p["path"]).name.lower(), p["name"].lower()}
+        rows = self.db.execute(
+            "SELECT id, title, status, created, finished, for_project FROM runs WHERE project=? AND for_project != '' "
+            "ORDER BY COALESCE(finished, created) DESC LIMIT 500", (HOME,)).fetchall()
+        mine = [r for r in rows if r["for_project"].strip().strip("/").lower() in names][:limit]
+        return [{"id": r["id"], "title": r["title"], "status": r["status"], "ts": r["finished"] or r["created"]} for r in mine]
 
     def write_project(self, key: str, text: str) -> None:
         _, page = self._project(key)
