@@ -21,12 +21,17 @@
   --muted: #55544f;
   --faint: #6e6d69;
   --disabled: #a3a29d;
-  /* The accent: ONE colour, Ken's orange (from the icon), and the three shades made from it. Home, the tabs, the talk
-     bar and the call screen use only these, so another accent is this one block (or setting these four on :root). */
-  --accent: #e0672f;
-  --accent-ink: #b84a19;
-  --accent-soft: #fcefe6;
+  /* The accent: ONE colour, a burnt orange, and the shades made from it. It is used only in small spots that mean Ken:
+     the dot while Ken works, the tab you are on, links, the unread dot. Another accent is this one block (or setting
+     these four on :root). Main buttons are NOT the accent: they are --primary, below, the second setting. */
+  --accent: #c8501e;
+  --accent-ink: #c8501e;
+  --accent-soft: #f8eae2;
   --on-accent: #fff;
+  /* A number that went the wrong way is grey, never red, so a colour on Home only ever means Ken. */
+  --down: #7e828b;
+  --down-ink: #6b6f78;
+  --down-soft: #ecedef;
   --primary: #1c1b1a;
   --primary-hover: #000;
   --primary-ink: #fff;
@@ -65,10 +70,13 @@
   --muted: #bcbcbc;
   --faint: #a0a0a0;
   --disabled: #777;
-  --accent: #e0672f;
-  --accent-ink: #f59a66;
-  --accent-soft: #40291c;
+  --accent: #d65c28;
+  --accent-ink: #ee8a57;
+  --accent-soft: #3d261a;
   --on-accent: #fff;
+  --down: #8e9199;
+  --down-ink: #a9acb3;
+  --down-soft: #303236;
   --primary: #e5e5e5;
   --primary-hover: #fff;
   --primary-ink: #181818;
