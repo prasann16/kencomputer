@@ -2200,8 +2200,11 @@ function AppsNote({ onGo }) {
   return html`<div class="apps-bar" role="status">${note.upgrade ? 'Ken has moved to a new system for connecting your apps. Update once to keep them working: it takes a minute.' : `Reconnect ${note.reconnect.join(', ')} so Ken can use ${note.reconnect.length > 1 ? 'them' : 'it'} again.`}<button class="btn primary" onClick=${onGo}>${note.upgrade ? 'Update apps' : 'Reconnect'}</button></div>`;
 }
 
-function HostedApps() {
+// On their own computer, signed in to their Ken account (MacApps, `mac`): the same list from the same site, asked by
+// this computer (/api/account/apps); an app's sign-in opens in their browser, and Ken looks until it's connected.
+function HostedApps({ mac }) {
   const [data, setData] = useState(null), [error, setError] = useState(''), [q, setQ] = useState(''), [busy, setBusy] = useState('');
+  const [waiting, setWaiting] = useState('');  // mac: the app whose sign-in is open in their browser
   const say = new URLSearchParams(location.search);
   // Two tabs: Find apps (search, the default) and Connected (everything they've connected). Back from an app's
   // sign-in, Connected opens, with the new app in it.
@@ -2221,21 +2224,47 @@ function HostedApps() {
   }, [data]);
   // IMAP: any inbox with its password, for technical users; Ken's computer holds these, not the app catalog.
   const [mail, setMail] = useState(() => cached('apps-mail')), [imap, setImap] = useState(false);
-  const imapShown = !q.trim() || /imap|mail|inbox|smtp/i.test(q);
+  const imapShown = !mac && (!q.trim() || /imap|mail|inbox|smtp/i.test(q));  // on their own computer these are in Settings → Tools
   // Apple Calendar: Ken's own connection too. Shown only when Ken says it can (an older Ken can't).
   const [local, setLocal] = useState(() => cached('apps-local')), [appleForm, setAppleForm] = useState(false);
-  const appleInfo = local?.apple_calendar, appleShown = !!appleInfo && (!q.trim() || /apple|icloud|ical|calendar/i.test(q));
+  const appleInfo = mac ? null : local?.apple_calendar, appleShown = !!appleInfo && (!q.trim() || /apple|icloud|ical|calendar/i.test(q));
   const appleIndex = (local?.calendars || []).findIndex((c) => c.kind === 'apple');
   const gotConnections = (r) => { setMail(r.emails); keep('apps-mail', r.emails); setLocal(r); keep('apps-local', r); };
-  const load = (query = q) => { setError(''); fetch('/account/apps.json' + (query ? '?q=' + encodeURIComponent(query) : ''), { credentials: 'same-origin' })
-    .then((r) => r.ok ? r.json() : Promise.reject()).then(setData).catch(() => setError("Couldn't load your apps just now.")); };
+  const load = (query = q) => { setError(''); const ask = query ? '?q=' + encodeURIComponent(query) : '';
+    (mac ? api('/api/account/apps' + ask) : fetch('/account/apps.json' + ask, { credentials: 'same-origin' }).then((r) => r.ok ? r.json() : Promise.reject()))
+      .then(setData).catch((e) => { setError("Couldn't load your apps just now."); if (mac && [401, 402, 409].includes(e?.status)) mac(); }); };
   const loadMine = (fresh) => api('/api/apps' + (fresh ? '?fresh=1' : ''), { timeout: 60000 }).then((r) => { setMine(r.connected); keep('apps-mine', r.connected); })
     .catch(() => setMine((m) => m || false));
-  useEffect(() => { load(''); loadMine(!!(say.get('say') || say.get('connected'))); api('/api/connections').then(gotConnections).catch(() => setMail((m) => m || [])); }, []);
+  useEffect(() => { load(''); loadMine(!!(say.get('say') || say.get('connected'))); if (mac) setMail([]); else api('/api/connections').then(gotConnections).catch(() => setMail((m) => m || [])); }, []);
+  // mac: back from the browser, or while an app's sign-in is open there, look again; say so once it's connected.
+  useEffect(() => {
+    if (!mac) return;
+    const back = () => { if (!document.hidden) { load(); loadMine(true); } };
+    window.addEventListener('focus', back);
+    return () => window.removeEventListener('focus', back);
+  }, [q]);
+  // Ken on this computer looks until the app is connected (web.py _watch_app); this only asks Ken whether it still is.
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(() => api('/api/account').then((r) => { if (!(r.watching || []).includes(waiting)) { setWaiting(''); setLanded(waiting); load(); } }).catch(() => {}), 2000);
+    return () => clearInterval(t);
+  }, [waiting, q]);
+  const [landed, setLanded] = useState('');  // the app Ken stopped looking for: connected, unless they gave up
+  useEffect(() => {
+    const done = landed && data?.connected?.find((c) => c.slug === landed);
+    if (!done) return;
+    setLanded(''); loadMine(true); setTab('connected'); notify(`${done.name} is connected ✓`);
+  }, [data, landed]);
   useEffect(() => { const t = setTimeout(() => load(q), 300); return () => clearTimeout(t); }, [q]);
   const connect = async (slug) => {
     setBusy(slug);
     try {
+      if (mac) {
+        const body = await api('/api/account/apps/connect', { json: { app: slug, name: data?.apps?.find((a) => a.slug === slug)?.name || slug } });
+        window.open(body.url, '_blank', 'noopener');  // the app's own sign-in, in their browser
+        setBusy(''); setWaiting(slug);
+        return;
+      }
       const r = await fetch('/account/apps/connect.json', { method: 'POST', credentials: 'same-origin', body: new URLSearchParams({ app: slug }) });
       const body = await r.json().catch(() => ({}));
       if (!r.ok || !body.url) throw new Error(body.error || "Couldn't start connecting just now. Try again.");
@@ -2270,6 +2299,7 @@ function HostedApps() {
     try {
       if (account.via === 'imap' || account.via === 'apple') {}
       else if (account.via === 'apps') await api('/api/apps/disconnect', { json: { app: app.slug, account: account.id } });
+      else if (mac) await api('/api/account/apps/disconnect', { json: { id: account.id } });
       else {
         const r = await fetch('/account/apps/disconnect.json', { method: 'POST', credentials: 'same-origin', body: new URLSearchParams({ id: account.id }) });
         if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Couldn't disconnect that account just now.");
@@ -2304,10 +2334,59 @@ function HostedApps() {
       <${AppleCalendarForm} info=${appleInfo} onDone=${(r) => { gotConnections(r); setAppleForm(false); }} onCancel=${() => setAppleForm(false)}/></div>`}
     ${error ? html`<p class="connect-error" role="alert">${error} <button class="text-action" onClick=${() => load()}>Try again</button></p>` : !data ? html`<p class="np-note">Loading…</p>`
       : data.apps.length || imapShown || appleShown ? html`<div class="apps-grid">${data.apps.map((a) => html`<div class="apps-row" data-name=${a.name}><img src=${a.logo} alt="" width="22" height="22" loading="lazy"/><span class="app-name" tabindex="0" onMouseEnter=${fullName} onFocus=${fullName}>${a.name}</span>${a.connected
-          ? html`<span class="conn-on"><i></i>Connected</span>` : html`<button class="btn sm" disabled=${!!busy} onClick=${() => connect(a.slug)}>${busy === a.slug ? 'Opening…' : 'Connect'}</button>`}</div>`)}${imapShown && html`<div class="apps-row">${logo({ slug: 'imap' })}<span>IMAP</span>${mail?.length
+          ? html`<span class="conn-on"><i></i>Connected</span>` : html`<button class="btn sm" disabled=${!!busy} onClick=${() => connect(a.slug)}>${busy === a.slug ? 'Opening…' : waiting === a.slug ? 'Finish in your browser' : 'Connect'}</button>`}</div>`)}${imapShown && html`<div class="apps-row">${logo({ slug: 'imap' })}<span>IMAP</span>${mail?.length
           ? html`<span class="conn-on"><i></i>Connected</span>` : html`<button class="btn sm" disabled=${imap} onClick=${() => setImap(true)}>Connect</button>`}</div>`}${appleShown && html`<div class="apps-row">${logo({ slug: 'apple-calendar' })}<span>Apple Calendar</span>${appleInfo.connected
           ? html`<span class="conn-on"><i></i>Connected</span>` : html`<button class="btn sm" disabled=${appleForm} onClick=${() => setAppleForm(true)}>Connect</button>`}</div>`}</div>`
       : html`<p class="np-note">No app called "${q}".</p>`}`}`;
+}
+
+// Settings → Apps on their own computer. Apps belong to their Ken account (the same one as the website and the phone
+// app) and come with Ken Pro: signed out, one line and Sign in; signed in without Pro, the price and Upgrade; on Pro,
+// the same Apps list as Ken in the cloud. Signing in happens in their browser; both sides show the same code.
+const APPS_TASTE = [['gmail', 'Gmail'], ['googlecalendar', 'Google Calendar'], ['instagram', 'Instagram'], ['notion', 'Notion'], ['slack', 'Slack'], ['youtube', 'YouTube']];
+function MacApps() {
+  const [me, setMe] = useState(() => cached('account')), [busy, setBusy] = useState('');
+  const got = (r) => { setMe(r); keep('account', r); return r; };
+  const ask = (action) => api('/api/account', { json: { action }, timeout: 30000 }).then(got);
+  const look = () => api('/api/account?fresh=1', { timeout: 30000 }).then(got).catch(() => setMe((m) => m || { signed_in: false }));
+  useEffect(() => { look(); }, []);
+  // Waiting on their browser (signing in, or upgrading): ask again every few seconds, and when they come back.
+  const pending = !!me?.signing_in, upgrade = me?.signed_in && me.apps !== 'ready';
+  useEffect(() => {
+    if (!pending) return;
+    const t = setInterval(() => ask('check').catch(() => {}), 2500);
+    return () => clearInterval(t);
+  }, [pending]);
+  useEffect(() => {
+    if (!upgrade) return;
+    const back = () => { if (!document.hidden) look(); };
+    window.addEventListener('focus', back);
+    return () => window.removeEventListener('focus', back);
+  }, [upgrade]);
+  const run = async (what, action) => {
+    setBusy(what);
+    try { const r = await action(); if (what === 'signin' && r.signing_in) window.open(r.signing_in.url, '_blank', 'noopener'); }
+    catch (e) { notify(e.message); }
+    finally { setBusy(''); }
+  };
+  const price = `${me?.pro_name || 'Ken Pro'}, $${me?.pro_usd || 19} a month`;
+  const taste = html`<div class="apps-grid apps-taste" aria-hidden="true">${APPS_TASTE.map(([slug, name]) => html`<div class="apps-row"><img src=${'/app-logos/' + slug} alt="" width="22" height="22" loading="lazy"/><span>${name}</span></div>`)}</div>`;
+  const who = me?.signed_in && html`<p class="np-note account-line">Signed in as ${me.email}${me.plan ? ` · ${me.plan}` : ''} <button class="text-action" disabled=${!!busy} onClick=${() => run('signout', () => ask('signout'))}>Sign out</button></p>`;
+  if (!me) return html`<p class="np-note">Loading…</p>`;
+  if (me.signed_in && me.apps === 'ready') return html`<${HostedApps} mac=${look}/>${who}`;
+  const help = html`<p class="np-help">Let Ken use Gmail, Calendar, Instagram and 1,700+ more apps. Ken asks before it sends or changes anything.</p>`;
+  if (pending) return html`${help}<div class="apps-upgrade"><b class="apps-upgrade-title">Finish signing in in your browser</b>
+    <p class="apps-upgrade-text">Check that the page shows this code: <b class="account-code">${me.signing_in.code}</b></p>
+    <span class="account-actions"><a class="text-action" href=${me.signing_in.url} target="_blank" rel="noopener">Open the page again</a><button class="text-action" onClick=${() => run('cancel', () => ask('cancel'))}>Cancel</button></span></div>`;
+  if (!me.signed_in) return html`${help}<div class="apps-upgrade"><b class="apps-upgrade-title">Apps come with ${price}</b>
+    <p class="apps-upgrade-text">Sign in to your Ken account to connect them. The same account as the website and the phone app.</p>
+    <button class="btn sm primary" disabled=${!!busy} onClick=${() => run('signin', () => ask('signin'))}>${busy === 'signin' ? 'Opening…' : 'Sign in'}</button></div>${taste}`;
+  const card = me.apps === 'upgrade' ? html`<div class="apps-upgrade"><b class="apps-upgrade-title">Apps come with ${price}</b>
+      <p class="apps-upgrade-text">Upgrade and your apps show up here by themselves.</p>
+      <a class="btn sm primary" href=${me.upgrade_url} target="_blank" rel="noopener">Upgrade to Pro</a></div>`
+    : html`<div class="apps-upgrade"><b class="apps-upgrade-title">${me.apps === 'update' ? 'Your apps need a one-time update' : 'Your Ken account is still being set up'}</b>
+      <p class="apps-upgrade-text">${me.apps === 'update' ? html`Open Settings → Apps on <a class="text-action" href=${me.site + '/ken#/settings/apps'} target="_blank" rel="noopener">kencomputer.dev</a> and update them once. They show up here after.` : 'Your apps show up here in a minute or two.'}</p></div>`;
+  return html`${help}${card}${taste}${who}`;
 }
 
 // Hosted Ken's Settings → Phone: three tabs, iPhone and Android (the app: a code to scan from a computer, the store
@@ -2580,7 +2659,7 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
   // Ken's site: the AI and the plan are one tab, "Plan & AI" (what Ken runs on and how much is left are one question
   // when Ken stops). The Mac has no plan, so it keeps its AI tab. Old links (#/settings/ai, /claude, /connect-…) still land.
   const tabsList = HOSTED ? [['plan', 'Plan & AI'], ['apps', 'Apps'], ['phone', 'Phone'], ['account', 'Account']]
-    : [['claude', 'AI'], ['phone', 'Phone'], ['tools', 'Tools'], ['account', 'Account']];
+    : [['claude', 'AI'], ['apps', 'Apps'], ['phone', 'Phone'], ['tools', 'Tools'], ['account', 'Account']];
   const aiTab = HOSTED ? 'plan' : 'claude';
   const wanted = tab && (tab.startsWith('connect-') || tab === 'claude' || tab === 'plan') ? aiTab : ['privacy', 'appearance', 'general'].includes(tab) ? 'account' : tab;
   const current = wanted === 'feedback' ? 'account' : tabsList.some(([id]) => id === wanted) ? wanted : tabsList[0][0];
@@ -2627,7 +2706,7 @@ function Settings({ onClose, onTab, toast, onAddTool, setup, onConnected, meta =
     ${reconnect && html`<${Modal} title=${'Connect ' + (reconnect === 'codex' ? 'ChatGPT' : 'Claude')} className="connect-modal" closeX onClose=${() => setReconnect('')}>
       <${Connect} key=${reconnect} backend=${reconnect} onDone=${(r) => { setReconnect(''); onConnected(r); toast('Account connected.'); }}/><//>`}`)}
   ${HOSTED && current === 'plan' && html`<section class="sp-section" id="set-plan"><h2>Your plan</h2>${meta.usage ? html`<${PlanUsage} usage=${meta.usage} accountUrl=${meta.account_url}/>` : meta.account_url && html`<p class="np-note"><a class="text-action" href="/account/card?back=ken">Plan and billing</a></p>`}</section>`}
-  ${HOSTED && section('apps', 'Apps', html`<${HostedApps}/>`)}
+  ${section('apps', 'Apps', HOSTED ? html`<${HostedApps}/>` : html`<${MacApps}/>`)}
   ${section('phone', 'Phone', HOSTED ? html`<${HostedPhone}/>`
     : html`<div class="phone-body"><p class="np-help">Text or talk to Ken from anywhere with Telegram. Same Ken, same chat.</p><${PhoneSteps} toast=${toast}/></div><${PhoneAppRow} toast=${toast}/>`)}
   ${section('tools', 'Tools', html`<p class="np-help">What Ken can use on this computer and online.</p>${tools instanceof Error ? html`<p class="np-note">${tools.message}</p>` : tools ? html`<${ToolList} switches=${false} tools=${tools} onAddTool=${onAddTool}/>` : html`<p class="np-note">Loading…</p>`}${!HOSTED && html`<${StickRow} stick=${stick} onStick=${onStick} onSetup=${onStickSetup} toast=${toast}/>`}`)}

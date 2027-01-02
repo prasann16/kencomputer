@@ -19,6 +19,7 @@ import re
 import tempfile
 import time
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Callable
 
@@ -41,6 +42,12 @@ MAX_PIECED = 4 * 1024 ** 3
 PIECE_DIR = ".uploads"
 # Hosted Settings → Apps: the connected apps, named, kept a minute (apps_list), so a second look is instant.
 APPS_KEEP_S = 60
+WATCH_APP_S, WATCH_APP_EVERY_S = 300, 5  # after Connect on their own computer: how long, how often Ken looks (web._watch_app)
+
+
+def apps_files_safe(url: str) -> bool:
+    import ken_account
+    return ken_account.safe_url(url)
 _APPS_KEPT: dict = {}
 
 
@@ -266,6 +273,7 @@ class WebApp:
         self.bg: set[asyncio.Task] = set()
         self.websockets: set[web.WebSocketResponse] = set()
         self.phones: set[web.WebSocketResponse] = set()  # the phone app open on screen (the site marks its socket)
+        self._app_watches: dict[str, float] = {}  # apps being connected from this computer (_watch_app)
 
     # ------------------------------------------------------------------ auth
 
@@ -793,7 +801,7 @@ class WebApp:
         (_APPS_KEPT), so opening Settings again doesn't ask the apps again; any change here (connect, disconnect, a
         move) drops it, and ?fresh=1 skips it (back from connecting one)."""
         import apps
-        if not apps.hosted():
+        if not apps.on():
             return _json({"error": "not found"}, 404)
         kept = _APPS_KEPT.get("answer")
         if kept and time.monotonic() - kept[0] < APPS_KEEP_S and not request.query.get("fresh"):
@@ -825,7 +833,7 @@ class WebApp:
         """Hosted Ken's Settings → Apps: disconnect one account ({"app", "account"}: the apps tools' id from /api/apps)."""
         _APPS_KEPT.clear()  # what's connected may change: Settings asks afresh
         import apps
-        if not apps.hosted() or not apps.mcp_ready():
+        if not apps.on() or not apps.mcp_ready():
             return _json({"error": "not found"}, 404)
         b = await self._body(request)
         slug, account = str(b.get("app", "")), str(b.get("account", ""))
@@ -836,6 +844,149 @@ class WebApp:
         except Exception:
             return _json({"error": "Couldn't disconnect that account just now. Try again in a minute."}, 502)
         return _json({"ok": True})
+
+    # ------------------------------------------------ their Ken account, on their own computer (ken_account.py)
+
+    def _account_changed(self) -> None:
+        """Signed in or out, or their plan changed: the apps tools follow, and Settings and Ken ask afresh."""
+        import ken_account
+        ken_account.apply_env()
+        _APPS_KEPT.clear()
+        if self.engine.apps_changed is not None:
+            self.engine.apps_changed()
+
+    async def account(self, request):
+        """Settings → Apps on their own computer: who's signed in and where apps stand. POST {"action": "signin" |
+        "check" | "cancel" | "signout"}; signin answers with the page to open and the code both sides show."""
+        import ken_account
+        if ken_account.hosted():
+            return _json({"error": "not found"}, 404)
+        if request.method == "GET":
+            run = ken_account.refresh if request.query.get("fresh") else ken_account.view
+        else:
+            run = {"signin": ken_account.start, "check": ken_account.check, "cancel": ken_account.cancel,
+                   "signout": ken_account.signout}.get(str((await self._body(request)).get("action", "")))
+            if run is None:
+                return _json({"error": "invalid"}, 400)
+        view = await asyncio.to_thread(run)
+        if run is not ken_account.view:
+            self._account_changed()
+        # Apps whose sign-in is open in their browser (_watch_app): Settings waits on this, asking nobody else.
+        return _json({**view, "watching": sorted(self._app_watches)})
+
+    async def account_apps(self, request):
+        """Settings → Apps on their own computer: the site's Apps list, Connect and Disconnect for their account,
+        asked with this computer's token (never in the browser). Logos come through here too (app_logo)."""
+        import ken_account
+        if ken_account.hosted():
+            return _json({"error": "not found"}, 404)
+        what = request.match_info.get("what", "")
+        b = await self._body(request) if request.method == "POST" else {}
+        try:
+            if request.method == "GET" and not what:
+                q = request.query.get("q", "")[:60]
+                data = await asyncio.to_thread(ken_account.apps, "GET", "?q=" + urllib.parse.quote(q) if q else "")
+                for a in [*(data.get("apps") or []), *(data.get("connected") or []), *(data.get("reconnect") or [])]:
+                    if isinstance(a, dict) and re.fullmatch(r"[a-z0-9_-]{1,60}", str(a.get("slug", ""))):
+                        a["logo"] = f"/app-logos/{a['slug']}"
+                return _json(data)
+            if request.method == "POST" and what == "connect":
+                slug = str(b.get("app", ""))
+                if not re.fullmatch(r"[a-z0-9_-]{1,60}", slug):
+                    return _json({"error": "invalid"}, 400)
+                data = await asyncio.to_thread(ken_account.apps, "POST", "/connect", {"app": slug})
+                if not str(data.get("url", "")).startswith("https://"):
+                    return _json({"error": "Couldn't start connecting just now. Try again."}, 502)
+                self._watch_app(slug, str(b.get("name") or slug)[:80])
+                return _json({"url": data["url"]})
+            if request.method == "POST" and what == "disconnect":
+                account = str(b.get("id", ""))
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", account):
+                    return _json({"error": "invalid"}, 400)
+                data = await asyncio.to_thread(ken_account.apps, "POST", "/disconnect", {"id": account})
+                self._account_changed()
+                return _json(data)
+            if request.method == "POST" and what == "watch":  # `ken --apps <app>` gave them a Connect link (apps.py)
+                slug = str(b.get("slug", ""))
+                if not re.fullmatch(r"[a-z0-9_-]{1,60}", slug):
+                    return _json({"error": "invalid"}, 400)
+                self._watch_app(slug, str(b.get("name") or slug)[:80])
+                return _json({"ok": True})
+        except ken_account.SignedOut:
+            self._account_changed()
+            return _json({"error": "signed_out"}, 401)
+        except ken_account.SiteSaid as e:
+            if e.status in (402, 409):  # their plan changed under us: Settings shows where apps stand now
+                await asyncio.to_thread(ken_account.refresh)
+                self._account_changed()
+            return _json({"error": str(e), "apps": e.said.get("apps")}, e.status if e.status in (402, 404, 409) else 502)
+        except Exception:  # noqa: BLE001
+            return _json({"error": "Couldn't reach your Ken account just now. Try again in a minute."}, 502)
+        return _json({"error": "not found"}, 404)
+
+    def _watch_app(self, slug: str, name: str) -> None:
+        """They're off to an app's sign-in in their browser, and nobody tells this computer when they're done (the
+        site tells a cloud Ken: app_connected). So look: when the app gains an account, Ken hears as it would there.
+        One watch per app, a look every few seconds, given up after WATCH_APP_S."""
+        again = slug in self._app_watches
+        self._app_watches[slug] = time.monotonic() + WATCH_APP_S  # asked again (a second link): the watch runs on
+        if again:
+            return
+
+        async def look():
+            import apps
+            try:
+                def count():
+                    return sum(len(a.get("account_list") or a.get("accounts") or []) for a in apps.fetch().get("connected") or [] if a.get("slug") == slug)
+                before = await asyncio.to_thread(count)
+                while time.monotonic() < self._app_watches.get(slug, 0):
+                    await asyncio.sleep(WATCH_APP_EVERY_S)
+                    try:
+                        now = await asyncio.to_thread(count)
+                    except Exception:  # noqa: BLE001 - the site missed one look
+                        continue
+                    if now > before:
+                        _APPS_KEPT.clear()
+                        await self.engine.app_connected(slug, name)
+                        return
+            except Exception:  # noqa: BLE001 - Ken still sees it connected in its next message's note
+                pass
+            finally:
+                self._app_watches.pop(slug, None)
+        self._spawn(look())
+
+    async def app_logo(self, request):
+        """An app's logo for Settings → Apps on their own computer, from the site (this page loads pictures only from
+        here), kept on disk for a week."""
+        import ken_account
+        slug = request.match_info["slug"]
+        if ken_account.hosted() or not re.fullmatch(r"[a-z0-9_-]{1,60}", slug):
+            raise web.HTTPNotFound()
+        kept = self.engine.home / "cache" / "app-logos" / slug
+        note = kept.with_suffix(".type")
+
+        def get() -> tuple[bytes, str]:
+            try:
+                if time.time() - kept.stat().st_mtime < 7 * 86400:
+                    return kept.read_bytes(), note.read_text()
+            except OSError:
+                pass
+            req = urllib.request.Request(f"{ken_account.site()}/app-logos/{slug}", headers={"User-Agent": "Ken"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                body, kind = r.read(2_000_000), r.headers.get("Content-Type", "")
+            if not re.match(r"image/(svg\+xml|png|jpeg|webp|gif)", kind):
+                raise OSError("not a picture")
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_bytes(body)
+            note.write_text(kind)
+            return body, kind
+        try:
+            body, kind = await asyncio.to_thread(get)
+        except Exception:  # noqa: BLE001
+            raise web.HTTPNotFound() from None
+        # Only ever shown as a picture, and this makes sure an SVG from elsewhere can't run anything.
+        return web.Response(body=body, headers={"Content-Type": kind, "Cache-Control": "private, max-age=604800", "X-Content-Type-Options": "nosniff",
+                                                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox"})
 
     async def phone_handoff(self, request):
         """Send the code from your phone: start (POST), confirm the bot it sent (POST …/confirm), or stop (DELETE)."""
@@ -889,7 +1040,7 @@ class WebApp:
         import aiohttp
         import apps_files
         url, token = os.environ.get("KEN_APPS_MCP_URL", ""), os.environ.get("KEN_APPS_MCP_TOKEN", "")
-        if not url.startswith("https://") or not token:
+        if not apps_files_safe(url) or not token:
             return _json({"error": "no apps server"}, 404)
         body = await request.read()
         if request.method == "POST" and body:
@@ -2120,6 +2271,10 @@ class WebApp:
         r.add_put("/api/telegram-files/{token}/uploads/{uid}", self.big_file_upload)
         r.add_post("/api/telegram-files/{token}/uploads/{uid}/done", self.big_file_upload)
         r.add_get("/api/apps", self.apps_list)
+        r.add_route("*", "/api/account", self.account)
+        r.add_route("*", "/api/account/apps", self.account_apps)
+        r.add_post("/api/account/apps/{what}", self.account_apps)
+        r.add_get("/app-logos/{slug}", self.app_logo)
         r.add_post("/api/apps/disconnect", self.apps_disconnect)
         r.add_post("/api/apps/refresh", self.apps_refresh)
         r.add_post("/api/phone/handoff", self.phone_handoff)

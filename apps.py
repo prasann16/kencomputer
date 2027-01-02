@@ -1,10 +1,13 @@
-"""Hosted Ken: the person's apps (Gmail, Slack, Notion and 1,700+ more), connected on their host's Apps page.
+"""The person's apps (Gmail, Slack, Notion and 1,700+ more), connected on their host's Apps page.
 
 The host knows which apps are connected and makes one-tap Connect links; this computer only asks it, with the
 same token it checks in with (KEN_KEEPALIVE_TOKEN), so no app or provider key is ever here. Ken runs
 `ken --apps` (what's connected) and `ken --apps notion` (is Notion connected, and if not, the link to connect it).
 On a host that runs the apps tools itself (KEN_APPS_MCP_URL is its /box/apps-mcp), `ken --apps-file <path> <TOOL>`
 hands a file on this computer to a tool that takes one (a video to post, a picture, an attachment).
+
+Ken on their own computer has the same apps once they sign in to their Ken account there (ken_account.py, with Ken
+Pro): it then asks the site with its own token, and everything here is the same (host()).
 
 More than one account of an app (two Gmails): the apps tools pick one per call with `account` on each
 COMPOSIO_MULTI_EXECUTE_TOOL item, by the id the apps tools themselves list (COMPOSIO_MANAGE_CONNECTIONS). The host's
@@ -46,9 +49,26 @@ def hosted() -> bool:
     return os.environ.get("KEN_KEEPALIVE_URL", "").startswith("https://") and bool(os.environ.get("KEN_KEEPALIVE_TOKEN"))
 
 
+def host() -> tuple[str, str] | None:
+    """Who Ken asks about apps, and the token it asks with: its host in the cloud, or, on their own computer, their
+    Ken account once they've signed in and apps are theirs to use (ken_account.link). None: no apps here."""
+    if hosted():
+        return os.environ["KEN_KEEPALIVE_URL"].rsplit("/box/", 1)[0], os.environ["KEN_KEEPALIVE_TOKEN"]
+    import ken_account
+    return ken_account.link()
+
+
+def on() -> bool:
+    return host() is not None
+
+
 def _url(app: str = "") -> str:
-    base = os.environ["KEN_KEEPALIVE_URL"].rsplit("/box/", 1)[0]
-    return f"{base}/box/apps" + (f"?app={urllib.parse.quote(app)}" if app else "")
+    return f"{host()[0]}/box/apps" + (f"?app={urllib.parse.quote(app)}" if app else "")
+
+
+def _bearer() -> dict:
+    # A named client: Cloudflare in front of the host refuses Python's default "Python-urllib" (403), as in voice.py.
+    return {"Authorization": f"Bearer {host()[1]}", "User-Agent": "Ken"}
 
 
 def use_apps_server(answer: dict) -> bool:
@@ -74,16 +94,14 @@ def use_apps_server(answer: dict) -> bool:
 
 def refresh_server() -> bool:
     """Ask the host where the apps are now (its /box/apps-server), right after they move themselves in Settings → Apps."""
-    req = urllib.request.Request(_url().replace("/box/apps", "/box/apps-server"),
-                                 headers={"Authorization": f"Bearer {os.environ['KEN_KEEPALIVE_TOKEN']}", "User-Agent": "Ken"})
+    req = urllib.request.Request(_url().replace("/box/apps", "/box/apps-server"), headers=_bearer())
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         return use_apps_server(json.loads(r.read()))
 
 
 def fetch(app: str = "") -> dict:
     """{"connected": [{"slug", "name", "accounts": [...]}], "apps_url": ..., "match": {...} | None}."""
-    # A named client: Cloudflare in front of the host refuses Python's default "Python-urllib" (403), as in voice.py.
-    req = urllib.request.Request(_url(app), headers={"Authorization": f"Bearer {os.environ['KEN_KEEPALIVE_TOKEN']}", "User-Agent": "Ken"})
+    req = urllib.request.Request(_url(app), headers=_bearer())
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         return json.loads(r.read())
 
@@ -122,8 +140,13 @@ class McpError(Exception):
     pass
 
 
+def safe_url(url: str) -> bool:
+    import ken_account
+    return ken_account.safe_url(url)
+
+
 def mcp_ready() -> bool:
-    return os.environ.get("KEN_APPS_MCP_URL", "").startswith("https://") and bool(os.environ.get("KEN_APPS_MCP_TOKEN"))
+    return safe_url(os.environ.get("KEN_APPS_MCP_URL", "")) and bool(os.environ.get("KEN_APPS_MCP_TOKEN"))
 
 
 def mcp_call(tool: str, arguments: dict):
@@ -331,14 +354,15 @@ def describe(data: dict, app: str = "") -> str:
     if app:
         match = data.get("match")
         if not match:
-            lines.append(f'No app called "{app}" is available. Tell them, and offer the Apps page: {data.get("apps_url", "")}')
+            lines.append(f'No app called "{app}" is available. Tell them, and offer the Apps page: '
+                         f'{data.get("apps_url") or "Settings → Apps, in Ken on this computer"}')
         elif match.get("connected"):
             lines.append(f"{match['name']} is connected. Use the apps tools with it.")
         else:
             lines.append(f"{match['name']} isn't connected. Give them this one-tap link in one line, as is: "
                          f"{match['connect_url']}")
             lines.append("When they've connected it you'll be told; then carry on with what they asked.")
-    lines.append(f"Every app: {data.get('apps_url', '')}")
+    lines.append(f"Every app: {data.get('apps_url') or 'Settings → Apps, in Ken on this computer'}")
     return "\n".join(lines)
 
 
@@ -346,7 +370,7 @@ def describe(data: dict, app: str = "") -> str:
 
 def files_ready() -> bool:
     """The apps tools go through the host (its /box/apps-mcp), which can stage files for them."""
-    return hosted() and "/box/apps-mcp" in os.environ.get("KEN_APPS_MCP_URL", "")
+    return on() and "/box/apps-mcp" in os.environ.get("KEN_APPS_MCP_URL", "")
 
 
 _FIELDS: dict[str, tuple[float, dict]] = {}
@@ -360,8 +384,7 @@ def file_fields(tool: str) -> dict:
     hit = _FIELDS.get(tool)
     if hit and time.time() - hit[0] < 3600:
         return hit[1]
-    req = urllib.request.Request(_url().replace("/box/apps", "/box/apps-fields") + "?tool=" + urllib.parse.quote(tool), headers={
-        "Authorization": f"Bearer {os.environ['KEN_KEEPALIVE_TOKEN']}", "User-Agent": "Ken"})
+    req = urllib.request.Request(_url().replace("/box/apps", "/box/apps-fields") + "?tool=" + urllib.parse.quote(tool), headers=_bearer())
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         got = json.loads(r.read())
     fields = {"files": list(got.get("files") or []), "links": list(got.get("links") or [])}
@@ -381,8 +404,8 @@ def stage_file(path: str, tool: str, app: str = "") -> dict:
             md5.update(chunk)
     body = json.dumps({"tool": tool.upper(), "app": app or tool.split("_", 1)[0].lower(), "name": file.name,
                        "mimetype": mimetype, "md5": md5.hexdigest(), "size": size}).encode()
-    req = urllib.request.Request(_url().replace("/box/apps", "/box/apps-file"), data=body, method="POST", headers={
-        "Authorization": f"Bearer {os.environ['KEN_KEEPALIVE_TOKEN']}", "Content-Type": "application/json", "User-Agent": "Ken"})
+    req = urllib.request.Request(_url().replace("/box/apps", "/box/apps-file"), data=body, method="POST",
+                                 headers={**_bearer(), "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             staged = json.loads(r.read())
@@ -421,23 +444,46 @@ def file_main(argv: list[str]) -> int:
     return 0
 
 
+# On their own computer with no Ken account signed in (or not on Ken Pro): what Ken says, once asked.
+NOT_ON = ("Apps (Gmail, Google Calendar, Instagram, Notion and 1,700+ more) aren't set up on this computer. They turn on "
+          "in Settings → Apps: sign in to their Ken account there; apps come with Ken Pro. Tell them that in one line, "
+          "and carry on with what you can do without the app.")
+
+
+def _watch_for(slug: str, name: str) -> None:
+    """Ask this computer's own Ken to notice when they've connected the app from the link (web.py apps_watch)."""
+    try:
+        home = Path(os.environ.get("KEN_HOME", str(Path.home() / ".ken")))
+        token = (home / "web-token").read_text().strip()
+        body = json.dumps({"slug": slug, "name": name}).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{os.environ.get('KEN_WEB_PORT', '7777')}/api/account/apps/watch", data=body,
+                                     method="POST", headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            r.read()
+    except Exception:  # noqa: BLE001 - Ken still sees it connected in its next message's note
+        pass
+
+
 def main(argv: list[str]) -> int:
     app = " ".join(argv).strip()
     if app and LOCAL_APPS.get(app.lower()):  # connected on this computer, not through the apps tools
         try:
-            url = fetch().get("apps_url", "") if hosted() else ""
+            url = fetch().get("apps_url", "") if on() else ""
         except Exception:  # noqa: BLE001 - the answer stands without the link
             url = ""
         print(local_answer(app, apps_url=url))
         return 0
-    if not hosted():
-        print("Apps are only on hosted Ken.")
+    if not on():
+        print(NOT_ON)
         return 1
     try:
         data = fetch(app)
         if data.get("connected"):
             data["connected"] = with_accounts(data["connected"])
         print(describe(data, app))
+        match = data.get("match") or {}
+        if app and match.get("slug") and not match.get("connected") and not hosted():
+            _watch_for(match["slug"], match.get("name") or match["slug"])  # nobody tells this computer: it looks
         return 0
     except Exception:  # noqa: BLE001 - say it plainly; Ken tells them
         print("Couldn't check their apps just now. Try once more in a minute; if it still fails, tell them plainly.")
