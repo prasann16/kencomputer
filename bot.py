@@ -201,6 +201,7 @@ from dotenv import load_dotenv
 import crash
 import engine_updates
 import hosted_track
+import providers
 import runtimes
 
 from brains import ClaudeBrain
@@ -1329,6 +1330,9 @@ def build_system() -> str:
     Injected by the harness (not auto-loaded by the engine) so any future
     engine cartridge gets the same soul the same way."""
     system = SYSTEM_PROMPT.replace("{available_models_path}", str(models_file(ENGINE.backend(HOME))))
+    if ENGINE.backend(HOME) == "claude" and (others := providers.models(ENGINE.provider_keys())) and not credits_model("claude"):
+        system += (" They also added keys for other AI providers, so these models can be chosen the same way, written "
+                   "exactly as here: " + ", ".join(others) + ".")
     system += "\n\n" + where_you_are()
     try:
         soul = (WORKSPACE / "SOUL.md").read_text()
@@ -3531,8 +3535,11 @@ async def model_choices(backend):
     # On Ken AI credits: Ken picks (Haiku), nothing to choose. An account that isn't connected: nothing (never its models).
     if credits_model(backend):
         return list(CREDIT_MODELS)
+    # Other providers they saved a key for (DeepSeek and the like) run on Claude Code, so they are listed with Claude's,
+    # named "<provider>/<model>". They need no Claude account: with none connected, they are the whole list.
+    others = providers.models(ENGINE.provider_keys()) if backend == "claude" else []
     if ACCOUNTS is not None and backend not in usable_brains():
-        return []
+        return others
     # The list comes from the account's own /v1/models. Ken checks it once a day, and at once when the AI login changes
     # (Ken AI credits list two models; their own Claude lists every model it offers). The stamp file says which login
     # was last checked, and its age says when. A check that fails still counts as that day's check: the list stays as
@@ -3546,7 +3553,7 @@ async def model_choices(backend):
     if time.time() - checked > 86400 or listed_for != login:
         stamp.write_text(login + "\n")  # before asking, so two menus opening together make one request
         await refresh_models_file(backend=backend)
-    return available_models(backend)
+    return list(dict.fromkeys([*available_models(backend), *others]))
 
 
 def models_login(backend) -> str:

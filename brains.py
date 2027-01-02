@@ -20,6 +20,7 @@ from collections import deque
 from pathlib import Path
 from typing import Awaitable, Callable
 
+import providers
 import runtimes
 import usage
 from joblogs import changed_path
@@ -291,6 +292,7 @@ class ClaudeSession(Session):
         self.session_id = resume
         self.client = None
         self.model = ""
+        self.provider = ""  # whose AI this Claude Code talks to: "" Anthropic's, else a provider from providers.py
         self.busy = False
         self.last_activity = time.monotonic()
         self.usage: list[dict] = []
@@ -326,6 +328,10 @@ class ClaudeSession(Session):
         credits = {"CLAUDE_CODE_OAUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""} if self._on_credits else {}
         model = self.model_fn()
         env = {**(self.env_fn() if self.env_fn else {}), **credits, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+        # Another provider's model (DeepSeek, ...): the same Claude Code, pointed at that provider with their key for
+        # it, which is among the chat's keys. Set as the process starts, so a chat that moves between providers
+        # reopens (_ask); it never reaches Anthropic, nor uses their Claude sign-in.
+        env |= providers.env(model, env)
         options = ClaudeAgentOptions(
             system_prompt={"type": "preset", "preset": "claude_code", "append": system},
             permission_mode=self.brain.permission_mode,
@@ -337,7 +343,7 @@ class ClaudeSession(Session):
             hooks=held_hooks(env),
             include_partial_messages=True,
             cwd=self.cwd,
-            model=model or None,
+            model=providers.sent(model) or None,
             resume=resume,
             # One message can carry a browser screenshot or a page snapshot; the SDK's 1 MB default
             # dropped the whole turn ("JSON message exceeded maximum buffer size").
@@ -354,7 +360,7 @@ class ClaudeSession(Session):
         )
         self.client = ClaudeSDKClient(options=options)
         await self.client.connect()
-        self.model = model
+        self.model, self.provider = model, providers.of(model)
 
     async def _ensure(self) -> None:
         async with self._connecting:
@@ -410,8 +416,15 @@ class ClaudeSession(Session):
         model = self.model_fn()
         if model in self.brain.unsupported:
             model = ""
-        if model != self.model:
-            await self.client.set_model(model or None)
+        if providers.of(model) != self.provider:
+            # The model now belongs to another provider than this Claude Code was started for (the engine reopens a
+            # chat for that itself; this is a job whose chat changed model under it). A new one, and a new
+            # conversation: what one provider wrote can't be handed to another as its own.
+            await self.close()
+            self.session_id, self.spent = None, {}
+            await self._ensure()
+        elif model != self.model:
+            await self.client.set_model(providers.sent(model) or None)
             self.model = model
         self.busy, self._heard, self.heard = True, False, False
         self._read()
