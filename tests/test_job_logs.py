@@ -455,3 +455,103 @@ async def test_a_paused_job_of_a_project_is_told_its_project_again_when_it_resum
     await all_done(engine)
     assert engine._run_row(run["id"])["status"] == "done"
     assert 'project "Garden shed"' in [a for a in engine.brain.asks if "This is a resume" in a["prompt"]][0]["system"]
+
+
+# ---- they switch AI accounts: a limit belongs to the account that hit it
+
+async def test_a_job_that_hits_the_old_accounts_limit_after_a_switch_carries_on_with_no_pause(engine, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "first-login")
+
+    async def work(session, on_text):
+        await on_text("Reading the code")
+        if os.environ["CLAUDE_CODE_OAUTH_TOKEN"] == "first-login":
+            os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "second-login"  # they switch accounts while it works
+            raise RuntimeError(REAL)  # ...and it then hits the limit of the one it started on
+        return "finished on the new account"
+    job_that(monkeypatch, work)
+    run = engine.start_run(HOME, "Build it", "the brief", source="ken")
+    await all_done(engine)
+    row = engine._run_row(run["id"])
+    assert row["status"] == "done" and row["summary"] == "finished on the new account"
+    assert not any(m["text"].startswith("⏸") for m in engine.messages(HOME))  # nothing said about a pause
+    assert [p for p in asks(engine) if "This is a resume" in p][0].endswith("the brief")
+    text = log_of(engine, run["id"])
+    assert "they have switched since" in text and "Resuming on the AI account in use now" in text
+    assert "first-login" not in text and "second-login" not in text
+
+
+async def test_a_limit_on_the_account_still_in_use_pauses_as_before(engine, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "first-login")
+    limited(monkeypatch, times=1)
+    run = engine.start_run(HOME, "Build it", "the brief", source="ken")
+    await all_done(engine)
+    assert engine._run_row(run["id"])["status"] == "paused"
+    assert engine.messages(HOME)[-1]["text"].startswith("⏸")
+
+
+async def test_a_paused_job_starts_again_when_they_switch_accounts(engine, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "first-login")
+    limited(monkeypatch, times=1)
+    monkeypatch.setattr(engine_mod, "PAUSE_CHECK", 0.02)
+    run = engine.start_run(HOME, "Build it", "the brief", source="ken")
+    await all_done(engine)
+    assert engine._run_row(run["id"])["resume_at"] > time.time() + 600  # the old account's reset is far off
+    watcher = asyncio.create_task(engine._watch_paused())
+    try:
+        await asyncio.sleep(0.2)
+        assert engine._run_row(run["id"])["status"] == "paused"  # same account: it waits
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "second-login")
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if engine._run_row(run["id"])["status"] == "done":
+                break
+        await all_done(engine)
+    finally:
+        watcher.cancel()
+    assert engine._run_row(run["id"])["status"] == "done"
+    assert "Resuming on the AI account in use now" in log_of(engine, run["id"])
+
+
+def test_the_account_fingerprint_follows_the_login_and_never_shows_it(tmp_path, monkeypatch):
+    import onboarding
+
+    for name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KEN_OWN_LOGIN_ONLY", "1")
+    assert onboarding.account("claude") == ""  # signed out: nothing to compare
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "first-login")
+    first = onboarding.account("claude")
+    assert first.startswith("claude:") and "first-login" not in first and first == onboarding.account("claude")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "second-login")
+    assert onboarding.account("claude") not in ("", first)
+    # The Mac's own Claude Code login: the account's id, which stays the same when the sign-in is renewed.
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN")
+    monkeypatch.delenv("KEN_OWN_LOGIN_ONLY")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": "one"}}))
+    mac = onboarding.account("claude")
+    os.utime(tmp_path / ".claude.json", (1, 1))
+    (tmp_path / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": "two"}}))
+    assert mac and onboarding.account("claude") not in ("", mac)
+    # ChatGPT: the account in Ken's own Codex folder, not its tokens (they are renewed often).
+    monkeypatch.setenv("KEN_CODEX_HOME", str(tmp_path))
+    assert onboarding.account("codex") == ""
+    (tmp_path / "auth.json").write_text(json.dumps({"tokens": {"account_id": "a", "access_token": "t1"}}))
+    codex = onboarding.account("codex")
+    (tmp_path / "auth.json").write_text(json.dumps({"tokens": {"account_id": "a", "access_token": "t2"}}))
+    assert codex.startswith("codex:") and onboarding.account("codex") == codex
+    (tmp_path / "auth.json").write_text(json.dumps({"tokens": {"account_id": "b", "access_token": "t2"}}))
+    assert onboarding.account("codex") != codex
+
+
+def test_usage_readings_of_the_old_account_are_dropped_after_a_switch(tmp_path, monkeypatch):
+    from usage import Usage
+
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "first-login")
+    u = Usage(tmp_path)
+    u.record({"status": "rejected", "resetsAt": time.time() + 3600, "rateLimitType": "five_hour"})
+    assert u.resets("claude") and u.reset_at("claude")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "second-login")
+    assert u.resets("claude") == "" and u.reset_at("claude") is None and u.limits()["claude"] == []
+    u.record({"status": "allowed", "resetsAt": time.time() + 7200, "rateLimitType": "five_hour", "utilization": 0.1})
+    assert u.resets("claude") == "" and len(u.limits()["claude"]) == 1
