@@ -20,6 +20,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from onboarding import account
+
 log = logging.getLogger("ken")
 
 WINDOW_NAMES = {"five_hour": "5 hour", "seven_day": "weekly", "monthly": "monthly", "seven_day_opus": "weekly Opus",
@@ -318,9 +320,15 @@ class Usage:
     def load(self) -> dict:
         try:
             state = json.loads(self.path.read_text())
-            return state if isinstance(state, dict) else {}
+            state = state if isinstance(state, dict) else {}
         except (OSError, ValueError):
             return {}
+        # Readings are one account's: once they switch, the old account's limit says nothing about the one in use.
+        for plan, was in list((state.get("account") or {}).items()):
+            if was != (account(plan) or was):
+                state.pop(plan, None)
+                del state["account"][plan]
+        return state
 
     def save(self, state: dict) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -341,6 +349,8 @@ class Usage:
         try:
             state = self.load()
             windows, said = state.setdefault(plan, {}), state.setdefault("said", {})
+            if on := account(plan):
+                state.setdefault("account", {})[plan] = on
             for name, w in readings.items():
                 old = windows.get(name, {})
                 if w.get("status") is None and old.get("resets_at") == w.get("resets_at"):
