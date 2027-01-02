@@ -170,6 +170,9 @@ TURN_BACKGROUND_AFTER = float(os.environ.get("KEN_TURN_BACKGROUND_AFTER") or 30)
 # itself once the limit resets (the time in the message, else the one usage readings know, else PAUSE_RETRY from now),
 # with its brief and a note saying where its log and state are. Looked at every PAUSE_CHECK seconds. A job that pauses
 # PAUSE_MAX times is stopped and they're told (a limit that keeps coming back needs a person, not another try).
+# A limit belongs to the account that hit it. A job is handed its login when it starts, so after they switch AI
+# accounts a running job is still on the old one: when it hits that limit it starts again at once on the account in
+# use now, with no pause and no message, and a job already paused starts again as soon as the account changes.
 PAUSE_CHECK = 30
 PAUSE_RETRY = 3600
 PAUSE_AFTER_RESET = 60  # a minute's grace after the reset time, so the first try isn't refused again
@@ -3617,6 +3620,7 @@ class Engine:
                 mcp_fn=self._session_tools(pid, job=True),
                 env_fn=lambda: self._session_env(pid, job=True),
             )
+            account = self._account(pid)  # the login this run starts on: a limit it hits is that account's
             session = new()
             session.on_step, record.session = record.on_step, session
             self.run_sessions[rid] = session
@@ -3694,7 +3698,7 @@ class Engine:
             if row["status"] == "stopped":
                 status = "stopped"
             if limit and status != "stopped":
-                await self._pause_run(rid, run, limit, last, record)
+                await self._pause_run(rid, run, limit, last, record, account)
                 return
             record.write("end", status + (f": {reason}" if reason else ""))
             record.logs.write(rid, "report", summary, record.redactor)
@@ -3805,14 +3809,32 @@ class Engine:
             return at + PAUSE_AFTER_RESET, True
         return time.time() + PAUSE_RETRY, False
 
-    async def _pause_run(self, rid: str, run: dict, words: str, last: str, record) -> None:
+    def _account(self, pid: str) -> str:
+        """The AI login a chat's sessions would start on now, as a fingerprint ("" when it can't be told)."""
+        from onboarding import account
+
+        with contextlib.suppress(Exception):
+            return account(self.backend(pid))
+        return ""
+
+    async def _pause_run(self, rid: str, run: dict, words: str, last: str, record, account: str = "") -> None:
         """A job ended by a usage limit: paused, to pick up by itself after the reset, unless it has paused PAUSE_MAX
-        times already, when it stops and they're told. Its brief, log and state stay for the run that resumes it."""
+        times already, when it stops and they're told. Its brief, log and state stay for the run that resumes it.
+        `account`: the login it ran on. When they have switched to another since, the limit was the old account's and
+        the job starts again now on the one in use, with nothing said."""
         pid, title = run["project"], self._CARRIED.sub("", run["title"])
         pauses = (self._run_row(rid)["pauses"] or 0) + 1
         started = self._run_row(rid)["started"]
         made = self.made_since(started, 10) if pid == HOME and started else []
         record.save(force=True, files_made=made, last_said=(last or "").strip()[:1500])
+        now = self._account(pid)
+        if account and now and now != account:
+            self._set_run(rid, status="paused", finished=time.time(), resume_at=time.time(), pauses=pauses,
+                          summary=f"Paused (limit): {words.strip()[:400]}")
+            record.write("pause", f"{words.strip()[:500]} -> that was the AI account it started on; they have switched since")
+            record.save(force=True, pauses=pauses)
+            self.resume_run(rid, by="account")
+            return
         name = "ChatGPT" if self.backend(pid) == "codex" else "Claude"
         where = {"via": "background"} if pid == HOME else {"run": rid, "run_title": run["title"]}
         if pauses >= PAUSE_MAX:
@@ -3835,7 +3857,7 @@ class Engine:
         self._set_run(rid, status="paused", finished=time.time(), resume_at=at, pauses=pauses, activity=activity,
                       summary=f"Paused (limit): {words.strip()[:400]}")
         record.write("pause", f"{words.strip()[:500]} -> paused, resumes at {then}" + ("" if known else " (reset time unknown: tries again then)"))
-        record.save(force=True, status="paused", pauses=pauses, resume_at=at, activity=activity)
+        record.save(force=True, status="paused", pauses=pauses, resume_at=at, activity=activity, account=now or account)
         self.emit("run.paused", project=pid, run=rid, title=run["title"], resume_at=at, pauses=pauses)
         self.log_message(pid, "ken", f'⏸ Your background job "{title}" paused: your {name} plan hit its usage limit. '
                          f"It picks up where it stopped by itself at {then}" + ("" if known else " (I couldn't see when the limit resets, so I'll try then)")
@@ -3858,14 +3880,16 @@ class Engine:
                 + (f"\nIts last progress note: {state['last_progress']}" if state.get("last_progress") else "") + ")")
 
     def resume_run(self, rid: str, by: str = "you") -> dict:
-        """Start a paused job again now ("you": Resume now on its card; "auto": its limit has reset)."""
+        """Start a paused job again now ("you": Resume now on its card; "auto": its limit has reset; "account": they
+        switched to another AI account, which has its own limit)."""
         run = self._run_row(rid)
         if run["status"] != "paused":
             raise ValueError("That job isn't paused.")
         if self.is_off():
             raise ValueError("Ken is off. Turn it on first.")
         self._set_run(rid, status="queued", resume_at=None, finished=None, activity="waiting to start (resuming)")
-        self.job_logs.write(rid, "resume", "Resumed now by them" if by == "you" else "Resuming: the limit should have reset")
+        self.job_logs.write(rid, "resume", {"you": "Resumed now by them", "account": "Resuming on the AI account in use now"}
+                            .get(by, "Resuming: the limit should have reset"))
         self.emit("run.resumed", project=run["project"], run=rid, title=run["title"], by=by)
         self.run_tasks[rid] = asyncio.create_task(self._execute(rid))
         return self._run_row(rid)
@@ -3878,8 +3902,8 @@ class Engine:
         return [dict(r) for r in self.db.execute(q + " ORDER BY resume_at", args).fetchall()]
 
     async def _watch_paused(self) -> None:
-        """Resume paused jobs once their limit has reset (checked every PAUSE_CHECK seconds, so after a restart or a
-        sleep too), and prune old job logs now and then."""
+        """Resume paused jobs once their limit has reset, or as soon as they switch to another AI account (checked
+        every PAUSE_CHECK seconds, so after a restart or a sleep too), and prune old job logs now and then."""
         pruned = 0.0
         while True:
             try:
@@ -3888,6 +3912,8 @@ class Engine:
                     for r in self.paused_runs():
                         if (r["resume_at"] or 0) <= now:
                             self.resume_run(r["id"], by="auto")
+                        elif (was := self.job_logs.state(r["id"]).get("account")) and self._account(r["project"]) not in ("", was):
+                            self.resume_run(r["id"], by="account")
                 if now - pruned > PRUNE_EVERY:
                     pruned = now
                     keep = [r["id"] for r in self.list_runs(active=True, limit=1000)] + [r["id"] for r in self.paused_runs()]

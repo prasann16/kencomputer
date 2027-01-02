@@ -306,15 +306,23 @@ class ClaudeSession(Session):
         self._stopping = self._ended = False
         self._on_credits = False
 
+    def _same_account(self) -> bool:
+        """Whether this session still runs on the login in use now: after a switch its usage readings are the old
+        account's, and kept they'd say the new one is at a limit it never hit."""
+        from onboarding import account
+
+        return getattr(self, "_account", "") == account("claude")
+
     async def _connect(self, resume: str | None) -> None:
         from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
-        from onboarding import included_ai_in_use
+        from onboarding import account, included_ai_in_use
 
         await runtimes.ensure("claude")
         system = self.system() if callable(self.system) else self.system
         # On Ken AI credits while their own Claude stays connected (picked in Settings → AI): their own sign-in and key
         # are blanked for Claude Code (it treats an empty one as not set), so only the credits are used or charged.
         self._on_credits = included_ai_in_use()
+        self._account = account("claude")  # the login this session runs on from here, whatever they switch to later
         credits = {"CLAUDE_CODE_OAUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""} if self._on_credits else {}
         model = self.model_fn()
         env = {**(self.env_fn() if self.env_fn else {}), **credits, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
@@ -442,7 +450,7 @@ class ClaudeSession(Session):
                     self.session_id = sid
                 if isinstance(msg, RateLimitEvent):  # the plan's usage changed: Ken keeps it for /usage and alerts
                     # On Ken AI credits they aren't about their own plan: kept, they'd say its limit had cleared.
-                    if self.brain.on_rate_limit is not None and not self._on_credits:
+                    if self.brain.on_rate_limit is not None and not self._on_credits and self._same_account():
                         info = msg.rate_limit_info
                         self.brain.on_rate_limit(info.raw or {"status": info.status, "resetsAt": info.resets_at,
                                                               "rateLimitType": info.rate_limit_type, "utilization": info.utilization})
