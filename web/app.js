@@ -3233,7 +3233,7 @@ const trendOf = (number) => {
   return { last, before, change, good: change === 0 ? null : (change < 0) === !!number.lower };
 };
 const trendWord = (t) => t.first ? 'First reading' : t.change > 0 ? '▲ Up' : t.change < 0 ? '▼ Down' : 'No change';
-const trendClass = (t) => t.good === true ? ' good' : t.good === false ? ' bad' : '';
+const trendClass = (t) => t.good === true ? ' is-good' : t.good === false ? ' is-bad' : '';
 const roundish = (n) => String(Math.round(Math.abs(n) * 100) / 100);
 // The line of a number over time, drawn to fill its box. Days set the spacing, so a gap in the readings shows.
 const linePoints = (readings, w, h, pad) => {
@@ -3316,13 +3316,15 @@ function Projects({ front }) {
 function NumberChart({ number }) {
   const all = number.readings, t = trendOf(number);
   const W = 600, H = 150, pts = linePoints(all, W, H, 10), path = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
-  const days = all.length > 2 ? [all[0], all[Math.floor((all.length - 1) / 2)], all[all.length - 1]] : all;
+  // The days under the line: the first, the last, and the day halfway between them (the line is spaced by days).
+  const iso = (ms) => new Date(ms).toISOString().slice(0, 10), t0 = Date.parse(all[0].date + 'T12:00:00Z'), t1 = Date.parse(t.last.date + 'T12:00:00Z');
+  const days = t1 - t0 > 2 * 86400000 ? [all[0].date, iso((t0 + t1) / 2), t.last.date] : [...new Set([all[0].date, t.last.date])];
   return html`<div class=${'number-card' + trendClass(t)}>
     <span class="nc-label">${number.label || 'Its number'}</span>
     <div class="nc-now"><strong>${t.last.shown}</strong>${t.first ? html`<small>First reading, ${readingDay(t.last.date)}</small>` : html`<small class="nc-chip">${t.change > 0 ? '▲ ' : t.change < 0 ? '▼ ' : ''}${t.change === 0 ? 'No change' : roundish(t.change)} since ${readingDay(t.before.date)}</small>`}</div>
     ${all.length > 1 && html`<svg class="nc-chart" viewBox=${`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label=${`${number.label || 'Number'}: ${all.length} readings, ${readingDay(all[0].date)} to ${readingDay(t.last.date)}`}>
         <path class="nc-area" d=${`${path} L${pts[pts.length - 1][0].toFixed(1)} ${H} L${pts[0][0].toFixed(1)} ${H} Z`}/><path class="nc-line" d=${path}/></svg>
-      <div class="nc-days">${days.map((r) => html`<span>${readingDay(r.date)}</span>`)}</div>`}
+      <div class="nc-days">${days.map((d) => html`<span>${readingDay(d)}</span>`)}</div>`}
   </div>`;
 }
 const PAGE_FOLD = 1500;  // a page longer than this opens folded: the number and what Ken did come first
