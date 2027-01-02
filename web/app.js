@@ -3187,9 +3187,9 @@ function PhoneAppRow({ toast }) {
 
 // ------------------------------------------------------------------ Home, Projects, Tasks: the pages around the chat
 // Ken runs their projects, so the project is what the screens are built around. The sidebar (a bar of tabs at the foot
-// of a phone) goes Home, Chat, Projects, Tasks, Brain. Home is the front page: what Ken is doing now, what waits on
-// them, and each project with its number. Agents still work as before; their list is in Brain.
-const NAV = [['home', 'Home', '#/home'], ['chat', 'Chat', '#/'], ['projects', 'Projects', '#/projects'], ['tasks', 'Tasks', '#/tasks'], ['brain', 'Brain', '#/brain']];
+// of a phone) goes Home, Chat, Tasks, Projects, Brain. Home is the front page: what Ken is doing now, the yes-or-no
+// questions that wait on them, and each project with its number. Agents still work as before; their list is in Brain.
+const NAV = [['home', 'Home', '#/home'], ['chat', 'Chat', '#/'], ['tasks', 'Tasks', '#/tasks'], ['projects', 'Projects', '#/projects'], ['brain', 'Brain', '#/brain']];
 const NAV_ICON = {
   home: 'M3.5 10.5 12 3.5l8.5 7V20a.5.5 0 0 1-.5.5h-5v-6h-6v6H4a.5.5 0 0 1-.5-.5v-9.5Z',
   chat: 'M4 5.5h16v11h-9l-4.5 3.5v-3.5H4v-11Z',
@@ -3232,7 +3232,6 @@ const trendOf = (number) => {
   const change = last.value - before.value;
   return { last, before, change, good: change === 0 ? null : (change < 0) === !!number.lower };
 };
-const trendWord = (t) => t.first ? 'First reading' : t.change > 0 ? '▲ Up' : t.change < 0 ? '▼ Down' : 'No change';
 const trendClass = (t) => t.good === true ? ' is-good' : t.good === false ? ' is-bad' : '';
 const roundish = (n) => String(Math.round(Math.abs(n) * 100) / 100);
 // The line of a number over time, drawn to fill its box. Days set the spacing, so a gap in the readings shows.
@@ -3241,21 +3240,20 @@ const linePoints = (readings, w, h, pad) => {
   const t0 = Math.min(...t), t1 = Math.max(...t), v0 = Math.min(...v), v1 = Math.max(...v);
   return readings.map((r, i) => [t1 === t0 ? w - pad : pad + (t[i] - t0) / (t1 - t0) * (w - 2 * pad), v1 === v0 ? h / 2 : h - pad - (v[i] - v0) / (v1 - v0) * (h - 2 * pad)]);
 };
-function Spark({ number, trend }) {
-  const all = number?.readings || [];
-  if (!all.length) return html`<svg class="spark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"><path class="spark-rest" d="M2 18H118"/></svg>`;
-  const pts = linePoints(all, 120, 36, 4), end = pts[pts.length - 1];
-  return html`<svg class=${'spark' + trendClass(trend)} viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true">
-    ${all.length === 1 ? html`<path class="spark-rest" d="M2 18H${end[0] - 6}"/>` : html`<polyline points=${pts.map((p) => p.map((n) => n.toFixed(1)).join(',')).join(' ')}/>`}
+function Spark({ number }) {
+  const all = number.readings, pts = linePoints(all, 56, 24, 3), end = pts[pts.length - 1];
+  return html`<svg class="spark" viewBox="0 0 56 24" preserveAspectRatio="none" aria-hidden="true">
+    <polyline points=${pts.map((q) => q.map((n) => n.toFixed(1)).join(',')).join(' ')}/>
     <path class="spark-dot" d=${`M${end[0].toFixed(1)} ${end[1].toFixed(1)}h0`}/></svg>`;
 }
+// A project as a card: its name, its number with the small line of it over time, and what the number counts. A
+// project with no number yet shows a dash. Nothing else: the rest is one tap in.
 function ProjectCard({ p }) {
   const t = trendOf(p.number);
   return html`<a class="project-card" href=${'#/projects/' + encodeURIComponent(p.id)}>
-    <span class="pc-top"><b>${p.name}</b>${t.last && html`<small class=${'pc-trend' + trendClass(t)}>${trendWord(t)}</small>`}</span>
-    ${t.last ? html`<strong>${t.last.shown}</strong><span class="pc-label">${p.number.label}</span>` : html`<span class="pc-none">No reading yet</span>`}
-    <${Spark} number=${p.number} trend=${t}/>
-    <span class="pc-note">${(t.last && t.last.note) || (p.about || '').replace(/^[-*•]\s+/, '') || ' '}</span>
+    <b>${p.name}</b>
+    ${t.last ? html`<span class="pc-now"><strong>${t.last.shown}</strong>${p.number.readings.length > 1 && html`<${Spark} number=${p.number}/>`}</span><span class="pc-label">${p.number.label}</span>`
+      : html`<span class="pc-now"><i class="pc-none" aria-label="No number yet"></i></span>`}
   </a>`;
 }
 // Nothing here yet: one plain line on how a project starts, and the way to the chat.
@@ -3266,34 +3264,46 @@ const NoProjects = () => html`<div class="no-projects">
 </div>`;
 const todayLine = () => new Date().toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
 
-// Home: what Ken is doing now (its background jobs), what waits on them (their to-do list), and their projects.
-const HOME_TODOS = 5, HOME_PROJECTS = 8;
+// A decision: a to-do Ken wrote because it is waiting on their yes or no. It is an ordinary line of the to-do list that
+// starts "Yes/no:" ("- [ ] Yes/no: Merge the free trial fix? (added Jan 2)"); what follows is the question. Anything
+// else on the list is something they do themselves, and lives in Tasks.
+const decisionOf = (it) => it.text.match(/^yes\s*(?:\/|or)\s*no\s*:\s*(\S.*)$/i)?.[1] || null;
+const answerText = (yes, question) => `${yes ? 'Yes' : 'No'} to "${question}"`;
+
+// Home: what Ken is doing now (one row a job), the yes-or-no questions waiting on them (three at most), and their
+// projects. Yes or No sends that answer to Ken's chat as their reply, then ticks the line.
+const HOME_DECISIONS = 3, HOME_PROJECTS = 8;
 function Home({ front, onFront, openRun }) {
-  const [, setNow] = useState(0), [error, setError] = useState('');
+  const [, setNow] = useState(0), [error, setError] = useState(''), [busy, setBusy] = useState('');
   useEffect(() => { const id = setInterval(() => setNow((n) => n + 1), 30000); return () => clearInterval(id); }, []);  // "12m" keeps counting
   const tasks = front?.tasks, projects = front?.projects;
   const doing = [...(tasks?.running || []), ...(tasks?.paused || [])];
-  const tick = (it) => api(`/api/tasks/todos/${encodeURIComponent(it.id)}`, { method: 'PATCH', json: { done: true } }).then((t) => { setError(''); onFront({ ...front, tasks: t }); }).catch((e) => setError(e.message));
-  const open = tasks?.open || [];
+  const asks = (tasks?.open || []).map((it) => ({ ...it, question: decisionOf(it) })).filter((it) => it.question);
+  const answer = async (it, yes) => {
+    if (busy) return;
+    setBusy(it.id); setError('');
+    try {
+      await api('/api/chats/home/messages', { json: { text: answerText(yes, it.question), files: [], client_id: crypto.randomUUID() }, timeout: 15000 });
+      onFront({ ...front, tasks: await api(`/api/tasks/todos/${encodeURIComponent(it.id)}`, { method: 'PATCH', json: { done: true } }) });
+    } catch (e) { setError(e.message); } finally { setBusy(''); }
+  };
   return html`<div class="knows-page"><div class="front">
     <header class="front-head"><h1>Home</h1><span>${todayLine()}</span></header>
     ${!front ? html`<p class="np-help">Loading…</p>` : html`<div class="front-cols">
       <section class="front-side">
-        <div class="front-card" aria-label="Ken is doing now">
-          <h2><i class=${'now-dot' + (doing.some((r) => r.status === 'running') ? ' on' : '')}></i>Ken is doing now${doing.length > 0 && html`<small>${doing.length} ${doing.length === 1 ? 'job' : 'jobs'}</small>`}</h2>
-          ${doing.length ? doing.map((r) => html`<button class="front-row" key=${r.id} onClick=${() => openRun(r.id)}>
-              <span><b>${r.title}</b><small>${r.status === 'paused' ? `Paused, carries on at ${resumesAt(r.resume_at)}` : r.status === 'queued' ? 'Waiting to start' : r.activity || 'Working'}</small></span>
-              ${r.status === 'running' && html`<em>${elapsed(r)}</em>`}</button>`)
-            : html`<p class="front-none">Nothing right now. Ask for something in <a href="#/">Chat</a> and it shows up here.</p>`}
+        <div class="now-rows" aria-label="Ken is doing now">
+          ${doing.length ? doing.map((r) => html`<button class="front-card now-row" key=${r.id} onClick=${() => openRun(r.id)}>
+              <i class=${'now-dot' + (r.status === 'running' ? ' on' : '')}></i><b>${r.title}</b><em>${r.status === 'paused' ? 'Paused' : r.status === 'queued' ? 'Waiting' : elapsed(r)}</em></button>`)
+            : html`<div class="front-card now-row idle"><i class="now-dot"></i><b>Nothing running</b></div>`}
         </div>
-        <div class="front-card" aria-label="Waiting on you">
-          <h2>Waiting on you${tasks?.open_count > 0 && html`<a href="#/tasks">All ${tasks.open_count} ›</a>`}</h2>
-          ${open.length ? open.slice(0, HOME_TODOS).map((it) => html`<label class="front-row front-todo" key=${it.id}>
-              <input class="todo-tick" type="checkbox" aria-label=${'Done: ' + it.text} onChange=${() => tick(it)}/>
-              <span><b>${it.text}</b>${it.note && html`<small>${it.note}</small>`}</span></label>`)
-            : html`<p class="front-none">${tasks?.error || 'Nothing is waiting on you.'}</p>`}
+        ${asks.length > 0 && html`<div class="front-card asks" aria-label="Waiting on you">
+          <h2>Waiting on you<small>${asks.length}</small></h2>
+          ${asks.slice(0, HOME_DECISIONS).map((it) => html`<div class="ask-row" key=${it.id}>
+              <b>${it.question}</b>
+              <button class="btn sm" disabled=${!!busy} aria-label=${'No: ' + it.question} onClick=${() => answer(it, false)}>No</button>
+              <button class="btn sm primary" disabled=${!!busy} aria-label=${'Yes: ' + it.question} onClick=${() => answer(it, true)}>Yes</button></div>`)}
           ${error && html`<p class="connect-error" role="alert">${error}</p>`}
-        </div>
+        </div>`}
       </section>
       <section class="front-main" aria-label="Projects">
         <h2 class="front-label">Projects${projects?.length > HOME_PROJECTS && html`<a href="#/projects">All ${projects.length} ›</a>`}</h2>
