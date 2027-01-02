@@ -172,6 +172,10 @@ PAUSE_CHECK = 30
 PAUSE_RETRY = 3600
 PAUSE_AFTER_RESET = 60  # a minute's grace after the reset time, so the first try isn't refused again
 PAUSE_MAX = 3
+# A job whose AI process was ended from outside it (killed by a signal: exit 143 or 137, while Ken itself kept running)
+# didn't fail at its work: it pauses and picks up where it was after KILLED_RETRY seconds, counted as one of its pauses.
+KILLED_RETRY = 60
+KILLED = re.compile(r"exit code:? (143|137)\b")
 PRUNE_EVERY = 6 * 3600  # job logs past their age or the total size go (joblogs.JobLogs.prune)
 # Added to every background job's brief: a job can be cut off (a limit, a restart), and what it saved is what the next
 # run picks up from.
@@ -3631,6 +3635,7 @@ class Engine:
 
             status, summary, reason, out_of_time = "failed", "", "", False
             limit = ""  # the words of a usage limit that ended it: it pauses instead of failing
+            killed = False  # its AI process was ended from outside the job: it pauses and resumes in a minute
             meter = {"began": time.monotonic(), "spent": 0, "warned": False}  # the job's guards count across both tries
             try:
                 backend, done = self.backend(pid), []
@@ -3667,6 +3672,8 @@ class Engine:
                     summary = f"Failed: {reason}"
                     if joblogs.is_limit(str(e)) or "plan's limit" in reason:
                         limit = str(e) or reason
+                    elif KILLED.search(str(e)) and not self.stopping:
+                        killed = True
                 record.write("error", f"{type(e).__name__}: {e}")
             finally:
                 self.run_sessions.pop(rid, None)
@@ -3682,6 +3689,13 @@ class Engine:
             if limit and status != "stopped":
                 await self._pause_run(rid, run, limit, last, record)
                 return
+            if killed and status != "stopped" and (row["pauses"] or 0) + 1 < PAUSE_MAX:
+                self._pause_killed(rid, run, last, record)
+                return
+            if killed:
+                reason = ("Its AI process was ended from outside the job again and again (not by Ken's job runner), "
+                          "so it stopped trying by itself.")
+                summary = f"Failed: {reason}"
             record.write("end", status + (f": {reason}" if reason else ""))
             record.logs.write(rid, "report", summary, record.redactor)
             record.save(force=True, status=status, finished=time.time(), resume_at=None)
@@ -3829,11 +3843,30 @@ class Engine:
             with contextlib.suppress(Exception):
                 self.resume_elsewhere(self._run_row(rid))
 
+    def _pause_killed(self, rid: str, run: dict, last: str, record) -> None:
+        """A job whose AI process was ended from outside it (by a signal, not by the runner, a guard or them): its work
+        is on disk, so it pauses and picks up where it was in a minute, saying so in one plain line."""
+        pid, title = run["project"], self._CARRIED.sub("", run["title"])
+        pauses = (self._run_row(rid)["pauses"] or 0) + 1
+        at = time.time() + KILLED_RETRY
+        activity = f"paused (its AI process was ended from outside), resumes at {joblogs.when(at)}"
+        record.save(force=True, last_said=(last or "").strip()[:1500])
+        self._set_run(rid, status="paused", finished=time.time(), resume_at=at, pauses=pauses, activity=activity,
+                      summary="Paused: its AI process was ended from outside the job, not by Ken's job runner.")
+        record.write("pause", "its AI process was ended from outside the job (a signal, not the job runner) -> paused, "
+                     f"resumes at {joblogs.when(at)}")
+        record.save(force=True, status="paused", pauses=pauses, resume_at=at, activity=activity)
+        self.emit("run.paused", project=pid, run=rid, title=run["title"], resume_at=at, pauses=pauses)
+        self.log_message(pid, "ken", f'⏸ Your background job "{title}" paused: its AI process was ended from outside '
+                         "the job (not by Ken). It picks up where it stopped by itself in a minute.",
+                         **({"via": "background"} if pid == HOME else {"run": rid, "run_title": run["title"]}))
+
     def _resume_header(self, rid: str, run: dict, cwd: Path) -> str:
         """The note before a resumed job's brief: it's a resume, where its log and state are, and to carry on."""
         state = self.job_logs.state(rid)
         steps = "\n".join(f"- {s}" for s in state.get("last_steps", [])[-5:])
-        return (f"(This is a resume, not a new job. This background job was paused when the AI plan hit its usage limit "
+        return (f"(This is a resume, not a new job. This background job was paused (its AI plan hit its usage limit, or its "
+                f"AI process was ended from outside it) "
                 f"(pause {run.get('pauses') or 1}) and now starts again with the same brief, below. Its full log so far is at "
                 f"{self.job_logs.path(rid)}, its last known state (last steps, files changed) at {self.job_logs.state_path(rid)}, "
                 f"and its own progress notes at {self.job_logs.progress_path(rid)}. Read them and check your working folder "
