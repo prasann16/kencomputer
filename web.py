@@ -1719,6 +1719,10 @@ class WebApp:
     async def tasks(self, request):
         return _json(self._tasks())
 
+    async def projects(self, request):
+        """Their projects, each with its number (engine.list_projects): what Home and the Projects page draw."""
+        return _json(await asyncio.to_thread(self.engine.list_projects))
+
     async def todo_change(self, request):
         """One change to the to-do list. POST {text}: add. PATCH <id> {done} or {text}: tick, untick or reword.
         DELETE <id>. Answers with the whole card again, so the screen shows the file as it now is."""
@@ -2064,6 +2068,7 @@ class WebApp:
         r.add_get("/api/about/{pid}/projects/{name:.+}", self.project)
         r.add_put("/api/about/{pid}/projects/{name:.+}", self.project)
         r.add_get("/api/tasks", self.tasks)
+        r.add_get("/api/projects", self.projects)
         r.add_post("/api/tasks/todos", self.todo_change)
         r.add_patch("/api/tasks/todos/{item}", self.todo_change)
         r.add_delete("/api/tasks/todos/{item}", self.todo_change)

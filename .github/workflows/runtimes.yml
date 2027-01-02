@@ -1,0 +1,61 @@
+# Claude Code and Codex stay current in the Mac app without a new app (runtimes.py, desktop/runtime_pins.py). Once a
+# day: the newest release of each on PyPI is downloaded, started and asked what it offers through Ken's own
+# integration, with the libraries the oldest app still in use has and with the ones main is locked to. Only when both
+# pass are the versions named on the beta track (runtimes.json on engine-beta). They reach stable when a version is
+# pushed to everyone (engine_track.py). When a release fails here nothing changes for anyone, and this run is red.
+name: Runtimes
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: runtimes
+  cancel-in-progress: false
+
+jobs:
+  newest:
+    runs-on: macos-15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: astral-sh/setup-uv@v6
+      - id: look
+        name: The newest Claude Code and Codex
+        run: |
+          set -euo pipefail
+          mkdir -p was
+          gh release download engine-beta --pattern runtimes.json --dir was 2>/dev/null || echo '{}' > was/runtimes.json
+          python3 desktop/runtime_pins.py newest runtimes.json
+          if python3 desktop/runtime_pins.py same runtimes.json was/runtimes.json; then
+            echo "Beta already names the newest of both." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.look.outputs.changed
+        name: They start and answer, with an old app's libraries and with main's
+        run: |
+          set -euo pipefail
+          old="$(python3 -c "import json; b = json.load(open('desktop/app-base.json'))['libraries']; print(*(f'{n}=={b[n]}' for n in ('claude-agent-sdk', 'openai-codex')))")"
+          now="$(grep -E '^(claude-agent-sdk|openai-codex)==' requirements.txt | tr '\n' ' ')"
+          for libraries in "$old" "$now"; do
+            echo "== with $libraries"
+            rm -rf "$RUNNER_TEMP/venv"
+            uv venv -q --managed-python --python 3.13 "$RUNNER_TEMP/venv"
+            uv pip install -q --python "$RUNNER_TEMP/venv/bin/python" $libraries
+            "$RUNNER_TEMP/venv/bin/python" desktop/runtime_pins.py check runtimes.json
+          done
+      - if: steps.look.outputs.changed
+        name: Name them on beta
+        run: |
+          set -euo pipefail
+          gh release upload engine-beta runtimes.json --clobber
+          echo "### Beta now names" >> "$GITHUB_STEP_SUMMARY"
+          python3 -c "import json; [print(f'- {n}: {p[\"version\"]} (runs {p[\"runs\"]})') for n, p in json.load(open('runtimes.json')).items()]" >> "$GITHUB_STEP_SUMMARY"

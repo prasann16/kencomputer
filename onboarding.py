@@ -8,6 +8,7 @@ instead, the user pastes it. Either way the long-lived token lands in ~/.ken/.en
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -115,6 +116,46 @@ def included_ai_model() -> str:
 
 def own_claude() -> bool:
     return bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or os.environ.get("ANTHROPIC_API_KEY"))
+
+
+_MAC_LOGIN: dict = {}  # the Mac's own Claude Code login, read again only when its file changes
+
+
+def _mac_claude_account() -> str:
+    """Which account this Mac's own Claude Code is signed in to (its id, which stays when the sign-in is renewed)."""
+    path = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()) / ".claude.json"
+    try:
+        stamp = path.stat().st_mtime
+        if _MAC_LOGIN.get("at") != (str(path), stamp):
+            found = (json.loads(path.read_text()).get("oauthAccount") or {}).get("accountUuid") or ""
+            _MAC_LOGIN.update(at=(str(path), stamp), account=str(found))
+        return _MAC_LOGIN["account"]
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def account(backend: str) -> str:
+    """A short fingerprint of the login a backend's AI runs on right now, never the login itself ("" when there is
+    none, or it can't be told). An AI session is handed its login once, when it starts, so one that began before they
+    switched accounts is still on the old one: a job compares this with what it started on to tell the old account's
+    limit from one that is theirs now (engine._pause_run), and usage readings are kept for one account (usage.py)."""
+    if backend == "codex":
+        parts = [os.environ.get("OPENAI_API_KEY", "")]
+        if not parts[0] and (home := os.environ.get("KEN_CODEX_HOME")):
+            try:
+                auth = json.loads((Path(home) / "auth.json").read_text())
+                parts.append(str((auth.get("tokens") or {}).get("account_id") or auth.get("OPENAI_API_KEY") or ""))
+            except (OSError, ValueError, AttributeError):
+                pass
+    elif os.environ.get("ANTHROPIC_AUTH_TOKEN"):  # Ken AI credits, whatever sign-in of their own is saved beside them
+        parts = [os.environ.get("ANTHROPIC_BASE_URL", ""), os.environ["ANTHROPIC_AUTH_TOKEN"]]
+    else:
+        parts = [os.environ.get("ANTHROPIC_API_KEY", ""), os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")]
+        if not any(parts) and not os.environ.get("KEN_OWN_LOGIN_ONLY"):
+            parts.append(_mac_claude_account())
+    if not any(parts):
+        return ""
+    return backend + ":" + hashlib.sha256("\0".join(parts).encode()).hexdigest()[:12]
 
 
 def use_included_ai() -> bool:

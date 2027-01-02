@@ -21,8 +21,17 @@
   --muted: #55544f;
   --faint: #6e6d69;
   --disabled: #a3a29d;
-  --accent: #1c1b1a;
-  --accent-ink: #1c1b1a;
+  /* The accent: ONE colour, a burnt orange, and the shades made from it. It is used only in small spots that mean Ken:
+     the dot while Ken works, the tab you are on, links, the unread dot. Another accent is this one block (or setting
+     these four on :root). Main buttons are NOT the accent: they are --primary, below, the second setting. */
+  --accent: #c8501e;
+  --accent-ink: #c8501e;
+  --accent-soft: #f8eae2;
+  --on-accent: #fff;
+  /* A number that went the wrong way is grey, never red, so a colour on Home only ever means Ken. */
+  --down: #7e828b;
+  --down-ink: #6b6f78;
+  --down-soft: #ecedef;
   --primary: #1c1b1a;
   --primary-hover: #000;
   --primary-ink: #fff;
@@ -31,12 +40,15 @@
   --scrollbar: #dcdbd7;
   --wave: #c3c2be;
   --switch: #d9d8d4;
-  --go: #2f7d4f;
-  --go-soft: #edf5ef;
-  --go-ink: #2f6b45;
+  /* On, connected, a number that went up: plain ink. There is no green in Ken; the only colour is the accent. */
+  --go: var(--ink);
+  --go-soft: var(--hover);
+  --go-ink: var(--ink);
+  --switch-on: #1c1b1a;
   --ask-soft: #fdf4ec;
   --ask-ink: #6b3a12;
-  --danger: #aa3528;
+  --danger: #a61b29;
+  --danger-soft: #fbecee;
   --recording: #dc633d;
   --recording-soft: #fff0e9;
   --coffee: #b26b1f;
@@ -60,8 +72,13 @@
   --muted: #bcbcbc;
   --faint: #a0a0a0;
   --disabled: #777;
-  --accent: #dedede;
-  --accent-ink: #ededed;
+  --accent: #d65c28;
+  --accent-ink: #ee8a57;
+  --accent-soft: #3d261a;
+  --on-accent: #fff;
+  --down: #8e9199;
+  --down-ink: #a9acb3;
+  --down-soft: #303236;
   --primary: #e5e5e5;
   --primary-hover: #fff;
   --primary-ink: #181818;
@@ -70,12 +87,14 @@
   --scrollbar: #505050;
   --wave: #646464;
   --switch: #555;
-  --go: #64ba83;
-  --go-soft: #23382b;
-  --go-ink: #8dd5a7;
+  --go: var(--ink);
+  --go-soft: var(--hover);
+  --go-ink: var(--ink);
+  --switch-on: #9a9a9a;
   --ask-soft: #3c2e20;
   --ask-ink: #e9bb82;
-  --danger: #f2988d;
+  --danger: #f58a93;
+  --danger-soft: #42242a;
   --recording: #f4a28b;
   --recording-soft: #422a24;
   --coffee: #dfad6d;
@@ -182,7 +201,7 @@ select.np-input { appearance: none; -webkit-appearance: none; padding-right: 36p
 .job-switch { appearance: none; -webkit-appearance: none; position: relative; flex-shrink: 0; width: 40px; height: 24px; margin: 0; border-radius: var(--r-pill);
   background: var(--switch); cursor: pointer; transition: background .15s; }
 .job-switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0003; transition: transform .15s; }
-.job-switch:checked { background: var(--go); }
+.job-switch:checked { background: var(--switch-on); }
 .job-switch:checked::after { transform: translateX(16px); }
 .job-switch:disabled { opacity: .5; cursor: default; }
 /* A time, in a pill */

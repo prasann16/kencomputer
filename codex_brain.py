@@ -10,6 +10,7 @@ import time
 import runtimes
 import usage
 from brains import AIUnavailable, Brain, Session, describe_tool, give_up
+from onboarding import account
 
 log = logging.getLogger("ken")
 
@@ -120,6 +121,7 @@ class CodexSession(Session):
             if self.thread is not None:
                 return
             await runtimes.ensure("codex")
+            self._account = account("codex")  # the login this session runs on, whatever they switch to later
             client = codex_client(cwd=self.cwd, env=self.env_fn() if self.env_fn else {})
             try:
                 await client.__aenter__()
@@ -221,7 +223,9 @@ class CodexSession(Session):
                         raise asyncio.CancelledError
             if not completed:
                 raise RuntimeError("Codex disconnected before the turn completed")
-            if self.brain.on_rate_limit is not None and (snapshot := await read_usage(self.client)):
+            # Not from a session that began before they switched accounts: its reading is the old account's.
+            if (self.brain.on_rate_limit is not None and getattr(self, "_account", "") == account("codex")
+                    and (snapshot := await read_usage(self.client))):
                 self.brain.on_rate_limit(snapshot)  # the plan's usage after this turn, for /usage and the heads-up
             return final
         except asyncio.CancelledError:

@@ -52,7 +52,7 @@ Q = True  # the token may ride in the URL (?token=): sockets, players and upload
 # What the phone app uses of Ken's API: (methods, path, token allowed in the URL). Everything else is refused.
 ALLOWED: list[tuple[str, re.Pattern, bool]] = [(m, re.compile(p), q) for m, p, q in [
     ("GET", r"/api/events", Q),
-    ("GET", r"/api/(meta|chats|today|library|models|limits|setup|connections|jobs|privacy)", False),
+    ("GET", r"/api/(meta|chats|today|library|models|limits|setup|connections|jobs|privacy|projects|tasks)", False),
     ("POST", r"/api/chats", False),
     ("GET", rf"/api/chats/{SEG}", False),
     ("GET PUT", rf"/api/chats/{SEG}/runtime", False),
@@ -74,6 +74,11 @@ ALLOWED: list[tuple[str, re.Pattern, bool]] = [(m, re.compile(p), q) for m, p, q
     ("PATCH DELETE", rf"/api/agents/{SEG}", False),
     ("PUT", rf"/api/agents/{SEG}/tools", False),
     ("GET", rf"/api/about/{SEG}", False),
+    # Home, Projects and Tasks in the app: their projects to read (a page is changed by asking Ken, or on the Mac), and
+    # their own to-do list to read, add to, tick and reword.
+    ("GET", rf"/api/about/{SEG}/(projects|project-files|project-file)/.+", False),
+    ("POST", r"/api/tasks/todos", False),
+    ("PATCH DELETE", rf"/api/tasks/todos/{SEG}", False),
     ("PUT", rf"/api/about/{SEG}/context", False),
     ("GET PUT DELETE", rf"/api/about/{SEG}/memory/{SEG}", False),
     ("PATCH", rf"/api/jobs/{SEG}", False),

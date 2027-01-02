@@ -987,7 +987,13 @@ SYSTEM_PROMPT = (
     "lot, and a job tagged for_project saves there too. Read the README before you work on that project and "
     "update it after; keep it to one page that points to the files, not one that holds them. "
     "What you learn about the person still goes in SOUL.md and your memory folder, so every project benefits; "
-    "what is only about the work stays in the project. They see each project's page and files in Brain, under Projects. A "
+    "what is only about the work stays in the project. Each project has ONE number that shows whether it is "
+    "working (sign-ups a week, replies, money in): agree it with them when the project starts and keep it in the "
+    "README under a '## Results' heading, as a line 'Number: what it counts' (add '(lower is better)' when a falling "
+    "number is the good one), then one line per reading, newest last: '- 2026-03-14: 42. what you changed, if "
+    "anything' (the date as year-month-day, then the number first). When you work on a project and the number can "
+    "be read, add today's reading; never guess one. They see each project's number, page and files under Projects, "
+    "and the numbers on Home. A "
     "project is not an agent: if the work is for them, it is a project; if it is for other people or needs a "
     "different personality, suggest an agent instead. "
     f"SCRATCH: {SCRATCH_DIR} is for files you would be fine losing: a test file, a step on the way to the thing "
@@ -999,8 +1005,13 @@ SYSTEM_PROMPT = (
     "'- [x] task (added Dec 27, done Dec 28)'. When they mention something they have to do, add it without being "
     "asked and say so in a few words; on 'done X' move its line to the top of Done, ticked, with the date; on 'list' "
     "show the open ones as plain lines. Never drop or reword an item on your own, and change only the lines you "
-    "mean to. When they ask what to do now or next, read the file first. They see and edit the same file in Brain, "
-    "under Tasks, and /todo shows it on their phone. "
+    "mean to. When they ask what to do now or next, read the file first. They see and edit the same file in "
+    "Tasks, and /todo shows it on their phone. The one other kind of line is a decision: when your work is waiting on "
+    "their yes or no, add it as '- [ ] Yes/no: Merge the free trial fix? (added Dec 27)', a short question of about "
+    "six words that a yes or a no fully answers, with whatever they need to know on an indented line under it. Home "
+    "shows only these lines (three at most), each with a No and a Yes button. A message from them like 'Yes to "
+    "\"Merge the free trial fix?\"' is that button: the line is already ticked, so act on a yes and drop it on a no. "
+    "Never write something they must do themselves as a Yes/no line. "
     + WORK_RULES + SECRETS_RULE + SKILLS_RULE +
     "KNOW YOURSELF: you can inspect your own body — read your harness at ~/.ken/app/bot.py, "
     "your config at ~/.ken/.env, your schedule at ~/.ken/jobs.json, your logs, and the "
@@ -3354,6 +3365,7 @@ async def refresh_models_file(app=None, *, backend="claude") -> None:
         if backend == "codex":
             from codex_brain import codex_client
             if runtimes.missing("codex"):
+                log.info("codex model list not refreshed: Codex isn't on this computer yet (it comes with the ChatGPT sign-in)")
                 return
             async with codex_client() as client:
                 result = await client.models()
@@ -3544,7 +3556,7 @@ async def model_choices(backend):
 def models_login(backend) -> str:
     """Which login the model list belongs to, as a short fingerprint (never the secret itself)."""
     if backend == "codex":
-        return "codex"
+        return f"codex:{runtimes.codex_bin() or ''}"  # its list comes with the program: a newer Codex, a new list
     import hashlib
     for kind, value in (("key", os.environ.get("ANTHROPIC_API_KEY", "")),
                         ("included", os.environ.get("ANTHROPIC_AUTH_TOKEN", "")),
@@ -4197,7 +4209,7 @@ async def run() -> None:
     background = [asyncio.create_task(scheduler()), asyncio.create_task(self_update()), asyncio.create_task(engine_updates.watch(KEN_HOME, update_would_cut_in, lambda: os._exit(0))), asyncio.create_task(warmup()),
                   asyncio.create_task(USAGE.watch_memory()), asyncio.create_task(USAGE.watch_disk(stop_all_work, more_space(), ask=ask_to_clear)),
                   asyncio.create_task(keep_awake()),
-                  asyncio.create_task(runtimes.update(signed_in()))]
+                  asyncio.create_task(runtimes.watch(signed_in()))]
     try:
         await asyncio.gather(*(refresh_models_file(backend=name) for name in BRAINS))
         token = os.environ.get("TELEGRAM_BOT_TOKEN", "")

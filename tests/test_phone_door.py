@@ -441,7 +441,10 @@ MAC_ONLY = [("POST", "/mcp/browser", None), ("POST", "/api/chats/home/files/path
             ("POST", "/api/telegram/update", None), ("GET", "/api/apps", None), ("GET", "/login", None), ("GET", "/", None),
             ("POST", "/api/command", {"text": "/timezone"}), ("PUT", "/api/engine-update", None), ("POST", "/api/runs", None),
             ("GET", "/api/voice/context", None), ("GET", "/api/chats/home/../../login", None), ("GET", "/api/chats/home%2Ffiles%2Fpaths", None),
-            ("POST", "/api/chats/home/files%2Fpaths", None)]
+            ("POST", "/api/chats/home/files%2Fpaths", None),
+            # a project's page is read from the phone, never written; and no hidden slashes in a project's name either
+            ("PUT", "/api/about/home/projects/shop", {"text": "x"}), ("GET", "/api/about/home/projects/shop%2F..%2F..", None),
+            ("PUT", "/api/tasks", None), ("GET", "/api/tasks/todos", None)]
 
 
 @pytest.mark.parametrize("method, path, body", MAC_ONLY)
@@ -463,6 +466,11 @@ async def test_allowlist_refuses(rig, method, path, body):
     ("POST", "/api/approvals/a1", {"decision": "approve"}), ("POST", "/api/runs/r1/stop", None), ("GET", "/api/about/home", None),
     ("PUT", "/api/about/home/memory/note.md", {"text": "x"}), ("PATCH", "/api/jobs/morning-brief", {"on": False}),
     ("POST", "/api/power", {"on": False}), ("GET", "/api/canvas/c1", None), ("GET", "/api/chats/home/preview/a%20b.pdf", None),
+    # Home, Projects and Tasks in the app
+    ("GET", "/api/projects", None), ("GET", "/api/tasks", None), ("POST", "/api/tasks/todos", {"text": "Call the bank"}),
+    ("PATCH", "/api/tasks/todos/ab12cd34ef", {"done": True}), ("DELETE", "/api/tasks/todos/ab12cd34ef-2", None),
+    ("GET", "/api/about/home/projects/shop", None), ("GET", "/api/about/home/projects/clients/acme", None),
+    ("GET", "/api/about/home/project-files/shop", None), ("GET", "/api/about/home/project-file/shop", None),
 ])
 async def test_what_the_app_uses_gets_through(rig, method, path, body):
     await rig.start()
