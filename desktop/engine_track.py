@@ -21,6 +21,10 @@ start an older one's wait again. The older one still goes when its own three day
 after it landed. A hold (hold.json on beta, naming the version beta had then) keeps that version and everything before
 it on beta; a newer version is not held and gets its own three days.
 
+Claude Code and Codex go the same way. Beta names the newest of each that passed its check (runtimes.json on beta,
+desktop/runtime_pins.py); a push to everyone copies that file to stable with the version. By itself (auto) only once
+the file has had its own three days on beta, and never while anything is held.
+
 Needs the gh command, signed in with write access to the repository."""
 from __future__ import annotations
 
@@ -146,7 +150,9 @@ def auto(beta, stable, now: datetime.datetime | None = None, after: float = WAIT
         new = pointer(beta.get(f"{ready}.json"), f"{ready}.json")
         if new["serial"] != ready:
             raise SystemExit(f"{ready}.json names {new['serial']}; nothing was changed.")
-        said += "\n" + everyone(beta, stable, new)
+        old_enough = (now or datetime.datetime.now(datetime.timezone.utc)) - beta.since().get(RUNTIMES, datetime.datetime.max.replace(
+            tzinfo=datetime.timezone.utc)) >= datetime.timedelta(hours=after)
+        said += "\n" + everyone(beta, stable, new, with_runtimes=old_enough and not held(beta))
     # Beta keeps what has not gone to everyone yet, and its newest two packages; the rest goes.
     has = (pointer(stable.get("stable.json"), "stable") or {"serial": 0})["serial"]
     names = beta.names()
@@ -175,7 +181,19 @@ def release(beta) -> str:
     return f"Released: {was} goes to everyone by itself once it has been on beta for three days."
 
 
-def everyone(beta, stable, new: dict | None = None) -> str:
+RUNTIMES = "runtimes.json"
+
+
+def runtimes(beta, stable) -> str:
+    """Stable names the Claude Code and Codex beta names."""
+    data = beta.get(RUNTIMES)
+    if data is None or data == stable.get(RUNTIMES):
+        return ""
+    stable.put(RUNTIMES, data)
+    return " Claude Code and Codex: " + ", ".join(f"{name} {pin.get('version')}" for name, pin in sorted(json.loads(data).items())) + "."
+
+
+def everyone(beta, stable, new: dict | None = None, with_runtimes: bool = True) -> str:
     """Stable names the version beta has now, or the one given (one of beta's that has had its three days). The file last,
     so an app never reads of a package that isn't there."""
     new = new or pointer(beta.get("beta.json"), "beta")
@@ -184,7 +202,7 @@ def everyone(beta, stable, new: dict | None = None) -> str:
     stable.make()
     now = pointer(stable.get("stable.json"), "stable")
     if now and now["serial"] == new["serial"]:
-        return f"Everyone already has {new['serial']}; nothing was changed."
+        return f"Everyone already has {new['serial']}" + ((with_runtimes and runtimes(beta, stable)) or "; nothing was changed.")
     data = package(beta, new, "beta")
     if now:
         package(stable, now, "stable")  # the undo has to have something real to go back to
@@ -195,7 +213,8 @@ def everyone(beta, stable, new: dict | None = None) -> str:
         stable.remove("before.json")
     stable.put("stable.json", json.dumps(new, indent=1).encode())
     tidy(stable)
-    return f"Stable now names {new['serial']}" + (f" (was {now['serial']}; undo goes back to it)." if now else ".") + " Apps take it within the hour."
+    return (f"Stable now names {new['serial']}" + (f" (was {now['serial']}; undo goes back to it)." if now else ".") + " Apps take it within the hour."
+            + (runtimes(beta, stable) if with_runtimes else ""))
 
 
 def undo(stable, beta=None) -> str:

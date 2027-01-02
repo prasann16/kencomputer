@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime
 import json
 import logging
 import os
@@ -128,6 +129,8 @@ CREDIT_MODELS = ("claude-haiku-5-5",)
 # Background jobs start when the computer's memory has room for them (usage.room_for_more, looked at again every few
 # seconds while one waits): never a set number.
 ROOM_CHECK = 5
+TELL_LIMIT = 20  # notes Ken can add to one background job, each up to TELL_CHARS: a job that needs more needs a new brief
+TELL_CHARS = 4000
 
 
 def _setting(name: str, default: float) -> float:
@@ -169,6 +172,9 @@ TURN_BACKGROUND_AFTER = float(os.environ.get("KEN_TURN_BACKGROUND_AFTER") or 30)
 # itself once the limit resets (the time in the message, else the one usage readings know, else PAUSE_RETRY from now),
 # with its brief and a note saying where its log and state are. Looked at every PAUSE_CHECK seconds. A job that pauses
 # PAUSE_MAX times is stopped and they're told (a limit that keeps coming back needs a person, not another try).
+# A limit belongs to the account that hit it. A job is handed its login when it starts, so after they switch AI
+# accounts a running job is still on the old one: when it hits that limit it starts again at once on the account in
+# use now, with no pause and no message, and a job already paused starts again as soon as the account changes.
 PAUSE_CHECK = 30
 PAUSE_RETRY = 3600
 PAUSE_AFTER_RESET = 60  # a minute's grace after the reset time, so the first try isn't refused again
@@ -716,6 +722,48 @@ def project_lines(soul: str) -> list[tuple[str, str]]:
     return out
 
 
+# A project's number: the one figure that says whether the project is working (sign-ups a week, replies, money in).
+# It lives in the project's page, so there is one file to keep: a "Results" heading, a line "Number: what it counts"
+# (ending "(lower is better)" when a falling number is the good direction), then one line per reading,
+# "- 2026-03-14: 42. what Ken changed, if anything". Anything else under the heading is left alone and not read.
+PROJECT_READINGS = 60  # the newest readings sent to the screen
+_READING = re.compile(r"\s*[-*+]\s+(\d{4}-\d{2}-\d{2})\s*:\s*(.*)")
+_AMOUNT = re.compile(r"([$€£]?)\s*(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(%?)")
+
+
+def project_number(page: str) -> dict | None:
+    """The number a project's page keeps under its Results heading: {label, lower, readings: [{date, value, shown,
+    note}]}, oldest reading first, one a day (the last written wins). None when the page has no such section."""
+    level, label, lower, found, by_day = 0, "", False, False, {}
+    for line in page.splitlines():
+        if h := re.match(r"\s{0,3}(#{1,6})\s+(.*)", line):
+            if level and len(h.group(1)) <= level:
+                break
+            if not level and re.match(r"results\b", re.sub(r"[*_`]", "", h.group(2)).strip(), re.I):
+                level = found = len(h.group(1))
+            continue
+        if not level:
+            continue
+        plain = re.sub(r"\*\*|__|`", "", line).strip()  # bold and code marks, never the "*" of a list line
+        if m := re.match(r"(?:[-*+]\s+)?number\s*:\s*(.+)", plain, re.I):
+            label = m.group(1).strip()
+            if low := re.search(r"\(\s*lower is better\s*\)", label, re.I):
+                label, lower = (label[:low.start()] + label[low.end():]).strip(), True
+            label = label.rstrip(" .")[:60]
+        elif (m := _READING.match(plain)) and (a := _AMOUNT.match(m.group(2))):
+            try:
+                datetime.date.fromisoformat(m.group(1))
+                value = float(a.group(2).replace(",", ""))
+            except ValueError:
+                continue
+            note = m.group(2)[a.end():].strip().strip(".,;:|-–—").strip()
+            if note.startswith("(") and note.endswith(")"):
+                note = note[1:-1].strip()
+            by_day[m.group(1)] = {"date": m.group(1), "value": value, "shown": "".join(a.groups()), "note": note[:200]}
+    if not found or not (label or by_day):
+        return None
+    return {"label": label, "lower": lower, "readings": [by_day[d] for d in sorted(by_day)][-PROJECT_READINGS:]}
+
 
 # Dates without a leading zero ("March 5", "9:05 AM") on every platform: "%-d" works on Mac and Linux but not Windows.
 def _short_date(t=None) -> str:
@@ -833,6 +881,7 @@ class Engine:
         self._booted = time.time()  # turns started after this belong to this run, never "cut off by a restart"
         self.run_tasks: dict[str, asyncio.Task] = {}
         self.run_sessions: dict[str, object] = {}
+        self.run_notes: dict[str, list[str]] = {}  # running job → what Ken added that it hasn't been given yet
         self._aside: dict[str, list[str]] = {}  # answered on the side while the chat was busy, for the chat to hear next
         self.queued: dict[str, list[int]] = {}  # chat → their messages Ken hasn't read yet: it was busy when they came
         self._turn_browsers: dict[str, int] = {}  # browser generation of the turn holding each chat lock
@@ -1517,12 +1566,14 @@ class Engine:
             "When it finishes, its report comes back to you as a message; tell them the result "
             "then. As many run at once as this computer's memory has room for, and the rest wait their turn. A job runs as long as it keeps getting somewhere: it is stopped only when it stalls, goes in circles or uses up its budget. Running jobs are "
             f'listed in the line at the top of each message, with how long each has run and its latest steps; to stop one, write {{"type": "stop", "run": "<id>"}} there '
-            f"too. A job's id is also written, a second or two after you ask for it, to {self.requests_dir}/started/<your file's name>. Quick things, and anything that needs their answers along the way, you do yourself, here.\n"
+            f'too; to correct or add to one while it works (a detail they thought of later, a change of direction), write {{"type": "tell", "run": "<id>", "text": "..."}}: '
+            "the job reads the note at its next step and carries on, nothing is stopped or lost. Never stop and restart a job just to change or add "
+            f"something: tell it. A job still waiting to start gets the note in its brief; if the job has already ended you are told here, so the note is never lost silently. A job's id is also written, a second or two after you ask for it, to {self.requests_dir}/started/<your file's name>. Quick things, and anything that needs their answers along the way, you do yourself, here.\n"
             f"JOB LOGS: every background job and scheduled job keeps a full log of what it did at {self.job_logs.root}/<id>.log "
             "(a scheduled job's id is job-<name>-<date>-<time>), with its last known state in <id>.state.json and its own notes "
             "in <id>.progress.md. Asked what happened in a job, read its log instead of guessing. A job stopped by a usage "
             "limit is paused, not failed, and picks up by itself when the limit resets; to start one sooner, write "
-            f'{{"type": "resume", "run": "<id>"}} into {self.requests_dir}/ (stop works on a paused one too).\n'
+            f'{{"type": "resume", "run": "<id>"}} into {self.requests_dir}/ (stop works on a paused one too, and a note told to a paused job is kept for when it resumes).\n'
         )
         return background + (
             f"FEEDBACK FOR THE PEOPLE WHO MAKE KEN: when they want to tell the Ken team something (a bug, an idea, a "
@@ -1918,7 +1969,8 @@ class Engine:
             return None
 
     def list_projects(self) -> list[dict]:
-        """Their projects, as SOUL.md lists them: {id (the folder, from the workspace), name, path, about}."""
+        """Their projects, as SOUL.md lists them: {id (the folder, from the workspace), name, path, about, number (its
+        readings, see project_number; None when its page keeps none)}."""
         try:
             soul = self.context_file(HOME).read_text(errors="replace")
         except OSError:
@@ -1930,14 +1982,16 @@ class Engine:
             if not key or key in seen or (page := self._project_page(folder)) is None:
                 continue
             seen.add(key)
-            about = ""
+            about, text = "", ""
             try:
-                with page.open(errors="replace") as fh:  # the first lines only: a page of any size costs the same
-                    lines = [ln.strip() for ln in fh.read(4000).splitlines() if ln.strip()]
+                with page.open(errors="replace") as fh:  # what the screen would show of it: a page of any size costs no more
+                    text = fh.read(PROJECT_PAGE_SHOWN)
+                lines = [ln.strip() for ln in text[:4000].splitlines() if ln.strip()]
                 about = next((ln for ln in lines if not ln.startswith("#")), lines[0].lstrip("#").strip() if lines else "")
             except OSError:
                 pass
-            out.append({"id": key, "name": name, "path": str(folder), "about": re.sub(r"[*_`]", "", about)[:140]})
+            out.append({"id": key, "name": name, "path": str(folder), "about": re.sub(r"[*_`]", "", about)[:140],
+                        "number": project_number(text)})
         return out
 
     def _project(self, key: str) -> tuple[dict, Path]:
@@ -1962,7 +2016,16 @@ class Engine:
                 text = fh.read(PROJECT_PAGE_SHOWN + 1)
         except OSError:
             text = ""  # listed, no page yet: saving writes the first one
-        return {**p, "text": text[:PROJECT_PAGE_SHOWN], "cut": len(text) > PROJECT_PAGE_SHOWN}
+        return {**p, "text": text[:PROJECT_PAGE_SHOWN], "cut": len(text) > PROJECT_PAGE_SHOWN, "did": self.project_runs(p)}
+
+    def project_runs(self, p: dict, limit: int = 8) -> list[dict]:
+        """What Ken did for a project: its newest background jobs (the ones sent with "for_project"), newest first."""
+        names = {p["id"].lower(), Path(p["path"]).name.lower(), p["name"].lower()}
+        rows = self.db.execute(
+            "SELECT id, title, status, created, finished, for_project FROM runs WHERE project=? AND for_project != '' "
+            "ORDER BY COALESCE(finished, created) DESC LIMIT 500", (HOME,)).fetchall()
+        mine = [r for r in rows if r["for_project"].strip().strip("/").lower() in names][:limit]
+        return [{"id": r["id"], "title": r["title"], "status": r["status"], "ts": r["finished"] or r["created"]} for r in mine]
 
     def write_project(self, key: str, text: str) -> None:
         _, page = self._project(key)
@@ -3470,6 +3533,13 @@ class Engine:
         if kind == "resume":  # a job paused at a usage limit, started again now
             self.resume_run(str(req.get("run", "")), by="Ken")
             return
+        if kind == "tell":
+            try:
+                self.tell_run(str(req.get("run", "")), str(req.get("text", "")))
+            except ValueError as e:  # the note reached nobody: the chat hears, so they are never left thinking it did
+                self._bg.append(asyncio.create_task(self._tell_refused(str(req.get("run", "")), str(req.get("text", "")), str(e))))
+                raise
+            return
         if kind == "message":  # Ken passing something on: it lands in the agent's chat, and a line here opens it
             aid = self.find_agent(str(req.get("agent", "")))
             text = str(req.get("text", "")).strip()
@@ -3688,7 +3758,7 @@ class Engine:
                              "update the page (where things stand, what is waiting), keeping it to one page.")
             if "their_chrome" in self.job_tools(pid):
                 note += " " + JOB_BROWSER
-            brief = run["prompt"]
+            brief = self._run_row(rid)["prompt"]  # as it is now: what Ken added while the job waited or was paused is in it
             if resuming:
                 brief = self._resume_header(rid, run, cwd) + "\n\n" + brief
                 record.write("resume", f"Started again (pause {run['pauses']} of at most {PAUSE_MAX - 1} resumes)")
@@ -3702,6 +3772,7 @@ class Engine:
                 mcp_fn=self._session_tools(pid, job=True),
                 env_fn=lambda: self._session_env(pid, job=True, model=model),
             )
+            account = self._account(pid)  # the login this run starts on: a limit it hits is that account's
             session = new()
             session.on_step, record.session = record.on_step, session
             self.run_sessions[rid] = session
@@ -3742,6 +3813,11 @@ class Engine:
                     self.run_sessions[rid] = session
                     final = await guarded(session, session.ask(
                         self._ask_on_credits(brief, backend, pid, done), on_text, on_tool), meter)
+                # What Ken added that couldn't join the work under way (the job was between steps, or its AI takes
+                # nothing mid-turn) is read now, in the same conversation, before the job counts as finished. The same
+                # guards and the same meter: the ceiling and the budget are for the whole job, however many asks.
+                while self._run_row(rid)["status"] == "running" and (notes := self.run_notes.pop(rid, None)):
+                    final = await guarded(session, session.ask(self._told(notes), on_text, on_tool), meter) or final
                 status = "done"
                 summary, display = self._reply(pid, (final or last or "Finished.").strip())
                 if joblogs.is_only_limit(summary):
@@ -3761,18 +3837,20 @@ class Engine:
                         limit = str(e) or reason
                 record.write("error", f"{type(e).__name__}: {e}")
             finally:
-                self.run_sessions.pop(rid, None)
+                self.run_sessions.pop(rid, None)  # from here a note for this job is refused, never taken and dropped
+                self.run_notes.pop(rid, None)
                 self.record_usage(session, pid, "background")
                 try:
                     await session.close()
                 except Exception:
                     pass
             row = self._run_row(rid)
+            run["prompt"] = row["prompt"]  # with what Ken added on the way: a job that carries on keeps it
             restarted = status == "stopped" and row["status"] != "stopped" and self.stopping  # Ken shut down under it, not them
             if row["status"] == "stopped":
                 status = "stopped"
             if limit and status != "stopped":
-                await self._pause_run(rid, run, limit, last, record)
+                await self._pause_run(rid, run, limit, last, record, account)
                 return
             record.write("end", status + (f": {reason}" if reason else ""))
             record.logs.write(rid, "report", summary, record.redactor)
@@ -3856,7 +3934,8 @@ class Engine:
         if done >= self.CARRY_ONS:
             return False
         base = self._CARRIED.sub("", run["title"])[:100]
-        brief = run["prompt"].split(self._CARRY_NOTE)[0]
+        brief, _, rest = run["prompt"].partition(self._CARRY_NOTE)
+        brief += rest[rest.index(self._TOLD):] if self._TOLD in rest else ""  # what Ken added during a later run
         cwd = self.home_cwd if run["project"] == HOME else self.workdir(self.get_agent(run["project"]))
         prompt = (f"{brief}{self._CARRY_NOTE} and was cut off by the time limit before it finished. "
                   + (f"The last thing it said was:\n{last.strip()[:1500]}\n\n" if last.strip() else "")
@@ -3882,14 +3961,32 @@ class Engine:
             return at + PAUSE_AFTER_RESET, True
         return time.time() + PAUSE_RETRY, False
 
-    async def _pause_run(self, rid: str, run: dict, words: str, last: str, record) -> None:
+    def _account(self, pid: str) -> str:
+        """The AI login a chat's sessions would start on now, as a fingerprint ("" when it can't be told)."""
+        from onboarding import account
+
+        with contextlib.suppress(Exception):
+            return account(self.backend(pid))
+        return ""
+
+    async def _pause_run(self, rid: str, run: dict, words: str, last: str, record, account: str = "") -> None:
         """A job ended by a usage limit: paused, to pick up by itself after the reset, unless it has paused PAUSE_MAX
-        times already, when it stops and they're told. Its brief, log and state stay for the run that resumes it."""
+        times already, when it stops and they're told. Its brief, log and state stay for the run that resumes it.
+        `account`: the login it ran on. When they have switched to another since, the limit was the old account's and
+        the job starts again now on the one in use, with nothing said."""
         pid, title = run["project"], self._CARRIED.sub("", run["title"])
         pauses = (self._run_row(rid)["pauses"] or 0) + 1
         started = self._run_row(rid)["started"]
         made = self.made_since(started, 10) if pid == HOME and started else []
         record.save(force=True, files_made=made, last_said=(last or "").strip()[:1500])
+        now = self._account(pid)
+        if account and now and now != account:
+            self._set_run(rid, status="paused", finished=time.time(), resume_at=time.time(), pauses=pauses,
+                          summary=f"Paused (limit): {words.strip()[:400]}")
+            record.write("pause", f"{words.strip()[:500]} -> that was the AI account it started on; they have switched since")
+            record.save(force=True, pauses=pauses)
+            self.resume_run(rid, by="account")
+            return
         name = "ChatGPT" if self.backend(pid) == "codex" else "Claude"
         where = {"via": "background"} if pid == HOME else {"run": rid, "run_title": run["title"]}
         if pauses >= PAUSE_MAX:
@@ -3912,7 +4009,7 @@ class Engine:
         self._set_run(rid, status="paused", finished=time.time(), resume_at=at, pauses=pauses, activity=activity,
                       summary=f"Paused (limit): {words.strip()[:400]}")
         record.write("pause", f"{words.strip()[:500]} -> paused, resumes at {then}" + ("" if known else " (reset time unknown: tries again then)"))
-        record.save(force=True, status="paused", pauses=pauses, resume_at=at, activity=activity)
+        record.save(force=True, status="paused", pauses=pauses, resume_at=at, activity=activity, account=now or account)
         self.emit("run.paused", project=pid, run=rid, title=run["title"], resume_at=at, pauses=pauses)
         self.log_message(pid, "ken", f'⏸ Your background job "{title}" paused: your {name} plan hit its usage limit. '
                          f"It picks up where it stopped by itself at {then}" + ("" if known else " (I couldn't see when the limit resets, so I'll try then)")
@@ -3935,14 +4032,16 @@ class Engine:
                 + (f"\nIts last progress note: {state['last_progress']}" if state.get("last_progress") else "") + ")")
 
     def resume_run(self, rid: str, by: str = "you") -> dict:
-        """Start a paused job again now ("you": Resume now on its card; "auto": its limit has reset)."""
+        """Start a paused job again now ("you": Resume now on its card; "auto": its limit has reset; "account": they
+        switched to another AI account, which has its own limit)."""
         run = self._run_row(rid)
         if run["status"] != "paused":
             raise ValueError("That job isn't paused.")
         if self.is_off():
             raise ValueError("Ken is off. Turn it on first.")
         self._set_run(rid, status="queued", resume_at=None, finished=None, activity="waiting to start (resuming)")
-        self.job_logs.write(rid, "resume", "Resumed now by them" if by == "you" else "Resuming: the limit should have reset")
+        self.job_logs.write(rid, "resume", {"you": "Resumed now by them", "account": "Resuming on the AI account in use now"}
+                            .get(by, "Resuming: the limit should have reset"))
         self.emit("run.resumed", project=run["project"], run=rid, title=run["title"], by=by)
         self.run_tasks[rid] = asyncio.create_task(self._execute(rid))
         return self._run_row(rid)
@@ -3955,8 +4054,8 @@ class Engine:
         return [dict(r) for r in self.db.execute(q + " ORDER BY resume_at", args).fetchall()]
 
     async def _watch_paused(self) -> None:
-        """Resume paused jobs once their limit has reset (checked every PAUSE_CHECK seconds, so after a restart or a
-        sleep too), and prune old job logs now and then."""
+        """Resume paused jobs once their limit has reset, or as soon as they switch to another AI account (checked
+        every PAUSE_CHECK seconds, so after a restart or a sleep too), and prune old job logs now and then."""
         pruned = 0.0
         while True:
             try:
@@ -3965,6 +4064,8 @@ class Engine:
                     for r in self.paused_runs():
                         if (r["resume_at"] or 0) <= now:
                             self.resume_run(r["id"], by="auto")
+                        elif (was := self.job_logs.state(r["id"]).get("account")) and self._account(r["project"]) not in ("", was):
+                            self.resume_run(r["id"], by="account")
                 if now - pruned > PRUNE_EVERY:
                     pruned = now
                     keep = [r["id"] for r in self.list_runs(active=True, limit=1000)] + [r["id"] for r in self.paused_runs()]
@@ -4149,6 +4250,95 @@ class Engine:
             if not auto_credits():  # and the switch there that carries on by itself next time
                 msg += " Or turn on \"Keep going on Ken AI credits\" there, so next time I carry on by myself."
         return msg, action
+
+    # ---- a note from Ken to a job that's already going: a correction, or something they said after it started ----
+    _TOLD = "\n\n(Ken, who handed you this job, added later:\n"
+
+    @staticmethod
+    def _told(notes: list[str]) -> str:
+        return ("(From Ken, who handed you this job, while you work:)\n" + "\n\n".join(notes) + "\n(Take it into account "
+                "and carry on from where you were; don't start over. Your report at the end is still for Ken: say there "
+                "what you changed because of this.)")
+
+    def tell_run(self, rid: str, text: str) -> None:
+        """Give a background job a note from the chat that started it. A job still waiting gets it in its brief, and
+        so does one paused at a usage limit: it starts again with the note. A running one reads it at once, in the
+        turn it's working on (at its next step: nothing is cut short), and carries on; when its AI can't take a message mid-turn, it reads it as soon as that
+        turn ends, before the job counts as finished. Raises ValueError, in words Ken can act on, when the note can't
+        reach the job."""
+        text = text.strip()[:TELL_CHARS]
+        if not text:
+            raise ValueError("a note for a background job needs some text")
+        try:
+            run = self._run_row(rid)
+        except KeyError:
+            raise ValueError(f"there is no background job with the id {rid!r}: the note reached nobody. The ids of running "
+                             "jobs are in the line at the top of each message") from None
+        title = run["title"]
+        if run["status"] not in ("queued", "running", "paused"):
+            raise ValueError(f'the background job "{title}" ({rid}) has already ended ({run["status"]}), so the note did not '
+                             "reach it. Start a new job with the change in its brief")
+        if run["status"] == "running" and rid not in self.run_sessions:
+            # It is ending this second, or it's a chat reply that became a job: that one is told in its own chat.
+            raise ValueError(f'the background job "{title}" ({rid}) can\'t take a note: it is just finishing, or it is a '
+                             "chat reply that carried on in the background (message that chat instead)")
+        if run["prompt"].count(self._TOLD) >= TELL_LIMIT:
+            raise ValueError(f'the background job "{title}" ({rid}) already got {TELL_LIMIT} notes. Stop it and start a '
+                             "new one with a brief that says what's wanted")
+        # Kept with the brief: a waiting job starts with it, and a job that carries on at the time ceiling still has it.
+        self._set_run(rid, prompt=run["prompt"] + self._TOLD + text + ")")
+        line = "Ken added: " + " ".join(text.split())[:120]
+        self.job_logs.write(rid, "told", text, lambda t: joblogs.redact(self.mask(run["project"], t)))
+        if run["status"] == "paused":  # its card keeps saying when it resumes; the note is in the brief it resumes with
+            return
+        self._set_run(rid, activity=line)
+        self.emit("run.tool", project=run["project"], run=rid, text=line)  # on the job's pill: they see what changed
+        if run["status"] == "running":
+            self.run_notes.setdefault(rid, []).append(text)
+            self._bg.append(asyncio.create_task(self._pass_notes(rid)))
+
+    async def _pass_notes(self, rid: str) -> None:
+        """Put the notes waiting for a running job into the turn it's working on, the harness's own way. Notes
+        that can't join (no turn under way, or an AI that takes nothing mid-turn) stay waiting: the job reads them
+        when its turn ends. A note is only dropped from the waiting list once the AI has it, so the worst case is a
+        note read twice, never one lost."""
+        session, notes = self.run_sessions.get(rid), self.run_notes.get(rid)
+        if session is None or not notes:
+            return
+        batch = notes[:]
+        try:
+            if not await session.steer(self._told(batch)):
+                return
+        except Exception as e:
+            log.warning("note to run %s couldn't join its turn: %s", rid, e)
+            return
+        for n in batch:  # with the AI now: it reads them at its next step. The step under way is never cut short
+            if n in notes:
+                notes.remove(n)
+
+    async def _tell_refused(self, rid: str, text: str, why: str) -> None:
+        """A note that couldn't reach its job comes back to the chat that job belongs to, so Ken says so and does
+        something about it. When that turn fails or says nothing, a plain line still reaches them."""
+        try:
+            pid = self._run_row(rid)["project"]
+        except KeyError:
+            pid = HOME
+        heard: list[str] = []
+
+        async def listener(t: str) -> None:
+            heard.append(t)
+
+        ok = False
+        try:
+            ok = await self.send_message(pid, "", log_user=False, via="background", listener=listener, prompt=(
+                f"(The note you sent to a background job did not reach it: {why}. The note was:\n{text.strip()[:TELL_CHARS]}\n\n"
+                "Tell them in a line that it didn't get through, and what you'll do about it.)"))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.warning("saying a note to run %s was refused failed: %s", rid, e)
+        if not (ok and heard):
+            self.log_message(pid, "ken", f"That note didn't reach the background job: {why}.", via="background")
 
     async def stop_run(self, rid: str, by: str = "") -> None:
         run = self._run_row(rid)
