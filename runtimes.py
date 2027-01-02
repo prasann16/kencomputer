@@ -129,6 +129,8 @@ def _on_this_computer(name: str, version: str) -> str | None:
         program = Path(folder).expanduser() / name
         if not folder or program in seen or not program.is_file() or not os.access(program, os.X_OK):
             continue
+        if _folder() in program.parents:  # Ken's own download, on PATH since it was chosen: not a copy of theirs
+            continue
         seen.add(program)
         try:
             out = subprocess.run([str(program), "--version"], capture_output=True, text=True, timeout=15).stdout

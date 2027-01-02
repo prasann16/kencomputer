@@ -274,3 +274,12 @@ def test_looking_at_what_the_track_names(app, monkeypatch):
     answer["is"] = urllib.error.HTTPError("", 404, "Not Found", {}, None)  # stable names none yet
     assert runtimes.look() and "/engine-stable/runtimes.json?at=" in asked[-1]
     assert runtimes._pins()["codex"]["version"] == "0.163.0"
+
+
+@mac_only
+def test_kens_own_download_is_not_a_copy_on_this_computer(app, monkeypatch):
+    # The one in use is on PATH (that's how the Claude SDK finds it): it must not be found there as theirs.
+    own = Path(program(app, "codex", "0.180.0"))
+    own.write_text("#!/bin/sh\necho 'codex-cli 0.180.0'\n")
+    monkeypatch.setenv("PATH", f"{own.parent}:/usr/bin:/bin")
+    assert runtimes._on_this_computer("codex", "0.180.0") is None

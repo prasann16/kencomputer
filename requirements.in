@@ -9,7 +9,8 @@ faster-whisper>=1.2.1
 av>=15,<19
 # Claude Code ships inside the SDK; new models need a recent one.
 claude-agent-sdk>=0.2.163
-# Codex app-server and its matched native CLI runtime.
+# Codex app-server and its matched native CLI runtime. No ceiling: Ken is checked against each new release
+# before it is used (desktop/runtime_pins.py).
 openai-codex>=0.163.0
 aiohttp>=3.14
 # Newer onnxruntime (a faster-whisper dependency) ships no Intel Mac build.
