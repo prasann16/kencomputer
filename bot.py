@@ -3356,6 +3356,7 @@ async def refresh_models_file(app=None, *, backend="claude") -> None:
         if backend == "codex":
             from codex_brain import codex_client
             if runtimes.missing("codex"):
+                log.info("codex model list not refreshed: Codex isn't on this computer yet (it comes with the ChatGPT sign-in)")
                 return
             async with codex_client() as client:
                 result = await client.models()
@@ -3546,7 +3547,7 @@ async def model_choices(backend):
 def models_login(backend) -> str:
     """Which login the model list belongs to, as a short fingerprint (never the secret itself)."""
     if backend == "codex":
-        return "codex"
+        return f"codex:{runtimes.codex_bin() or ''}"  # its list comes with the program: a newer Codex, a new list
     import hashlib
     for kind, value in (("key", os.environ.get("ANTHROPIC_API_KEY", "")),
                         ("included", os.environ.get("ANTHROPIC_AUTH_TOKEN", "")),
@@ -4199,7 +4200,7 @@ async def run() -> None:
     background = [asyncio.create_task(scheduler()), asyncio.create_task(self_update()), asyncio.create_task(engine_updates.watch(KEN_HOME, update_would_cut_in, lambda: os._exit(0))), asyncio.create_task(warmup()),
                   asyncio.create_task(USAGE.watch_memory()), asyncio.create_task(USAGE.watch_disk(stop_all_work, more_space(), ask=ask_to_clear)),
                   asyncio.create_task(keep_awake()),
-                  asyncio.create_task(runtimes.update(signed_in()))]
+                  asyncio.create_task(runtimes.watch(signed_in()))]
     try:
         await asyncio.gather(*(refresh_models_file(backend=name) for name in BRAINS))
         token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
