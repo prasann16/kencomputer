@@ -1497,7 +1497,7 @@ class Engine:
             f'listed in the line at the top of each message, with how long each has run and its latest steps; to stop one, write {{"type": "stop", "run": "<id>"}} there '
             f'too; to correct or add to one while it works (a detail they thought of later, a change of direction), write {{"type": "tell", "run": "<id>", "text": "..."}}: '
             "the job reads the note at its next step and carries on, nothing is stopped or lost. Never stop and restart a job just to change or add "
-            "something: tell it. A job still waiting to start gets the note in its brief; if the job has already ended you are told here, so the note is never lost silently. A job's id is also written, a second or two after you ask for it, to {self.requests_dir}/started/<your file's name>. Quick things, and anything that needs their answers along the way, you do yourself, here.\n"
+            f"something: tell it. A job still waiting to start gets the note in its brief; if the job has already ended you are told here, so the note is never lost silently. A job's id is also written, a second or two after you ask for it, to {self.requests_dir}/started/<your file's name>. Quick things, and anything that needs their answers along the way, you do yourself, here.\n"
             f"JOB LOGS: every background job and scheduled job keeps a full log of what it did at {self.job_logs.root}/<id>.log "
             "(a scheduled job's id is job-<name>-<date>-<time>), with its last known state in <id>.state.json and its own notes "
             "in <id>.progress.md. Asked what happened in a job, read its log instead of guessing. A job stopped by a usage "
