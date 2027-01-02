@@ -208,6 +208,27 @@ async def test_telegram_first_contact_asks_in_one_line(new_bot):
     assert bot.asking_ai()
 
 
+def test_no_job_reported_due_until_an_ai_is_picked(new_bot, monkeypatch, tmp_path):
+    """The morning brief is due, but a Ken still asking how to think starts nothing (scheduler_tick): the host must
+    not be told a job is due, or it keeps the computer awake for a job that never runs."""
+    import json
+    import time
+    bot, _ = new_bot
+    jobs, state = tmp_path / "jobs.json", tmp_path / "job-state.json"
+    jobs.write_text(json.dumps([{"name": "morning-brief", "time": "07:00", "days": "daily"}]))
+    state.write_text(json.dumps({"morning-brief": "2026-10-04 07:00"}))  # a job Ken already knows, ran yesterday
+    monkeypatch.setattr(bot, "JOBS_FILE", jobs)
+    monkeypatch.setattr(bot, "JOB_STATE_FILE", state)
+    monkeypatch.setattr(bot, "all_jobs", lambda: json.loads(jobs.read_text()))
+    at = time.mktime(time.strptime("2026-10-05 09:00", "%Y-%m-%d %H:%M"))  # two hours past the brief
+    monkeypatch.setattr(bot.time, "time", lambda: at)
+    assert bot.asking_ai()
+    assert bot.scheduler_tick(time.localtime(at)) == []  # nothing starts
+    assert bot.upcoming_job() is None  # and nothing is reported as due
+    bot.ACCOUNTS.choose_ai("credits")
+    assert not bot.asking_ai() and bot.upcoming_job() == at  # chosen: the missed brief is due now
+
+
 async def test_telegram_free_starts_ken_on_credits(new_bot):
     bot, sent = new_bot
     update = telegram_update()
