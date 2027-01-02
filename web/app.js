@@ -187,7 +187,14 @@ const ago = (ts) => {
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const firstLine = (s) => String(s || '').trim().split('\n')[0];
 const isImage = (name) => /\.(png|jpe?g|gif|webp|heic)$/i.test(name);
-const parseHash = () => { const m = location.hash.match(/^#\/p\/([a-z0-9-]+)(\/brain)?$/); return { pid: m ? m[1] : null, brain: location.hash === '#/brain' || !!m?.[2], list: location.hash === '#/chats', library: /^#\/library(\/|$)/.test(location.hash), libShow: location.hash.match(/^#\/library\/([a-z]+)$/)?.[1] || 'all' }; };
+// Where the address points: #/home, #/ (Ken's chat), #/p/<agent>, #/projects and #/projects/<folder>, #/tasks,
+// #/brain (and #/brain/<part>), #/chats (the agents), #/library.
+const parseHash = () => {
+  const h = location.hash, m = h.match(/^#\/p\/([a-z0-9-]+)(\/brain)?$/), pr = h.match(/^#\/projects(?:\/(.+))?$/), br = h.match(/^#\/brain(?:\/([a-z]+))?$/);
+  let project = null; try { project = pr?.[1] ? decodeURIComponent(pr[1]) : null; } catch {}
+  return { pid: m ? m[1] : null, brain: !!br || !!m?.[2], section: br?.[1] || null, list: h === '#/chats', home: h === '#/home', tasks: h === '#/tasks', projects: !!pr, project,
+    library: /^#\/library(\/|$)/.test(h), libShow: h.match(/^#\/library\/([a-z]+)$/)?.[1] || 'all' };
+};
 const chatHref = (pid, brain = false) => (pid === 'home' ? '#/' : '#/p/' + pid) + (brain ? (pid === 'home' ? 'brain' : '/brain') : '');
 
 // Keep the return path on this history entry so Forward and tab changes
@@ -222,48 +229,42 @@ function SideToggle({ hidden, onToggle }) {
   return html`<button class="icon-btn side-toggle" aria-label=${label} aria-pressed=${hidden ? 'true' : 'false'} title=${`${label} (${SIDE_KEY})`} onClick=${onToggle}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg></button>`;
 }
 
-// Ken and their agents as a list of chats, like a messaging app: Ken (their chief of staff) on top, then each agent,
-// a chat of its own for one part of their life. Beside the chat on a wide screen; a phone shows it alone at #/chats.
-// The sidebar: their chats, the Library under them (where it's on), Settings at the foot.
-// The chat a Chats tab goes back to (the last one open before the Library).
-let lastChat = 'home';
-function ChatList({ chats, pid, open, seenAt, onNew, onSettings, onReport, library, libraryOn, libData, libShow, onAgentMenu }) {
-  const list = chats.length ? chats : [{ id: 'home', name: 'Ken', color: '' }];
-  if (!library) lastChat = pid;
-  // The chat whose ⋯ menu is open, and where the menu goes: beside the sidebar, level with its row. The menu is drawn
-  // here, as the sidebar's own child, not inside the row: in there the scrolling list cut it off at the sidebar's edge
-  // and the chat was painted over it, so only its shadow showed (2026-12-14).
+// Their agents, as a list of chats: each is a chat of its own with one job. The list is a page reached from Brain
+// (#/chats), so the first screen stays about their projects; everything an agent could do before, it still does.
+function ChatList({ chats, seenAt, onNew, onAgentMenu }) {
+  const list = chats.filter((c) => c.id !== 'home');
+  // The chat whose ⋯ menu is open, and where the menu goes: at the row's right end. It is drawn here, as the page's own
+  // child, not inside the row: in there the scrolling list cut it off (2026-12-14).
   const [menu, setMenu] = useState(null), side = useRef(null), menuBox = useRef(null);
   const dots = (id) => (e) => {
     if (menu?.id === id) return setMenu(null);
-    const b = e.currentTarget.getBoundingClientRect(), edge = side.current.getBoundingClientRect().right;
-    setMenu({ id, at: { left: Math.max(8, Math.min(edge + 6, innerWidth - 208)), top: Math.max(8, Math.min(b.top - 4, innerHeight - 230)) } }); // on a phone (list full width) at the right edge
+    const b = e.currentTarget.getBoundingClientRect();
+    setMenu({ id, at: { left: Math.max(8, Math.min(b.right - 200, innerWidth - 208)), top: Math.max(8, Math.min(b.bottom + 4, innerHeight - 230)) } });
   };
-  // It closes on a click anywhere else, Esc, another chat opening, and when the list of chats scrolls or the window
-  // changes size (it is fixed to the window). Only the list: the chat scrolls by itself while Ken replies, and closing
-  // on that shut the menu the moment it opened.
+  // It closes on a click anywhere else, Esc, another page opening, and when the page scrolls or the window changes
+  // size (it is fixed to the window).
   useEffect(() => {
     if (!menu) return;
-    const close = () => setMenu(null), rows = side.current?.querySelector('.chat-rows');
+    const close = () => setMenu(null), rows = side.current?.closest('.knows-page');
     const away = (e) => { if (!menuBox.current?.contains(e.target) && !e.target.closest?.('.row-more')) close(); };
     const key = (e) => e.key === 'Escape' && close();
     addEventListener('pointerdown', away); addEventListener('keydown', key); addEventListener('hashchange', close); addEventListener('resize', close); rows?.addEventListener('scroll', close);
     return () => { removeEventListener('pointerdown', away); removeEventListener('keydown', key); removeEventListener('hashchange', close); removeEventListener('resize', close); rows?.removeEventListener('scroll', close); };
   }, [menu]);
-  const menuChat = menu && !library && list.find((c) => c.id === menu.id), isAgent = menuChat && menuChat.id !== 'home';
+  const menuChat = menu && list.find((c) => c.id === menu.id);
   const item = (id, label, danger) => html`<${MenuRow} icon=${id} label=${label} danger=${danger} onClick=${() => { setMenu(null); onAgentMenu(id, menuChat.id); }}/>`;
-  return html`<aside class="chat-list side" aria-label="Ken" ref=${side}>
-    <div class="chat-list-head"><img class="ken-mark wide-only" src="/ken.svg" alt=""/><b>Ken</b><button class="icon-btn" aria-label="New agent" title="New agent" onClick=${onNew}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
-    ${libraryOn && html`<nav class="side-tabs" aria-label="Chats or Library"><a href=${chatHref(lastChat)} aria-current=${!library ? 'page' : undefined}>Chats</a><a href="#/library" aria-current=${library ? 'page' : undefined}>Library</a></nav>`}
-    ${library ? html`<${LibraryNav} lib=${libData} show=${libShow}/>` : html`<nav class="chat-rows">${list.map((c) => html`<div class="chat-row-wrap"><a class=${'chat-row' + (open && !library && c.id === pid ? ' sel' : '')} href=${chatHref(c.id)}>
-      ${c.id === 'home' ? html`<img class="chat-ava narrow-only" src="/ken.svg" alt=""/>` : html`<i class=${'chat-ava narrow-only' + (c.emoji ? ' emoji' : '')} aria-hidden="true">${c.emoji || (c.name || '?').trim().charAt(0).toUpperCase()}</i>`}
+  return html`<div class="knows-page"><div class="knows-inner agents-page" ref=${side}>
+    <a class="text-action brain-back" href="#/brain">‹ Brain</a>
+    <div class="brain-heading"><h1>Agents</h1><button class="btn sm" onClick=${onNew}>New agent</button></div>
+    <p class="brain-intro">An agent is a separate chat with one job of its own, like answering your customers. For your own work, a project is enough.</p>
+    ${list.length ? html`<nav class="chat-rows">${list.map((c) => html`<div class="chat-row-wrap"><a class="chat-row" href=${chatHref(c.id)}>
+      <i class=${'chat-ava' + (c.emoji ? ' emoji' : '')} aria-hidden="true">${c.emoji || (c.name || '?').trim().charAt(0).toUpperCase()}</i>
       <span class="chat-row-text"><span class="chat-row-top"><b>${c.name}</b><small>${c.busy ? 'working…' : c.last_ts ? ago(c.last_ts) : ''}</small></span>
       <span class="chat-row-last">${c.last ? firstLine(c.last) : ' '}</span></span>
-      ${!(open && c.id === pid) && c.last_ts > (seenAt[c.id] || 0) && html`<i class="chat-unread" aria-label="Unread"></i>`}</a>
-      ${onAgentMenu && html`<${RowDots} name=${c.name} open=${menu?.id === c.id} onToggle=${dots(c.id)}/>`}</div>`)}</nav>`}
-    ${menuChat && html`<div class="pop-menu side-menu" role="menu" style=${menu.at} ref=${menuBox}>${item('edit', 'Brain')}${isAgent && item('rename', 'Rename…')}${item('clear', 'Clear…')}${window.kenDesktop?.openFolder && isAgent && item('open', 'Open in Finder')}${isAgent && item('delete', 'Delete…', true)}</div>`}
-    <div class="chat-list-foot"><button class="settings-link side-settings" onClick=${onSettings}>${Glyph('settings')}Settings</button>${onReport && html`<button class="report-link" aria-label="Report a problem" title="Report a problem" onClick=${onReport}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg></button>`}</div>
-  </aside>`;
+      ${c.last_ts > (seenAt[c.id] || 0) && html`<i class="chat-unread" aria-label="Unread"></i>`}</a>
+      ${onAgentMenu && html`<${RowDots} name=${c.name} open=${menu?.id === c.id} onToggle=${dots(c.id)}/>`}</div>`)}</nav>` : html`<p class="np-note">No agents yet.</p>`}
+    ${menuChat && html`<div class="pop-menu side-menu" role="menu" style=${menu.at} ref=${menuBox}>${item('edit', 'Brain')}${item('rename', 'Rename…')}${item('clear', 'Clear…')}${window.kenDesktop?.openFolder && item('open', 'Open in Finder')}${item('delete', 'Delete…', true)}</div>`}
+  </div></div>`;
 }
 
 // Their Library: the photos and videos they've put in for Ken to use (in cloud storage, never on Ken's computer).
@@ -479,13 +480,13 @@ function LibraryPage({ toast, show = 'all', onChanged }) {
     <button role="menuitem" class="pop-row" onClick=${fromGoogle}>From Google Photos</button></div>`;
   const pic = (it) => it.thumb || libraryPicture.get(it.id);
   const empty = lib_ && !lib_.off && !all.length && !pending.length;
-  if (lib_?.off) return html`<div class="library"><header class="lib-head"><a class="lib-back narrow-only" href="#/chats" aria-label="Back">${BACK}</a><h1>Library</h1></header><p class="lib-note">Your Library isn't on yet.</p></div>`;
+  if (lib_?.off) return html`<div class="library"><header class="lib-head"><a class="lib-back narrow-only" href="#/home" aria-label="Back">${BACK}</a><h1>Library</h1></header><p class="lib-note">Your Library isn't on yet.</p></div>`;
   const item = open !== null ? shown[open] : null;
   const retry = (key) => { libraryQueue.items = libraryQueue.items.map((x) => x.key === key ? { ...x, failed: '', started: false } : x); libTell(); runLibraryQueue(); };
   return html`<div class=${'library' + (choosing ? ' selecting' : '') + (over ? ' over' : '')} onDragOver=${(e) => { e.preventDefault(); setOver(true); }} onDragLeave=${(e) => e.currentTarget === e.target && setOver(false)} onDrop=${(e) => { e.preventDefault(); setOver(false); add(e.dataTransfer.files); }}>
     <input ref=${chooser} type="file" multiple hidden onChange=${(e) => { add(e.target.files); e.target.value = ''; }}/>
     <header class="lib-head">
-      <a class="lib-back narrow-only" href="#/chats" aria-label="Back">${BACK}</a>
+      <a class="lib-back narrow-only" href="#/home" aria-label="Back">${BACK}</a>
       <h1>Library</h1>
       ${all.length > 0 && html`<button class="lib-text-btn" onClick=${() => { setSelecting(!choosing); setPicked(new Set()); }}>${choosing ? 'Done' : 'Select'}</button>`}
       ${!empty && html`<span class="pop" ref=${addBox}><button class="lib-add" aria-expanded=${lib_?.google ? adding : undefined} aria-label="Add photos and videos" title="Add photos and videos" disabled=${!!google} onClick=${addClick}>${Glyph('plus')}<span>Add</span></button>${addMenu}</span>`}
@@ -1820,12 +1821,13 @@ function PhoneButton({ linked, onOpen }) {
 function ChatHeader({ onClear, clearing, model, catalog, onRuntime, changingBrain, status, onRetry, awake, onAwake, connected, title, brain, onSettings, onReport, onProjectMenu, jobs = [], onJobs, phone, onPhone, pid = 'home', homeName, sideHidden, onSide }) {
   return html`<header class="chat-top">
     ${onSide && html`<${SideToggle} hidden=${sideHidden} onToggle=${onSide}/>`}
-    <a class="chat-back" href=${brain ? chatHref(pid) : '#/chats'} aria-label=${brain ? 'Back to the chat' : 'All chats'}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></a>
-    <a class="chat-title narrow-only" href=${chatHref(pid, !brain)} title=${brain ? 'Back to the chat' : 'Open its Brain'}><i class="chat-dot" style=${{ background: title?.color || 'var(--ink)' }}></i><b>${title ? title.name : homeName || 'Ken'}</b>${brain && html`<small class="narrow-only">Brain</small>`}</a>
+    ${title && html`<a class="chat-back" href=${brain ? chatHref(pid) : '#/chats'} aria-label=${brain ? 'Back to the chat' : 'Agents'}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></a>`}
+    ${title && !brain && html`<a class="clear-button wide-only" href="#/chats">‹ Agents</a>`}
+    <a class=${'chat-title' + (title ? '' : ' narrow-only')} href=${chatHref(pid, !brain)} title=${brain ? 'Back to the chat' : 'Open its Brain'}><i class="chat-dot" style=${{ background: title?.color || 'var(--ink)' }}></i><b>${title ? title.name : homeName || 'Ken'}</b>${brain && html`<small class="narrow-only">Brain</small>`}</a>
     ${brain && html`<a class="clear-button wide-only" href=${chatHref(pid)}>‹ Back to chat</a>`}
     ${status && html`<span class="ken-status" role="status"><i></i>${status}${onRetry && html` · <button class="text-action" onClick=${onRetry}>Try again</button>`}</span>`}
     <div class="chat-tools">${!brain && !title && phone !== null && phone !== undefined && html`<${PhoneButton} linked=${phone} onOpen=${onPhone}/>`}
-      ${!brain && html`<span class="chat-tools wide-only"><a class="clear-button chat-brain" href=${chatHref(pid, true)} title="Its goal, memory and files">Brain</a>${model && html`<${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/>`}${connected && html`<button class="clear-button" disabled=${clearing} title="Start a fresh conversation; keep memory and files" onClick=${onClear}>Clear</button>`}</span>`}
+      ${!brain && html`<span class="chat-tools wide-only">${title && html`<a class="clear-button chat-brain" href=${chatHref(pid, true)} title="Its goal, memory and files">Brain</a>`}${model && html`<${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/>`}${connected && html`<button class="clear-button" disabled=${clearing} title="Start a fresh conversation; keep memory and files" onClick=${onClear}>Clear</button>`}</span>`}
       ${!brain && model?.ais?.length > 0 && html`<span class="narrow-only top-ai"><${ModelPicker} model=${model} catalog=${catalog} disabled=${changingBrain} onChange=${onRuntime}/></span>`}
       <${ChatMenu} pid=${pid} brain=${brain} model=${model} catalog=${catalog} onRuntime=${onRuntime} changingBrain=${changingBrain} connected=${connected} onClear=${onClear} clearing=${clearing} onSettings=${onSettings} onPick=${title ? onProjectMenu : null}/><button class="clear-button wide-only" onClick=${onSettings}>Settings</button></div>
   </header>`;
@@ -2878,7 +2880,8 @@ function Tasks({ tasks, onTasks, openRun, openJob }) {
   </div>`;
 }
 
-// Ken's Brain: who it is (SOUL.md), its memory notes, projects, keys, jobs and files. (Apps are in Settings.) A calm overview
+// Ken's Brain: who it is (SOUL.md), its memory notes, keys, skills, jobs and agents. (Apps are in Settings; projects
+// and tasks are pages of their own.) A calm overview
 // of one line each; open a line to see and edit that part.
 // The Mac app's engine and pages update by themselves between app releases (engine_updates.py). Settings says when
 // one is running, what it changed, and lets them go back to the version before; it's dropped by itself if it doesn't
@@ -2899,20 +2902,17 @@ function EngineUpdate() {
   </div>`;
 }
 
-function About({ pid, onClose, onPreview, page, onAddTool, openRun }) {
-  const [a, setA] = useState(null), [jobs, setJobs] = useState([]), [section, setSection] = useState(null), [tasks, setTasks] = useState(null);
+function About({ pid, onClose, onPreview, page, onAddTool, start, agents, libraryOn }) {
+  const [a, setA] = useState(null), [jobs, setJobs] = useState([]), [section, setSection] = useState(start || null);
   const [edit, setEdit] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [skill, setSkill] = useState(null);
   const load = () => {
     api(`/api/about/${pid}`).then(setA).catch((e) => setError(e.message));
     api('/api/jobs').then((all) => setJobs(all.filter((j) => (j.agent || 'home') === pid))).catch(() => {});
-    if (pid === 'home') api('/api/tasks').then(setTasks).catch(() => {});  // a Ken not yet updated has none: no card
   };
   useEffect(load, []);
   const save = async (fn) => { setBusy(true); setError(''); try { setA(await fn()); setEdit(null); } catch (e) { setError(e.message); } finally { setBusy(false); } };
   // A note opens formatted to read; Edit turns it into text to change.
   const openNote = (name) => api(`/api/about/${pid}/memory/${encodeURIComponent(name)}`).then((n) => setEdit({ kind: 'note', name, text: n.text, saved: n.text, reading: true })).catch((e) => setError(e.message));
-  // A project's page (its README) opens and edits the way a note does.
-  const openProject = (p) => api(`/api/about/${pid}/projects/${encodeURIComponent(p.id)}`).then((n) => setEdit({ kind: 'project', id: p.id, name: p.name, path: n.path, cut: n.cut, text: n.text, saved: n.text, reading: true })).catch((e) => setError(e.message));
   const noteName = (n) => (n.trim().replace(/[^\w .-]/g, '').replace(/\.md$/i, '') || 'note') + '.md';
   const job = async (j, change) => { try { const all = await api(`/api/jobs/${encodeURIComponent(j.name)}`, { method: 'PATCH', json: { ...change, agent: j.agent } }); setJobs(all.filter((x) => (x.agent || 'home') === pid)); return true; } catch (e) { setError(e.message); return false; } };
   const jobName = (j) => (pid === 'home' && JOB_NAMES[j.name]) || j.name.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
@@ -2924,24 +2924,19 @@ function About({ pid, onClose, onPreview, page, onAddTool, openRun }) {
     ${skill.about && html`<p class="np-help">${skill.about}</p>`}
     <div class="about-context">${skill.text ? doc(skill.text.replace(/\[([^\]]+)\]\((?!https?:)[^)]*\)/g, '$1')) : 'This skill has no main page.'}</div>
     ${skill.parts.length > 0 && html`<p class="np-help skill-parts">Also includes: ${skill.parts.join(', ')}</p>`}</div>`);
-  if (edit?.reading && edit.file) return frame(edit.file.name, html`<div class="brain-section">${back(() => setEdit({ ...edit, file: null }), edit.name)}
-    <${ProjectFile} pid=${pid} project=${edit.id} file=${edit.file}/></div>`);
-  if (edit?.reading) return frame(edit.name.replace(/\.md$/, ''), html`<div class="brain-section">${back(() => setEdit(null), edit.kind === 'project' ? 'Projects' : 'Memory')}
-    ${edit.kind === 'project' && html`<p class="np-help project-path">${edit.cut ? 'This page is very long, so only the start is shown. To change it, ask Ken or open the file in ' : 'Its files are in '}${edit.path}</p>`}
+  if (edit?.reading) return frame(edit.name.replace(/\.md$/, ''), html`<div class="brain-section">${back(() => setEdit(null), 'Memory')}
     ${!edit.cut && html`<div class="brain-actions"><button class="text-action" onClick=${() => setEdit({ ...edit, reading: false })}>Edit</button></div>`}
-    <div class="about-context">${edit.text.trim() ? doc(edit.text) : edit.kind === 'project' ? 'No page yet. Ken writes it when it next works on this.' : 'Empty note.'}</div>
-    ${edit.kind === 'project' && html`<${ProjectFiles} key=${edit.id} pid=${pid} project=${edit.id} sub=${edit.sub || ''} onSub=${(sub) => setEdit({ ...edit, sub })} onOpen=${(file) => setEdit({ ...edit, file })}/>`}
+    <div class="about-context">${edit.text.trim() ? doc(edit.text) : 'Empty note.'}</div>
     ${error && html`<p class="connect-error" role="alert">${error}</p>`}</div>`);
   if (edit) return frame(edit.kind === 'context' ? (pid === 'home' ? 'Who Ken is' : 'Goal and rules') : edit.isNew ? 'New note' : edit.name.replace(/\.md$/, ''), html`
     ${edit.isNew && html`<input class="np-input" placeholder="Note name, like people" value=${edit.name} onInput=${(e) => setEdit({ ...edit, name: e.target.value })}/>`}
-    <textarea class="np-input about-editor" aria-label=${edit.kind === 'context' ? (pid === 'home' ? 'Who Ken is' : 'Goal and rules') : edit.kind === 'project' ? 'Project page' : 'Note text'} value=${edit.text} onInput=${(e) => setEdit({ ...edit, text: e.target.value })}></textarea>
+    <textarea class="np-input about-editor" aria-label=${edit.kind === 'context' ? (pid === 'home' ? 'Who Ken is' : 'Goal and rules') : 'Note text'} value=${edit.text} onInput=${(e) => setEdit({ ...edit, text: e.target.value })}></textarea>
     ${error && html`<p class="connect-error" role="alert">${error}</p>`}
     <div class="row np-actions">
       ${edit.kind === 'note' && !edit.isNew && html`<button class="btn ghost" style="margin-right:auto" disabled=${busy} onClick=${() => save(() => api(`/api/about/${pid}/memory/${encodeURIComponent(edit.name)}`, { method: 'DELETE' }))}>Delete note</button>`}
       <button class="btn ghost" onClick=${() => setEdit(edit.kind !== 'context' && !edit.isNew ? { ...edit, text: edit.saved, reading: true } : null)}>Cancel</button>
       <button class="btn primary" disabled=${busy || (edit.isNew && !edit.name.trim())} onClick=${() => save(() => edit.kind === 'context'
         ? api(`/api/about/${pid}/context`, { method: 'PUT', json: { text: edit.text } })
-        : edit.kind === 'project' ? api(`/api/about/${pid}/projects/${encodeURIComponent(edit.id)}`, { method: 'PUT', json: { text: edit.text } })
         : api(`/api/about/${pid}/memory/${encodeURIComponent(edit.isNew ? noteName(edit.name) : edit.name)}`, { method: 'PUT', json: { text: edit.text } }))}>Save</button>
     </div>`);
   if (!a) return frame(null, html`<p class="np-help">${error || 'Loading…'}</p>`);
@@ -2954,15 +2949,8 @@ function About({ pid, onClose, onPreview, page, onAddTool, openRun }) {
   const shownSkills = pid === 'home' ? kenSkills : (a.own_skills || []);
   const parts = [
     { key: 'soul', title: pid === 'home' ? 'Who Ken is' : 'Goal and rules', summary: firstLine, action: html`<button class="text-action" onClick=${() => setEdit({ kind: 'context', text: a.context })}>Edit</button>`, body: html`<div class="about-context">${a.context.trim() ? doc(a.context) : 'Nothing yet.'}</div>` },
-    // Tasks: their own to-do list, and what Ken is working on (running, paused, scheduled today).
-    pid === 'home' && tasks && Array.isArray(tasks.open) && { key: 'tasks', title: 'Tasks', summary: [tasks.open_count ? `${tasks.open_count} to do` : 'Nothing to do', tasks.running?.length > 0 && `${tasks.running.length} running`, tasks.paused?.length > 0 && `${tasks.paused.length} paused`].filter(Boolean).join(' · '), body: html`
-        <${Tasks} tasks=${tasks} onTasks=${setTasks} openRun=${openRun} openJob=${(j) => { if (j.agent) location.hash = chatHref(j.agent, true); else setSection('jobs'); }}/>` },
     { key: 'memory', title: pid === 'home' ? 'What Ken remembers' : 'Memory', summary: a.memory.length ? count(a.memory.length, 'note') : 'Nothing yet', action: html`<button class="text-action" onClick=${() => setEdit({ kind: 'note', isNew: true, name: '', text: '' })}>New note</button>`, body: html`
         ${a.memory.length ? a.memory.map((n) => html`<button class="about-item" onClick=${() => openNote(n.name)}><b>${n.name.replace(/\.md$/, '')}</b><span>${n.about}</span></button>`) : html`<p class="np-note">No notes yet. Ken writes them as it learns about you.</p>`}` },
-    // Projects: each piece of ongoing work Ken keeps a page for (SOUL.md lists them). A Ken not yet updated sends none: no card.
-    pid === 'home' && Array.isArray(a.projects) && { key: 'projects', title: 'Projects', summary: !a.projects.length ? 'None yet' : a.projects.length > 3 ? count(a.projects.length, 'project') : a.projects.map((p) => p.name).join(', '), body: html`
-        ${a.projects.length ? a.projects.map((p) => html`<button class="about-item" onClick=${() => openProject(p)}><b>${p.name}</b><span>${p.about || 'No page yet'}</span></button>`)
-          : html`<p class="np-note">No projects yet. A project is one piece of ongoing work, like a product, a client or a trip, with its own page and files: Ken starts one when something will last more than a day.</p>`}` },
     { key: 'keys', title: 'Accounts & passwords', summary: a.keys.length ? count(a.keys.length, 'key') : 'None yet', body: html`<${Keys} pid=${pid} initial=${a.keys}/>` },
     // Skills are Ken's, the same in every chat: a bot's page lists them too (it looked as if bots had none, owner
     // 2026-12-09), and they're added or removed on Ken's own page. A Ken not yet updated sends a bot none: no card.
@@ -2971,12 +2959,15 @@ function About({ pid, onClose, onPreview, page, onAddTool, openRun }) {
         ${shownSkills.map((s) => html`<div class="skill-row"><button class="skill-open" onClick=${() => api(`/api/skills/${encodeURIComponent(s.id)}`).then(setSkill).catch((e) => setError(e.message))}><b>${s.name}</b><span>${s.about}</span></button>${pid === 'home' && html`<button class="text-action" disabled=${busy} onClick=${() => save(() => api(`/api/skills/${encodeURIComponent(s.id)}`, { method: 'DELETE' }).then(() => api(`/api/about/${pid}`)))}>Remove</button>`}</div>`)}
         ${pid !== 'home' && html`<p class="np-help skills-more"><a class="text-action" href="#/brain">See Ken’s skills</a></p>`}` },
     jobs.length > 0 && { key: 'jobs', title: 'Scheduled jobs', summary: jobs.filter((j) => j.on).map((j) => `${jobName(j)} ${j.time}`).join(' · ') || 'All off', body: html`<${JobList} jobs=${jobs} change=${job}/>` },
+    // Agents: separate chats with one job each. Their list is a page of its own (#/chats); projects are the first screen.
+    pid === 'home' && page && agents && { key: 'agents', title: 'Agents', href: '#/chats', summary: !agents.length ? 'None yet' : agents.length > 3 ? count(agents.length, 'agent') : agents.map((c) => c.name).join(', ') },
+    pid === 'home' && page && libraryOn && { key: 'library', title: 'Library', href: '#/library', summary: 'Your photos and videos for Ken to use' },
   ].filter(Boolean);
   const open = parts.find((p) => p.key === section);
   return frame(null, html`
     ${open ? html`<div class="brain-section">${back(() => { setSection(null); load(); }, 'Brain')}<div class="brain-heading"><h2>${open.title}</h2>${open.action}</div>${open.body}</div>`
       : html`${page && html`<h1>${pid === 'home' ? 'Brain' : a.name}</h1>${pid === 'home' && html`<p class="brain-intro">Everything Ken knows and does on its own. Ken keeps this up to date as you talk; you can change anything here.</p>`}`}
-        <div class="brain-cards">${parts.map((p) => html`<button class="brain-card" onClick=${() => setSection(p.key)}><b>${p.title}</b><span>${p.summary}</span><i aria-hidden="true">Open ›</i></button>`)}</div>`}
+        <div class="brain-cards">${parts.map((p) => html`<button class="brain-card" onClick=${() => { if (p.href) location.hash = p.href; else setSection(p.key); }}><b>${p.title}</b><span>${p.summary}</span><i aria-hidden="true">Open ›</i></button>`)}</div>`}
     ${error && html`<p class="connect-error" role="alert">${error}</p>`}
     ${!page && html`<div class="row np-actions"><button class="btn ghost" onClick=${onClose}>Done</button></div>`}`);
 }
@@ -3080,8 +3071,9 @@ const cached = (key) => {
 };
 const keep = (key, value) => { try { localStorage.setItem('ken-cache:' + key, JSON.stringify(value)); } catch {} };
 STORED_VIDEO = !!cached('library-on');
-// On a phone-width screen with agents, Ken opens on the list of chats: go there before anything is drawn.
-if ((cached('chats') || []).length > 1 && (location.hash === '' || location.hash === '#/') && matchMedia('(max-width: 760px)').matches) location.replace('#/chats');
+// Ken opens on Home once there is a project to show there; until then on the chat, where Ken says hello. Decided
+// before anything is drawn, from what this browser saw last time.
+if (location.hash === '' && cached('has-projects')) location.replace('#/home');
 // The Ken stick: a small button-and-speaker device that talks to this computer. It is set up from Settings → Tools
 // (StickRow) and nowhere else: nothing about it shows up uninvited. This is the one set-up window. The engine does
 // the work (stick_setup.py) and says where it is.
@@ -3193,6 +3185,187 @@ function PhoneAppRow({ toast }) {
       <p class="np-note">The code works once and for 10 minutes. Only show it to a phone that is yours.</p><//>`}</div>`;
 }
 
+// ------------------------------------------------------------------ Home, Projects, Tasks: the pages around the chat
+// Ken runs their projects, so the project is what the screens are built around. The sidebar (a bar of tabs at the foot
+// of a phone) goes Home, Chat, Projects, Tasks, Brain. Home is the front page: what Ken is doing now, what waits on
+// them, and each project with its number. Agents still work as before; their list is in Brain.
+const NAV = [['home', 'Home', '#/home'], ['chat', 'Chat', '#/'], ['projects', 'Projects', '#/projects'], ['tasks', 'Tasks', '#/tasks'], ['brain', 'Brain', '#/brain']];
+const NAV_ICON = {
+  home: 'M3.5 10.5 12 3.5l8.5 7V20a.5.5 0 0 1-.5.5h-5v-6h-6v6H4a.5.5 0 0 1-.5-.5v-9.5Z',
+  chat: 'M4 5.5h16v11h-9l-4.5 3.5v-3.5H4v-11Z',
+  projects: 'M4 4h6.5v6.5H4zM13.5 4H20v6.5h-6.5zM4 13.5h6.5V20H4zM13.5 13.5H20V20h-6.5z',
+  tasks: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm3.5 8.5 2.5 2.5 4.5-5',
+  brain: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-6 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+  library: 'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5',
+};
+const NavIcon = (name) => html`<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${NAV_ICON[name]}/></svg>`;
+// `at`: the tab that is open. `counts`: a small number beside a tab. `dots`: a tab with something unread behind it.
+function SideNav({ at, counts = {}, dots = {}, onSettings, onReport, libraryOn, libData, libShow }) {
+  return html`<aside class="chat-list side side-nav" aria-label="Ken">
+    <div class="chat-list-head"><a class="side-home" href="#/home" title="Home"><img class="ken-mark" src="/ken.svg" alt=""/><b>Ken</b></a></div>
+    <nav class="nav-rows" aria-label="Pages">${NAV.map(([id, label, href]) => html`<a key=${id} class=${'nav-row' + (at === id ? ' sel' : '')} href=${href} aria-current=${at === id ? 'page' : undefined}>${NavIcon(id)}<span>${label}</span>${counts[id] > 0 ? html`<small>${counts[id]}</small>` : dots[id] ? html`<i class="chat-unread" aria-label="Unread"></i>` : null}</a>`)}
+      ${libraryOn && html`<a class=${'nav-row' + (at === 'library' ? ' sel' : '')} href="#/library" aria-current=${at === 'library' ? 'page' : undefined}>${NavIcon('library')}<span>Library</span></a>`}</nav>
+    ${at === 'library' ? html`<${LibraryNav} lib=${libData} show=${libShow}/>` : html`<div class="nav-space"></div>`}
+    <div class="chat-list-foot"><button class="settings-link side-settings" onClick=${onSettings}>${Glyph('settings')}Settings</button>${onReport && html`<button class="report-link" aria-label="Report a problem" title="Report a problem" onClick=${onReport}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg></button>`}</div>
+  </aside>`;
+}
+// The same tabs at the foot of a phone.
+function TabBar({ at, dots = {} }) {
+  return html`<nav class="tabbar narrow-only" aria-label="Pages">${NAV.map(([id, label, href]) => html`<a key=${id} class=${at === id ? 'sel' : ''} href=${href} aria-current=${at === id ? 'page' : undefined}>${NavIcon(id)}${dots[id] && html`<i class="chat-unread"></i>`}<span>${label}</span></a>`)}</nav>`;
+}
+// The bar over a page that is not a chat: the sidebar's button, whether Ken can be reached, Settings on a phone.
+function PageTop({ sideHidden, onSide, status, onRetry, onSettings }) {
+  return html`<header class="chat-top page-top">
+    ${onSide && html`<${SideToggle} hidden=${sideHidden} onToggle=${onSide}/>`}
+    ${status && html`<span class="ken-status" role="status"><i></i>${status}${onRetry && html` · <button class="text-action" onClick=${onRetry}>Try again</button>`}</span>`}
+    <div class="chat-tools narrow-only"><button class="icon-btn" aria-label="Settings" title="Settings" onClick=${onSettings}>${Glyph('settings')}</button></div>
+  </header>`;
+}
+
+// A project's number: the newest reading, and which way it went since the one before. `good` is null when it did not
+// move or there is nothing to compare with; a falling number is the good one when the project says so.
+const readingDay = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' });
+const trendOf = (number) => {
+  const all = number?.readings || [], last = all[all.length - 1], before = all[all.length - 2];
+  if (!last) return { last: null };
+  if (!before) return { last, first: true, good: null };
+  const change = last.value - before.value;
+  return { last, before, change, good: change === 0 ? null : (change < 0) === !!number.lower };
+};
+const trendWord = (t) => t.first ? 'First reading' : t.change > 0 ? '▲ Up' : t.change < 0 ? '▼ Down' : 'No change';
+const trendClass = (t) => t.good === true ? ' good' : t.good === false ? ' bad' : '';
+const roundish = (n) => String(Math.round(Math.abs(n) * 100) / 100);
+// The line of a number over time, drawn to fill its box. Days set the spacing, so a gap in the readings shows.
+const linePoints = (readings, w, h, pad) => {
+  const t = readings.map((r) => Date.parse(r.date + 'T12:00:00')), v = readings.map((r) => r.value);
+  const t0 = Math.min(...t), t1 = Math.max(...t), v0 = Math.min(...v), v1 = Math.max(...v);
+  return readings.map((r, i) => [t1 === t0 ? w - pad : pad + (t[i] - t0) / (t1 - t0) * (w - 2 * pad), v1 === v0 ? h / 2 : h - pad - (v[i] - v0) / (v1 - v0) * (h - 2 * pad)]);
+};
+function Spark({ number, trend }) {
+  const all = number?.readings || [];
+  if (!all.length) return html`<svg class="spark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"><path class="spark-rest" d="M2 18H118"/></svg>`;
+  const pts = linePoints(all, 120, 36, 4), end = pts[pts.length - 1];
+  return html`<svg class=${'spark' + trendClass(trend)} viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true">
+    ${all.length === 1 ? html`<path class="spark-rest" d="M2 18H${end[0] - 6}"/>` : html`<polyline points=${pts.map((p) => p.map((n) => n.toFixed(1)).join(',')).join(' ')}/>`}
+    <path class="spark-dot" d=${`M${end[0].toFixed(1)} ${end[1].toFixed(1)}h0`}/></svg>`;
+}
+function ProjectCard({ p }) {
+  const t = trendOf(p.number);
+  return html`<a class="project-card" href=${'#/projects/' + encodeURIComponent(p.id)}>
+    <span class="pc-top"><b>${p.name}</b>${t.last && html`<small class=${'pc-trend' + trendClass(t)}>${trendWord(t)}</small>`}</span>
+    ${t.last ? html`<strong>${t.last.shown}</strong><span class="pc-label">${p.number.label}</span>` : html`<span class="pc-none">No reading yet</span>`}
+    <${Spark} number=${p.number} trend=${t}/>
+    <span class="pc-note">${(t.last && t.last.note) || p.about || ' '}</span>
+  </a>`;
+}
+// Nothing here yet: one plain line on how a project starts, and the way to the chat.
+const NoProjects = () => html`<div class="no-projects">
+  <b>No projects yet</b>
+  <p>Tell Ken what you are working on, like a product, a client or a trip. It starts a project for it and keeps track of how it is going.</p>
+  <a class="btn primary" href="#/">Tell Ken</a>
+</div>`;
+const todayLine = () => new Date().toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
+
+// Home: what Ken is doing now (its background jobs), what waits on them (their to-do list), and their projects.
+const HOME_TODOS = 5, HOME_PROJECTS = 8;
+function Home({ front, onFront, openRun }) {
+  const [, setNow] = useState(0), [error, setError] = useState('');
+  useEffect(() => { const id = setInterval(() => setNow((n) => n + 1), 30000); return () => clearInterval(id); }, []);  // "12m" keeps counting
+  const tasks = front?.tasks, projects = front?.projects;
+  const doing = [...(tasks?.running || []), ...(tasks?.paused || [])];
+  const tick = (it) => api(`/api/tasks/todos/${encodeURIComponent(it.id)}`, { method: 'PATCH', json: { done: true } }).then((t) => { setError(''); onFront({ ...front, tasks: t }); }).catch((e) => setError(e.message));
+  const open = tasks?.open || [];
+  return html`<div class="knows-page"><div class="front">
+    <header class="front-head"><h1>Home</h1><span>${todayLine()}</span></header>
+    ${!front ? html`<p class="np-help">Loading…</p>` : html`<div class="front-cols">
+      <section class="front-side">
+        <div class="front-card" aria-label="Ken is doing now">
+          <h2><i class=${'now-dot' + (doing.some((r) => r.status === 'running') ? ' on' : '')}></i>Ken is doing now${doing.length > 0 && html`<small>${doing.length} ${doing.length === 1 ? 'job' : 'jobs'}</small>`}</h2>
+          ${doing.length ? doing.map((r) => html`<button class="front-row" key=${r.id} onClick=${() => openRun(r.id)}>
+              <span><b>${r.title}</b><small>${r.status === 'paused' ? `Paused, carries on at ${resumesAt(r.resume_at)}` : r.status === 'queued' ? 'Waiting to start' : r.activity || 'Working'}</small></span>
+              ${r.status === 'running' && html`<em>${elapsed(r)}</em>`}</button>`)
+            : html`<p class="front-none">Nothing right now. Ask for something in <a href="#/">Chat</a> and it shows up here.</p>`}
+        </div>
+        <div class="front-card" aria-label="Waiting on you">
+          <h2>Waiting on you${tasks?.open_count > 0 && html`<a href="#/tasks">All ${tasks.open_count} ›</a>`}</h2>
+          ${open.length ? open.slice(0, HOME_TODOS).map((it) => html`<label class="front-row front-todo" key=${it.id}>
+              <input class="todo-tick" type="checkbox" aria-label=${'Done: ' + it.text} onChange=${() => tick(it)}/>
+              <span><b>${it.text}</b>${it.note && html`<small>${it.note}</small>`}</span></label>`)
+            : html`<p class="front-none">${tasks?.error || 'Nothing is waiting on you.'}</p>`}
+          ${error && html`<p class="connect-error" role="alert">${error}</p>`}
+        </div>
+      </section>
+      <section class="front-main" aria-label="Projects">
+        <h2 class="front-label">Projects${projects?.length > HOME_PROJECTS && html`<a href="#/projects">All ${projects.length} ›</a>`}</h2>
+        ${projects?.length ? html`<div class="project-grid">${projects.slice(0, HOME_PROJECTS).map((p) => html`<${ProjectCard} key=${p.id} p=${p}/>`)}</div>` : html`<${NoProjects}/>`}
+      </section>
+    </div>`}
+  </div></div>`;
+}
+
+// Projects: every project, each with its number.
+function Projects({ front }) {
+  const projects = front?.projects;
+  return html`<div class="knows-page"><div class="front">
+    <header class="front-head"><h1>Projects</h1>${projects?.length > 0 && html`<span>${projects.length}</span>`}</header>
+    ${!front ? html`<p class="np-help">Loading…</p>` : projects.length ? html`<div class="project-grid">${projects.map((p) => html`<${ProjectCard} key=${p.id} p=${p}/>`)}</div>` : html`<${NoProjects}/>`}
+  </div></div>`;
+}
+
+// One project: its number over time, what Ken changed and did, then its page (the README, to read and edit) and files.
+function NumberChart({ number }) {
+  const all = number.readings, t = trendOf(number);
+  const W = 600, H = 150, pts = linePoints(all, W, H, 10), path = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+  const days = all.length > 2 ? [all[0], all[Math.floor((all.length - 1) / 2)], all[all.length - 1]] : all;
+  return html`<div class=${'number-card' + trendClass(t)}>
+    <span class="nc-label">${number.label || 'Its number'}</span>
+    <div class="nc-now"><strong>${t.last.shown}</strong>${t.first ? html`<small>First reading, ${readingDay(t.last.date)}</small>` : html`<small class="nc-chip">${t.change > 0 ? '▲ ' : t.change < 0 ? '▼ ' : ''}${t.change === 0 ? 'No change' : roundish(t.change)} since ${readingDay(t.before.date)}</small>`}</div>
+    ${all.length > 1 && html`<svg class="nc-chart" viewBox=${`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label=${`${number.label || 'Number'}: ${all.length} readings, ${readingDay(all[0].date)} to ${readingDay(t.last.date)}`}>
+        <path class="nc-area" d=${`${path} L${pts[pts.length - 1][0].toFixed(1)} ${H} L${pts[0][0].toFixed(1)} ${H} Z`}/><path class="nc-line" d=${path}/></svg>
+      <div class="nc-days">${days.map((r) => html`<span>${readingDay(r.date)}</span>`)}</div>`}
+  </div>`;
+}
+const PAGE_FOLD = 1500;  // a page longer than this opens folded: the number and what Ken did come first
+function ProjectPage({ id, openRun }) {
+  const [p, setP] = useState(null), [error, setError] = useState(''), [text, setText] = useState(null), [busy, setBusy] = useState(false);
+  const [sub, setSub] = useState(''), [file, setFile] = useState(null), [whole, setWhole] = useState(false);
+  const url = `/api/about/home/projects/${encodeURIComponent(id)}`;
+  const load = () => api(url).then((r) => { setP(r); setError(''); }).catch((e) => setError(e.message));
+  useEffect(() => { setP(null); setText(null); setFile(null); setSub(''); setWhole(false); load(); }, [id]);
+  const save = async () => { setBusy(true); try { await api(url, { method: 'PUT', json: { text } }); setText(null); await load(); } catch (e) { setError(e.message); } finally { setBusy(false); } };
+  const frame = (body) => html`<div class="knows-page"><div class="knows-inner project-page">${body}</div></div>`;
+  if (!p) return frame(html`<a class="text-action brain-back" href="#/projects">‹ Projects</a><p class="np-help">${error ? 'This project could not be opened. It may no longer be on the list.' : 'Loading…'}</p>`);
+  if (file) return frame(html`<button class="text-action brain-back" onClick=${() => setFile(null)}>‹ ${p.name}</button><h1>${file.name}</h1><${ProjectFile} pid="home" project=${id} file=${file}/>`);
+  if (text !== null) return frame(html`<h1>${p.name}</h1>
+    <textarea class="np-input about-editor" aria-label="Project page" value=${text} onInput=${(e) => setText(e.target.value)}></textarea>
+    ${error && html`<p class="connect-error" role="alert">${error}</p>`}
+    <div class="row np-actions"><button class="btn ghost" onClick=${() => { setText(null); setError(''); }}>Cancel</button><button class="btn primary" disabled=${busy} onClick=${save}>Save</button></div>`);
+  const readings = p.number?.readings || [], changed = readings.filter((r) => r.note).reverse().slice(0, 6);
+  const long = p.text.length > PAGE_FOLD;
+  return frame(html`<a class="text-action brain-back" href="#/projects">‹ Projects</a>
+    <h1>${p.name}</h1>
+    ${readings.length ? html`<${NumberChart} number=${p.number}/>`
+      : html`<div class="number-card none"><span class="nc-label">${p.number?.label || 'Its number'}</span><p>No reading yet. Ken adds one when it next works on this project, or ask it in <a href="#/">Chat</a> which number to keep.</p></div>`}
+    ${changed.length > 0 && html`<h2 class="front-label">What Ken changed</h2>
+      <div class="front-card dated">${changed.map((r) => html`<div class="front-row" key=${r.date}><time>${readingDay(r.date)}</time><span><b>${r.note}</b></span></div>`)}</div>`}
+    ${p.did?.length > 0 && html`<h2 class="front-label">What Ken did</h2>
+      <div class="front-card dated">${p.did.map((r) => html`<button class="front-row" key=${r.id} onClick=${() => openRun(r.id)}><time>${fileDay(r.ts)}</time><span><b>${r.title}</b>${['running', 'queued', 'paused', 'failed', 'stopped'].includes(r.status) && html`<small>${{ running: 'Working on it now', queued: 'Waiting to start', paused: 'Paused', failed: 'Did not finish', stopped: 'Stopped' }[r.status]}</small>`}</span></button>`)}</div>`}
+    <div class="brain-heading project-page-head"><h2 class="front-label">Its page</h2>${!p.cut && html`<button class="text-action" onClick=${() => setText(p.text)}>Edit</button>`}</div>
+    <div class=${'about-context' + (long && !whole ? ' folded' : '')}>${p.text.trim() ? doc(p.text) : 'No page yet. Ken writes it when it next works on this.'}</div>
+    ${long && html`<button class="text-action page-fold" aria-expanded=${whole} onClick=${() => setWhole(!whole)}>${whole ? 'Show less' : 'Show the whole page'}</button>`}
+    ${p.cut && html`<p class="np-note">This page is very long, so only the start is shown. To change it, ask Ken.</p>`}
+    <${ProjectFiles} key=${id} pid="home" project=${id} sub=${sub} onSub=${setSub} onOpen=${setFile}/>
+    ${error && html`<p class="connect-error" role="alert">${error}</p>`}`);
+}
+
+// Tasks, as a page of its own: their to-do list, then what Ken is doing (the Tasks list above).
+function TasksPage({ front, onFront, openRun }) {
+  const tasks = front?.tasks;
+  return html`<div class="knows-page"><div class="knows-inner"><h1>Tasks</h1><p class="brain-intro">What you have to do yourself, then what Ken is working on.</p>
+    ${tasks && Array.isArray(tasks.open) ? html`<${Tasks} tasks=${tasks} onTasks=${(t) => onFront({ ...front, tasks: t })} openRun=${openRun} openJob=${(j) => { location.hash = j.agent ? chatHref(j.agent, true) : '#/brain/jobs'; }}/>` : html`<p class="np-help">Loading…</p>`}
+  </div></div>`;
+}
+
 function App() {
   const [route, setRoute] = useState(parseHash());
   const [stick, setStick] = useState(null), [stickOpen, setStickOpen] = useState(false);  // the Ken stick on this Mac's USB (StickSetup)
@@ -3216,6 +3389,16 @@ function App() {
   const [library, setLibrary] = useState([]);
   const [runId, setRunId] = useState(null);
   const [tick, setTick] = useState(0);
+  // What Home, Projects, Tasks and the counts beside the tabs show: their to-dos and Ken's jobs (/api/tasks) and their
+  // projects, each with its number. Read again when something happens (the live line) or a page opens, at most every 3 s,
+  // and never on a timer. A Ken not yet updated has no /api/projects: its list comes from Brain's, without numbers.
+  const [front, setFront] = useState(() => cached('front'));
+  const frontAt = useRef(0), frontTimer = useRef(null);
+  const loadFront = () => {
+    frontAt.current = Date.now();
+    Promise.all([api('/api/tasks'), api('/api/projects').catch(() => api('/api/about/home').then((a) => a.projects || []))])
+      .then(([tasks, projects]) => { const f = { tasks, projects }; setFront(f); keep('front', f); keep('has-projects', projects.length > 0); }).catch(() => {});
+  };
   const [choices,setChoices]=useState(null);
   const [model,setModel]=useState(null);
   const [modelCatalog,setModelCatalog]=useState({});
@@ -3595,10 +3778,11 @@ function App() {
   };
   const projects = today ? today.agents : [];
   const current = chats.find((c) => c.id === pid);
-  // A phone with agents opens on the list of chats, like a messaging app (once: after that the address decides).
-  const landed = useRef(false);
-  useEffect(() => { if (landed.current || !chats.length) return; landed.current = true; if (chats.length > 1 && (location.hash === '' || location.hash === '#/') && matchMedia('(max-width: 760px)').matches) location.replace('#/chats'); }, [chats.length]);
-  useEffect(()=>{ if(!current||route.list)return; const next={...seen(),[pid]:Math.max(current.last_ts,Date.now()/1000)}; try{localStorage.setItem('ken-seen',JSON.stringify(next));}catch{} setSeenAt(next); },[pid,current?.last_ts,route.list]);
+  // The page that is open when it is not a chat, and the tab it belongs to.
+  const page = route.home ? 'home' : route.projects ? 'projects' : route.tasks ? 'tasks' : route.list ? 'agents' : null;
+  const at = route.library ? 'library' : page === 'agents' ? 'brain' : page || (route.brain && pid === 'home' ? 'brain' : 'chat');
+  useEffect(() => { clearTimeout(frontTimer.current); frontTimer.current = setTimeout(loadFront, Math.max(0, 3000 - (Date.now() - frontAt.current))); return () => clearTimeout(frontTimer.current); }, [tick, page, route.project]);
+  useEffect(()=>{ if(!current||page)return; const next={...seen(),[pid]:Math.max(current.last_ts,Date.now()/1000)}; try{localStorage.setItem('ken-seen',JSON.stringify(next));}catch{} setSeenAt(next); },[pid,current?.last_ts,page]);
   // When you last read this chat, as of opening it: where the first unread reply starts.
   const opened = useRef({ pid: null, ts: 0 });
   if (opened.current.pid !== pid) opened.current = { pid, ts: seenAt[pid] || 0 };
@@ -3609,12 +3793,20 @@ function App() {
   const waiting = Object.values(setup?.runtimes || {}).some((x) => x.progress !== undefined) || visibleChat?.busy;
   useEffect(() => { if (!waiting) return; const t = setInterval(loadSetup, 1500); return () => clearInterval(t); }, [waiting]);
   const accountConnected = (r) => {setSetup(r);loadModel();loadModelCatalog();warm(pid);};
-  return html`<div class=${'shell with-chats' + (route.list ? ' on-list' : '') + (sideHidden && !route.library ? ' side-hidden' : '')}>${html`<${Safe} where="chats"><${ChatList} chats=${chats} pid=${pid} open=${!route.list} library=${route.library} libraryOn=${libraryOn} libData=${libData} libShow=${route.libShow} onAgentMenu=${(picked, id) => projectMenu(picked, id)} seenAt=${seenAt} onNew=${()=>setNewProject(true)} onSettings=${()=>openSettings()} onReport=${()=>setReporting(true)}/><//>`}<main class="main">${route.library ? html`<${Safe} where="library"><${LibraryPage} toast=${toast} show=${route.libShow} onChanged=${setLibData}/><//>` : html`${updateFailed && html`<div class="update-failed" role="alert">Ken couldn’t update itself to ${updateFailed.version}. <a href=${updateFailed.url} target="_blank" rel="noopener">Download the new version</a> and drag it into Applications over this one. Your chats and memory stay.</div>`}${updateReady && !updateFailed && html`<div class="update-ready" role="status">${restarting ? `Restarting into Ken ${updateReady}…` : html`Ken ${updateReady} is ready.<button class="btn primary" onClick=${()=>window.kenDesktop.installUpdate()}>Restart now</button>`}</div>`}${appsNote && !appsLater && html`<div class="apps-bar" role="status">${appsNote.upgrade ? 'Ken has moved to a new system for connecting your apps. Update once to keep them working: it takes a minute.' : `Reconnect ${appsNote.reconnect.length > 2 ? appsNote.reconnect.slice(0, 2).join(', ') + ' and more' : appsNote.reconnect.join(' and ')} so Ken can use ${appsNote.reconnect.length > 1 ? 'them' : 'it'} again.`}<button class="btn primary" onClick=${() => openSettings('apps')}>${appsNote.upgrade ? 'Update apps' : 'Reconnect'}</button><button class="text-action" onClick=${() => { try { localStorage.setItem('apps-bar-later', new Date().toDateString()); } catch {} setAppsNote(null); }}>Later</button></div>`}<${Safe} where="header"><${ChatHeader} sideHidden=${sideHidden} onSide=${toggleSide} homeName=${chats.find((c) => c.id === 'home')?.name} phone=${phoneLinked} onPhone=${() => openSettings('phone')} jobs=${pid === 'home' && today ? today.running.filter((r) => r.project === 'home') : []} onJobs=${() => { const r = today.running.find((x) => x.project === 'home'); if (r) setRunId(r.id); }} title=${pid !== 'home' && current ? current : null} homeName=${chats.find((c) => c.id === 'home')?.name} brain=${route.brain} onSettings=${()=>openSettings()} onReport=${()=>setReporting(true)} onProjectMenu=${pid !== 'home' ? (picked)=>projectMenu(typeof picked === 'string' ? picked : null,pid) : null} pid=${pid} connected=${brainConnected} awake=${awake} onAwake=${()=>api('/api/command',{json:{text:awake?'/decaf':'/coffee'}}).then((r)=>{setAwake(r.awake);toast(r.awake?'☕ Coffee’s on — lock your screen anytime; Ken keeps working.':'Decaf — this computer can sleep as usual.');}).catch((e)=>toast(e.message))} status=${restarting ? '' : loadError || lost ? 'Can’t reach Ken' : offline || reconnecting ? (everOnline.current ? 'Reconnecting…' : 'Waking Ken up…') : getting ? (getting.error ? `Couldn’t download ${brainLabel}` : `Getting ${brainLabel} ready${getting.progress ? ` · ${Math.round(getting.progress * 100)}%` : '…'}`) : ''} onRetry=${restarting ? null : loadError ? load : lost ? () => location.reload() : getting?.error ? () => api('/api/setup', { json: { action: 'get-ready', backend: model.backend } }).then(setSetup).catch(() => {}) : null} onClear=${() => askClear()} clearing=${clearing} model=${model?.pid === pid ? withWarning(model, meta.usage) : null} changingBrain=${changingBrain || visibleChat?.busy} catalog=${modelCatalog} onRuntime=${changeRuntime}/><//>
+  // Whether Ken can be reached, for the bar at the top of every page.
+  const kenStatus = restarting ? '' : loadError || lost ? 'Can’t reach Ken' : offline || reconnecting ? (everOnline.current ? 'Reconnecting…' : 'Waking Ken up…') : getting ? (getting.error ? `Couldn’t download ${brainLabel}` : `Getting ${brainLabel} ready${getting.progress ? ` · ${Math.round(getting.progress * 100)}%` : '…'}`) : '';
+  const kenRetry = restarting ? null : loadError ? load : lost ? () => location.reload() : getting?.error ? () => api('/api/setup', { json: { action: 'get-ready', backend: model.backend } }).then(setSetup).catch(() => {}) : null;
+  const homeChat = chats.find((c) => c.id === 'home');
+  const navCounts = { projects: front?.projects?.length || 0, tasks: front?.tasks?.open_count || 0 };
+  const navDots = { chat: at !== 'chat' && !!homeChat && homeChat.last_ts > (seenAt.home || 0), brain: chats.some((c) => c.id !== 'home' && c.last_ts > (seenAt[c.id] || 0)) };
+  const bare = !!page || (route.brain && pid === 'home');  // a page of Ken's own, not a chat: the plain bar on top
+  return html`<div class=${'shell with-chats' + (sideHidden && !route.library ? ' side-hidden' : '')}><${Safe} where="nav"><${SideNav} at=${at} counts=${navCounts} dots=${navDots} libraryOn=${libraryOn} libData=${libData} libShow=${route.libShow} onSettings=${()=>openSettings()} onReport=${()=>setReporting(true)}/><//><main class="main">${route.library ? html`<${Safe} where="library"><${LibraryPage} toast=${toast} show=${route.libShow} onChanged=${setLibData}/><//>` : html`${updateFailed && html`<div class="update-failed" role="alert">Ken couldn’t update itself to ${updateFailed.version}. <a href=${updateFailed.url} target="_blank" rel="noopener">Download the new version</a> and drag it into Applications over this one. Your chats and memory stay.</div>`}${updateReady && !updateFailed && html`<div class="update-ready" role="status">${restarting ? `Restarting into Ken ${updateReady}…` : html`Ken ${updateReady} is ready.<button class="btn primary" onClick=${()=>window.kenDesktop.installUpdate()}>Restart now</button>`}</div>`}${appsNote && !appsLater && html`<div class="apps-bar" role="status">${appsNote.upgrade ? 'Ken has moved to a new system for connecting your apps. Update once to keep them working: it takes a minute.' : `Reconnect ${appsNote.reconnect.length > 2 ? appsNote.reconnect.slice(0, 2).join(', ') + ' and more' : appsNote.reconnect.join(' and ')} so Ken can use ${appsNote.reconnect.length > 1 ? 'them' : 'it'} again.`}<button class="btn primary" onClick=${() => openSettings('apps')}>${appsNote.upgrade ? 'Update apps' : 'Reconnect'}</button><button class="text-action" onClick=${() => { try { localStorage.setItem('apps-bar-later', new Date().toDateString()); } catch {} setAppsNote(null); }}>Later</button></div>`}${bare ? html`<${Safe} where="header"><${PageTop} sideHidden=${sideHidden} onSide=${toggleSide} status=${kenStatus} onRetry=${kenRetry} onSettings=${()=>openSettings()}/><//>` : html`<${Safe} where="header"><${ChatHeader} sideHidden=${sideHidden} onSide=${toggleSide} homeName=${chats.find((c) => c.id === 'home')?.name} phone=${phoneLinked} onPhone=${() => openSettings('phone')} jobs=${pid === 'home' && today ? today.running.filter((r) => r.project === 'home') : []} onJobs=${() => { const r = today.running.find((x) => x.project === 'home'); if (r) setRunId(r.id); }} title=${pid !== 'home' && current ? current : null} homeName=${chats.find((c) => c.id === 'home')?.name} brain=${route.brain} onSettings=${()=>openSettings()} onReport=${()=>setReporting(true)} onProjectMenu=${pid !== 'home' ? (picked)=>projectMenu(typeof picked === 'string' ? picked : null,pid) : null} pid=${pid} connected=${brainConnected} awake=${awake} onAwake=${()=>api('/api/command',{json:{text:awake?'/decaf':'/coffee'}}).then((r)=>{setAwake(r.awake);toast(r.awake?'☕ Coffee’s on — lock your screen anytime; Ken keeps working.':'Decaf — this computer can sleep as usual.');}).catch((e)=>toast(e.message))} status=${kenStatus} onRetry=${kenRetry} onClear=${() => askClear()} clearing=${clearing} model=${model?.pid === pid ? withWarning(model, meta.usage) : null} changingBrain=${changingBrain || visibleChat?.busy} catalog=${modelCatalog} onRuntime=${changeRuntime}/><//>`}
     ${(() => { const low = (meta.usage?.lines || []).filter((l) => l.low && !(ownAI && /credit/i.test(l.label))); if (!low.length) return '';
       const more = addMoreUrl(meta.usage, low[0].label), plans = HOSTED ? '/account/plans' : meta.usage.manage_url || meta.account_url;
       return html`<div class="update-ready plan-low" role="status"><span>${meta.usage.note || `Running low: ${low.map((l) => `${l.label.startsWith('Ken ') ? l.label : l.label.toLowerCase()}, ${l.left} left`).join('; ')}.`}</span>
         ${more && html`<a class="btn primary sm" href=${more}>Add $10</a>`}${plans && html`<a class="text-action" href=${plans}>${more ? 'See plans' : 'See options'}</a>`}</div>`; })()}
-    <${Safe} where="main">${meta.off ? html`<${KenOff} toast=${toast}/>` : setup && setup.ask_ai ? html`<${FirstThink} usage=${meta.usage} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onConnected=${(r) => { accountConnected(r); load(); }} onCredits=${(r) => { setSetup(r); loadModel(); load(); }}/>` : setup && !setup.connected ? html`<${FirstConnect} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onDone=${accountConnected}/>` : setup && model && !brainConnected ? html`<div class="brain-connect"><p class="np-help">Choose Claude or ChatGPT at the top. You can connect both in Settings.</p><${Connect} key=${model.backend} backend=${model.backend} onDone=${accountConnected}/></div>` : route.brain ? html`<${About} key=${pid} page pid=${pid} onPreview=${setPreview} openRun=${setRunId}/>` : html`<${ChatPage} emoji=${current?.emoji} seenTs=${opened.current.ts} voiceSetup=${setup?.voice} key=${pid + ':' + (chat && chat.pid === pid ? chat.cleared_at || 0 : 0)} pid=${pid} chat=${visibleChat} data=${today} files=${library.filter((f) => f.project === pid)} stream=${stream[pid]} activity=${activity[pid]} voice=${meta.voice && (!setup || setup.voice.state === 'ready')} toast=${toast} onPreview=${setPreview} draft=${pid === 'home' ? draft : null} onDraftUsed=${() => setDraft(null)} openRun=${setRunId} projects=${projects} onSend=${send} onVoice=${sendVoice} choices=${choices} onChoice=${(text)=>{setChoices(null);command(text).catch((e)=>toast(e.message));}} loadError=${loadError} onReload=${load} onAIAccounts=${()=>openSettings('claude')} onConnect=${(backend)=>openSettings('connect-' + backend)} usage=${meta.usage} libraryOn=${libraryOn} onTalk=${pid === 'home' && talk?.available ? () => setTalking(true) : null}/>`}<//>`}
+    <${Safe} where="main">${meta.off ? html`<${KenOff} toast=${toast}/>` : setup && setup.ask_ai ? html`<${FirstThink} usage=${meta.usage} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onConnected=${(r) => { accountConnected(r); load(); }} onCredits=${(r) => { setSetup(r); loadModel(); load(); }}/>` : setup && !setup.connected ? html`<${FirstConnect} onPick=${(backend) => api('/api/chats/home/runtime', { method: 'PUT', json: { backend } }).then(loadModel).catch(() => {})} onDone=${accountConnected}/>` : page === 'home' ? html`<${Home} front=${front} onFront=${setFront} openRun=${setRunId}/>` : page === 'projects' ? (route.project ? html`<${ProjectPage} key=${route.project} id=${route.project} openRun=${setRunId}/>` : html`<${Projects} front=${front}/>`) : page === 'tasks' ? html`<${TasksPage} front=${front} onFront=${setFront} openRun=${setRunId}/>` : page === 'agents' ? html`<${ChatList} chats=${chats} seenAt=${seenAt} onAgentMenu=${(picked, id) => projectMenu(picked, id)} onNew=${()=>setNewProject(true)}/>` : setup && model && !brainConnected ? html`<div class="brain-connect"><p class="np-help">Choose Claude or ChatGPT at the top. You can connect both in Settings.</p><${Connect} key=${model.backend} backend=${model.backend} onDone=${accountConnected}/></div>` : route.brain ? html`<${About} key=${pid + ':' + (route.section || '')} page pid=${pid} start=${route.section} agents=${chats.filter((c) => c.id !== 'home')} libraryOn=${libraryOn} onPreview=${setPreview}/>` : html`<${ChatPage} emoji=${current?.emoji} seenTs=${opened.current.ts} voiceSetup=${setup?.voice} key=${pid + ':' + (chat && chat.pid === pid ? chat.cleared_at || 0 : 0)} pid=${pid} chat=${visibleChat} data=${today} files=${library.filter((f) => f.project === pid)} stream=${stream[pid]} activity=${activity[pid]} voice=${meta.voice && (!setup || setup.voice.state === 'ready')} toast=${toast} onPreview=${setPreview} draft=${pid === 'home' ? draft : null} onDraftUsed=${() => setDraft(null)} openRun=${setRunId} projects=${projects} onSend=${send} onVoice=${sendVoice} choices=${choices} onChoice=${(text)=>{setChoices(null);command(text).catch((e)=>toast(e.message));}} loadError=${loadError} onReload=${load} onAIAccounts=${()=>openSettings('claude')} onConnect=${(backend)=>openSettings('connect-' + backend)} usage=${meta.usage} libraryOn=${libraryOn} onTalk=${pid === 'home' && talk?.available ? () => setTalking(true) : null}/>`}<//>`}
+    ${(!route.pid || route.library) && html`<${TabBar} at=${at} dots=${navDots}/>`}
   </main>
     ${docFile && html`<${Safe} where="DocViewer"><${DocViewer} file=${docFile} onClose=${() => setDocFile(null)}/><//>`}
     ${runId && html`<${Safe} where="RunDrawer"><${RunDrawer} rid=${runId} projects=${projects} tick=${tick} onClose=${() => setRunId(null)} toast=${toast}/><//>`}
