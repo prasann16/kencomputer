@@ -1787,9 +1787,11 @@ function ModelPicker({ model, catalog, disabled, onChange }) {
       const label = backend === 'codex' ? (ais.length ? 'ChatGPT' : 'Codex') : 'Claude';
       const active = !model.credits && backend === model.backend;
       const listed = active ? model.choices : claudeOnCredits && backend === 'claude' ? [] : catalog[backend] || [];
-      const choices = [...new Set([...listed, ...(active && model.current ? [model.current] : [])])];
+      // Other providers' models ("deepseek/…") run on the Claude brain but have their own groups, below.
+      const choices = [...new Set([...listed, ...(active && model.current ? [model.current] : [])])].filter((id) => !id.includes('/'));
       return html`<optgroup label=${ais.length ? `Your ${label}` : label}><option value=${JSON.stringify([backend, ''])}>${label} · Default</option>${choices.map((id) => html`<option value=${JSON.stringify([backend, id])}>${modelName(id)}</option>`)}</optgroup>`;
     })}
+    ${(model.others || []).map((p) => html`<optgroup label=${p.name}>${p.models.map((m) => html`<option value=${JSON.stringify(['claude', m.id])}>${m.name}</option>`)}</optgroup>`)}
     ${ais.includes('credits') && html`<optgroup label="Ken AI credits"><option value=${CREDITS}>Ken AI credits${model.credits && model.until ? ` · until ${model.until}` : ''}</option></optgroup>`}
   </select>`;
   if (!model.warn) return select;
@@ -3801,7 +3803,7 @@ function App() {
   const visibleChat = chat && chat.pid === pid ? { ...chat, messages: [...chat.messages, ...outbox.filter((m) => m.project === pid && !chat.messages.some((saved) => saved.client_id === m.client_id))] } : null;
   // Claude Code or Codex being downloaded (the Mac app gets them when first needed), or a failed download.
   const getting = model && setup?.runtimes?.[model.backend], brainLabel = model?.backend === 'codex' ? 'ChatGPT' : 'Claude';
-  const brainConnected = !setup || (model && (setup.providers?.[model.backend]?.connected ?? setup.connected));
+  const brainConnected = !setup || (model && (!!model.other || (setup.providers?.[model.backend]?.connected ?? setup.connected)));
   const waiting = Object.values(setup?.runtimes || {}).some((x) => x.progress !== undefined) || visibleChat?.busy;
   useEffect(() => { if (!waiting) return; const t = setInterval(loadSetup, 1500); return () => clearInterval(t); }, [waiting]);
   const accountConnected = (r) => {setSetup(r);loadModel();loadModelCatalog();warm(pid);};

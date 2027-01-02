@@ -980,6 +980,10 @@ class WebApp:
     def _brain_connected(self, pid):
         if not self.setup:
             return True
+        if self.engine.provider(pid):  # on DeepSeek and the like: their key for it is the account
+            import providers
+            if providers.key(providers.find(self.engine.model_choice(pid))[0], self.engine.provider_keys()):
+                return True
         status = self.setup.status()
         return status.get("providers", {}).get(self.engine.backend(pid), status).get("connected", False)
 
