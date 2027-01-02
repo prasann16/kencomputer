@@ -3255,7 +3255,7 @@ function ProjectCard({ p }) {
     <span class="pc-top"><b>${p.name}</b>${t.last && html`<small class=${'pc-trend' + trendClass(t)}>${trendWord(t)}</small>`}</span>
     ${t.last ? html`<strong>${t.last.shown}</strong><span class="pc-label">${p.number.label}</span>` : html`<span class="pc-none">No reading yet</span>`}
     <${Spark} number=${p.number} trend=${t}/>
-    <span class="pc-note">${(t.last && t.last.note) || p.about || ' '}</span>
+    <span class="pc-note">${(t.last && t.last.note) || (p.about || '').replace(/^[-*•]\s+/, '') || ' '}</span>
   </a>`;
 }
 // Nothing here yet: one plain line on how a project starts, and the way to the chat.
@@ -3349,7 +3349,7 @@ function ProjectPage({ id, openRun }) {
     ${changed.length > 0 && html`<h2 class="front-label">What Ken changed</h2>
       <div class="front-card dated">${changed.map((r) => html`<div class="front-row" key=${r.date}><time>${readingDay(r.date)}</time><span><b>${r.note}</b></span></div>`)}</div>`}
     ${p.did?.length > 0 && html`<h2 class="front-label">What Ken did</h2>
-      <div class="front-card dated">${p.did.map((r) => html`<button class="front-row" key=${r.id} onClick=${() => openRun(r.id)}><time>${fileDay(r.ts)}</time><span><b>${r.title}</b>${['running', 'queued', 'paused', 'failed', 'stopped'].includes(r.status) && html`<small>${{ running: 'Working on it now', queued: 'Waiting to start', paused: 'Paused', failed: 'Did not finish', stopped: 'Stopped' }[r.status]}</small>`}</span></button>`)}</div>`}
+      <div class="front-card dated">${p.did.map((r) => html`<button class="front-row" key=${r.id} onClick=${() => openRun(r.id)}><time>${new Date(r.ts * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })}</time><span><b>${r.title}</b>${['running', 'queued', 'paused', 'failed', 'stopped'].includes(r.status) && html`<small>${{ running: 'Working on it now', queued: 'Waiting to start', paused: 'Paused', failed: 'Did not finish', stopped: 'Stopped' }[r.status]}</small>`}</span></button>`)}</div>`}
     <div class="brain-heading project-page-head"><h2 class="front-label">Its page</h2>${!p.cut && html`<button class="text-action" onClick=${() => setText(p.text)}>Edit</button>`}</div>
     <div class=${'about-context' + (long && !whole ? ' folded' : '')}>${p.text.trim() ? doc(p.text) : 'No page yet. Ken writes it when it next works on this.'}</div>
     ${long && html`<button class="text-action page-fold" aria-expanded=${whole} onClick=${() => setWhole(!whole)}>${whole ? 'Show less' : 'Show the whole page'}</button>`}
@@ -3580,7 +3580,7 @@ function App() {
       if (settingsLink()) api('/api/setup').then(setSetup).catch(() => {}); // Refresh Home's AI choice.
       else setRoute(parseHash());
     };
-    addEventListener('hashchange', onHash); settingsLink();
+    addEventListener('hashchange', onHash); if (!settingsLink()) setRoute(parseHash());  // the address may have moved while the page was starting
     if (window.kenDesktop) document.documentElement.dataset.desktop = window.kenDesktop.platform;
     loadMeta(); loadModel(); loadModelCatalog(); loadAwake();
     // In the cloud, Ken's computer stays awake while anything talks to it, and awake time counts against the plan:
