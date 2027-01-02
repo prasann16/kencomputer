@@ -21,8 +21,12 @@
   --muted: #55544f;
   --faint: #6e6d69;
   --disabled: #a3a29d;
-  --accent: #1c1b1a;
-  --accent-ink: #1c1b1a;
+  /* The accent: ONE colour, Ken's orange (from the icon), and the three shades made from it. Home, the tabs, the talk
+     bar and the call screen use only these, so another accent is this one block (or setting these four on :root). */
+  --accent: #e0672f;
+  --accent-ink: #b84a19;
+  --accent-soft: #fcefe6;
+  --on-accent: #fff;
   --primary: #1c1b1a;
   --primary-hover: #000;
   --primary-ink: #fff;
@@ -36,7 +40,8 @@
   --go-ink: #2f6b45;
   --ask-soft: #fdf4ec;
   --ask-ink: #6b3a12;
-  --danger: #aa3528;
+  --danger: #a61b29;
+  --danger-soft: #fbecee;
   --recording: #dc633d;
   --recording-soft: #fff0e9;
   --coffee: #b26b1f;
@@ -60,8 +65,10 @@
   --muted: #bcbcbc;
   --faint: #a0a0a0;
   --disabled: #777;
-  --accent: #dedede;
-  --accent-ink: #ededed;
+  --accent: #e0672f;
+  --accent-ink: #f59a66;
+  --accent-soft: #40291c;
+  --on-accent: #fff;
   --primary: #e5e5e5;
   --primary-hover: #fff;
   --primary-ink: #181818;
@@ -75,7 +82,8 @@
   --go-ink: #8dd5a7;
   --ask-soft: #3c2e20;
   --ask-ink: #e9bb82;
-  --danger: #f2988d;
+  --danger: #f58a93;
+  --danger-soft: #42242a;
   --recording: #f4a28b;
   --recording-soft: #422a24;
   --coffee: #dfad6d;
