@@ -211,3 +211,33 @@ def test_a_file_under_the_wrong_name_moves_nothing():
     with pytest.raises(SystemExit, match="names 1015"):
         engine_track.auto(beta, stable, now=hours(72))
     assert stable.files == {}
+
+
+# ---- Claude Code and Codex go to everyone with a version (runtimes.json)
+
+def test_a_push_to_everyone_takes_claude_code_and_codex_along():
+    beta, stable = beta_with(1020), Shelf()
+    beta.files["runtimes.json"] = json.dumps({"codex": {"version": "0.180.0"}, "claude": {"version": "0.2.205"}}).encode()
+    said = engine_track.everyone(beta, stable)
+    assert stable.files["runtimes.json"] == beta.files["runtimes.json"] and "claude 0.2.205, codex 0.180.0" in said
+    beta.files["runtimes.json"] = json.dumps({"codex": {"version": "0.181.0"}}).encode()
+    assert "codex 0.181.0" in engine_track.everyone(beta, stable)  # the same version again: only they move
+    assert "nothing was changed" in engine_track.everyone(beta, stable)
+
+
+def test_by_itself_they_wait_three_days_and_never_go_while_something_is_held():
+    beta, stable = Shelf(), Shelf()
+    lands(beta, 1020, 0)
+    beta.clock = hours(60)
+    beta.put("runtimes.json", b'{"codex": {"version": "0.180.0"}}')
+    engine_track.auto(beta, stable, now=hours(73))  # 1020 has had its three days; they have had 13 hours
+    assert named(stable) == 1020 and "runtimes.json" not in stable.files
+    lands(beta, 1021, 74)
+    engine_track.auto(beta, stable, now=hours(147))
+    assert named(stable) == 1021 and stable.files["runtimes.json"] == b'{"codex": {"version": "0.180.0"}}'
+    beta.clock = hours(148)
+    beta.put("runtimes.json", b'{"codex": {"version": "0.181.0"}}')
+    beta.put("hold.json", b'{"serial": 1021}')
+    lands(beta, 1022, 149)  # landed after the hold, so it goes by itself; they stay
+    engine_track.auto(beta, stable, now=hours(300))
+    assert named(stable) == 1022 and b"0.180.0" in stable.files["runtimes.json"]
