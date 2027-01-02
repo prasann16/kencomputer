@@ -28,6 +28,7 @@ from brains import AIUnavailable, Brain
 import cards
 import crash
 import joblogs
+import providers
 import todo
 import usage
 
@@ -297,6 +298,33 @@ def explain_failure(e: BaseException, brain: str) -> tuple[str, str]:
                                                               "invalid api key", "invalid x-api-key", "expired", "oauth"):
         return f"Your {name} connection stopped working.", "reconnect"
     if ai:
+        return f"{name} isn't answering just now.", "retry"
+    return "Something went wrong on Ken's side.", "retry"
+
+
+def explain_provider(e: BaseException, provider: dict) -> tuple[str, str]:
+    """explain_failure for a chat on another provider (DeepSeek and the like): it names that provider and their key
+    for it, never Claude or a plan of theirs that had nothing to do with it."""
+    name, where = provider["name"], f"{provider['keys'][0]} in Brain → Accounts & passwords"
+    text = str(e)
+    if isinstance(e, ValueError) and provider["keys"][0] in text:  # providers.env: the key is gone
+        return text, "retry"
+    low = text.lower()
+    status = e.status if isinstance(e, AIUnavailable) else None
+    codes = set(re.findall(r"\b([45]\d\d)\b", low))
+    has = lambda *words: any(w in low for w in words)
+    if isinstance(e, NoAnswer):
+        return f"{name} didn't answer, so I stopped waiting.", "retry"
+    if status == 402 or "402" in codes or has("insufficient balance", "credit balance", "billing", "out of credit", "quota"):
+        return f"Your {name} account is out of credit. Top it up there, or pick another model at the top.", "retry"
+    if status in (401, 403) or codes & {"401", "403"} or has("unauthorized", "authentication", "invalid api key",
+                                                              "invalid x-api-key", "not logged in", "/login"):
+        return f"{name} refused your key. Check {where}.", "retry"
+    if has("model") and has("not supported", "not found", "does not exist", "not available", "not exist"):
+        return f"{name} doesn't offer that model any more. Pick another model at the top.", "retry"
+    if status == 429 or "429" in codes or has("rate limit", "rate_limit", "too many requests"):
+        return f"{name} is limiting how fast you can use it just now. Try again in a moment.", "retry"
+    if isinstance(e, AIUnavailable) or codes or has(*AI_WORDS):
         return f"{name} isn't answering just now.", "retry"
     return "Something went wrong on Ken's side.", "retry"
 
@@ -595,7 +623,7 @@ def safe_filename(name: str) -> str:
 # What Ken keeps in an agent's folder to run it, as against the files it made: removing an agent deletes these.
 AGENT_BOOKKEEPING = {"agent.json", "project.json", "CONTEXT.md", "jobs.json", "tools.json", "autonomy.json", "memory"}
 # Its settings in app.db's kv, each "<prefix>:<agent id>".
-AGENT_KV = ("backend", "brain", "session", "session:codex", "thread", "primer", "rolled", "jobs:said", "onboarding:said", "voice:said")
+AGENT_KV = ("backend", "brain", "provider", "session", "session:codex", "thread", "primer", "rolled", "jobs:said", "onboarding:said", "voice:said")
 REMOVED_CHATS = "Removed chats"  # in Ken's own Files: a removed agent's files, when their Library isn't on
 
 
@@ -1652,10 +1680,20 @@ class Engine:
         except OSError as e:
             log.warning("couldn't share Ken's skills with Codex in %s: %s", cwd, e)
 
+    @staticmethod
+    def _stat(f: Path) -> float:
+        try:
+            return f.stat().st_mtime
+        except OSError:
+            return 0.0
+
     def _tools_stamp(self, pid: str) -> tuple:
         """Changes when its tools, keys or skills do, so an open chat reopens with them."""
         # The apps server too (hosted Ken: bot.use_apps_server moves it without a restart).
         out = [self.backend(pid), os.environ.get("KEN_APPS_MCP_URL", "")]
+        if self.backend(pid) == "claude":
+            # Whose AI its model runs at, and their keys for those: set as Claude Code starts, so it reopens with them.
+            out += [self.provider(pid), self._stat(self.keys_dir(HOME) / "keys.json")]
         others = [d for dirs in self.other_skills.values() for d in dirs]
         for f in (self._tools_file(pid), self.keys_dir(pid) / "keys.json", self.keys_dir(pid) / "files", self.home / "skills",
                   self.home / "skills-off.json", *others):
@@ -2087,9 +2125,12 @@ class Engine:
     def held_dir(self) -> Path:
         return self.home / "held"
 
-    def _session_env(self, pid: str, job: bool = False) -> dict:
-        """What a chat's AI session runs with: its keys, and which chat it is (so `ken --library show` lands there)."""
+    def _session_env(self, pid: str, job: bool = False, model=None) -> dict:
+        """What a chat's AI session runs with: its keys, and which chat it is (so `ken --library show` lands there).
+        `model`: a job's own model, when it isn't the chat's."""
         env = {**self._key_values(pid), "KEN_CHAT": pid}
+        if pid != HOME and (providers.of(model()) if model else self.provider(pid)):
+            env = {**self.provider_keys(), **env}  # an agent on DeepSeek and the like uses the key saved in Ken's Brain
         if not job:
             env |= {"KEN_HOLD_AFTER": str(self.HOLD_AFTER_S), "KEN_HELD_DIR": str(self.held_dir)}
         return env
@@ -2133,6 +2174,47 @@ class Engine:
         code.unlink(missing_ok=True)
         out.unlink(missing_ok=True)
 
+    def provider(self, pid: str) -> str:
+        """Which other provider (providers.py) this chat's model runs at: its id, or "" on Claude's or ChatGPT's own,
+        and on Ken AI credits, where Ken picks the model."""
+        if self.backend(pid) != "claude" or (self.credits_model and self.credits_model("claude")):
+            return ""
+        return providers.of(self.model_choice(pid))
+
+    def _provider_key_changed(self, pid: str, name: str) -> None:
+        """A provider's key was saved or removed in Ken's Brain: open model menus show or drop its models at once."""
+        if pid != HOME or not any(name in p["keys"] for p in providers.providers()):
+            return
+        found = providers.find(self.model_choice(HOME)) if self.provider(HOME) else None
+        if found and not providers.key(found[0], self.provider_keys()):
+            (self.home / "model").write_text("\n")  # its key is gone: Ken's chat goes back to Claude's default
+        self.broadcast("chat.runtime", pid, backend=self.backend(pid))
+
+    def provider_keys(self) -> dict:
+        """Their keys for other AI providers (providers.py), as saved in Ken's Brain, Accounts & passwords; a key set
+        where Ken was started (a terminal install's .env) counts too."""
+        saved, names = self._key_values(HOME), {k for p in providers.providers() for k in p["keys"]}
+        return {k: v for k in names if (v := saved.get(k) or os.environ.get(k, ""))}
+
+    def _moved_provider(self, pid: str) -> None:
+        """A chat whose model moved to another provider (Claude to DeepSeek, or back) since its last turn: it carries
+        on in a fresh Claude Code session that is given the last few messages (_primer). One provider's session is
+        never handed to another: each signs its own thinking, and refuses the other's."""
+        if self.backend(pid) != "claude":
+            return
+        now, before = self.provider(pid), self.kv_get(f"provider:{pid}") or ""
+        if now == before:
+            return
+        self.kv_set(f"provider:{pid}", now)
+        had = self.kv_get(f"session:{pid}")
+        self.db.execute("DELETE FROM kv WHERE k=?", (f"session:{pid}",))
+        old = self.chats.pop(pid, None)
+        if old is not None:
+            self._bg.append(asyncio.create_task(old.close()))
+        if had or old is not None:
+            self.kv_set(f"primer:{pid}", "1")
+            log.info("chat %s moves to %s: a fresh session", pid, now or "Claude")
+
     def _key_values(self, pid: str) -> dict:
         try:
             data = json.loads((self.keys_dir(pid) / "keys.json").read_text())
@@ -2171,6 +2253,7 @@ class Engine:
         d = self._private_dir(self.keys_dir(pid))
         self._write_private(d / "keys.json", json.dumps(values, indent=1).encode())
         self.emit("project.updated", project=pid)
+        self._provider_key_changed(pid, name)
         return self.list_keys(pid)
 
     def set_key_file(self, pid: str, filename: str, data: bytes) -> list[dict]:
@@ -2195,6 +2278,7 @@ class Engine:
             f.unlink()
             os.utime(f.parent)
         self.emit("project.updated", project=pid)
+        self._provider_key_changed(pid, name)
         return self.list_keys(pid)
 
     def mask(self, pid: str, text: str) -> str:
@@ -2367,6 +2451,13 @@ class Engine:
         usable = self.usable_brains() if self.usable_brains else list(self.brains)
         out = {"backend": backend, "current": current, "choices": choices,
                "providers": [b for b in self.brains if b in usable] or [backend], "credits": bool(credits)}
+        if not credits and not (self.credits_model and self.credits_model("claude")) and (
+                others := providers.menu(self.provider_keys())):
+            # Other providers they saved a key for, each its own group in the menu: picking one is the Claude brain
+            # with that model. "other": this chat is on one now (so it needs no Claude account to answer).
+            out["others"] = others
+            if self.provider(pid):
+                out["other"] = self.provider(pid)
         if warn := self.ai_warning(pid):
             out["warn"] = warn
         self._warned[pid] = warn
@@ -2751,6 +2842,7 @@ class Engine:
                 body = ("(They chose Send now for this message: your previous reply was stopped part-way so you'd read "
                         "this at once. What you had already done stands. Deal with this first. Then say in a line what "
                         "was left unfinished, and carry on with it unless this message replaces it.)\n" + body)
+            self._moved_provider(pid)
             body = f"{await self.state(pid, via)}\n{self._primer(pid, skip_last=log_user)}{body}"
             if await browser_switched():
                 return False
@@ -3522,7 +3614,7 @@ class Engine:
             if run["status"] not in ("queued", "running"):
                 return  # it had already finished; only what came after went wrong
             pid = run["project"]
-            reason = self.explain(e, pid)[0]
+            reason = self.explain(e, pid, model=run.get("model") or None)[0]
             self._set_run(rid, status="failed", finished=time.time(), summary=f"Failed: {reason}", activity="")
             if isinstance(e, _BrowserChanged):
                 self.job_logs.save_state(rid, {**self.job_logs.state(rid), "status": "failed", "resume_at": None,
@@ -3608,7 +3700,7 @@ class Engine:
                 system=lambda: self.system(pid) + note,
                 model_fn=model,
                 mcp_fn=self._session_tools(pid, job=True),
-                env_fn=lambda: self._session_env(pid, job=True),
+                env_fn=lambda: self._session_env(pid, job=True, model=model),
             )
             session = new()
             session.on_step, record.session = record.on_step, session
@@ -3663,7 +3755,7 @@ class Engine:
                     reason = e.why
                     summary = e.why + (f" Last thing it said: {last.strip()[:1500]}" if last.strip() else "")
                 else:
-                    reason = self.explain(e, pid)[0]
+                    reason = self.explain(e, pid, model=model())[0]
                     summary = f"Failed: {reason}"
                     if joblogs.is_limit(str(e)) or "plan's limit" in reason:
                         limit = str(e) or reason
@@ -4022,7 +4114,7 @@ class Engine:
             return "claude"
         return "codex" if self.usable_brains and "codex" in self.usable_brains() else ""
 
-    def explain(self, e: BaseException, pid: str, via: str | None = None) -> tuple[str, str]:
+    def explain(self, e: BaseException, pid: str, via: str | None = None, model: str | None = None) -> tuple[str, str]:
         """explain_failure, plus what Ken already knows: when their own plan is at its limit right now, that's the reason
         (Claude's usage readings say so even when the error itself only says it failed), with when it opens again.
         `via`: on Telegram there's no Settings, so it says where Settings is (the site)."""
@@ -4032,6 +4124,12 @@ class Engine:
 
         if isinstance(e, _BrowserChanged):
             return "Your browser changed, so I stopped. Try again to use the new browser.", "retry"
+        # What failed is the AI that was asked: a job's own model (`model`) when it has one, else the chat's. A job
+        # on DeepSeek in a Claude chat never blames their Claude account, and the other way round.
+        if model is None:
+            model = self.model_choice(pid) if self.provider(pid) else ""
+        if self.backend(pid) == "claude" and (found := providers.find(model)):
+            return explain_provider(e, found[0])
         msg, action = explain_failure(e, self.backend(pid))
         on_credits = self.backend(pid) == "claude" and included_ai_in_use()
         if action == "credits" and (own := self._own_brain()):
