@@ -1495,8 +1495,9 @@ class Engine:
             "When it finishes, its report comes back to you as a message; tell them the result "
             "then. As many run at once as this computer's memory has room for, and the rest wait their turn. A job runs as long as it keeps getting somewhere: it is stopped only when it stalls, goes in circles or uses up its budget. Running jobs are "
             f'listed in the line at the top of each message, with how long each has run and its latest steps; to stop one, write {{"type": "stop", "run": "<id>"}} there '
-            f'too; to correct or add to one while it works, {{"type": "tell", "run": "<id>", "text": "..."}}: it reads the note at once and '
-            f"carries on (if the job has already ended, {self.requests_dir}/rejected/<your file's name>.error.txt says so). A job's id is also written, a second or two after you ask for it, to {self.requests_dir}/started/<your file's name>. Quick things, and anything that needs their answers along the way, you do yourself, here.\n"
+            f'too; to correct or add to one while it works (a detail they thought of later, a change of direction), write {{"type": "tell", "run": "<id>", "text": "..."}}: '
+            "the job reads the note at its next step and carries on, nothing is stopped or lost. Never stop and restart a job just to change or add "
+            "something: tell it. A job still waiting to start gets the note in its brief; if the job has already ended you are told here, so the note is never lost silently. A job's id is also written, a second or two after you ask for it, to {self.requests_dir}/started/<your file's name>. Quick things, and anything that needs their answers along the way, you do yourself, here.\n"
             f"JOB LOGS: every background job and scheduled job keeps a full log of what it did at {self.job_logs.root}/<id>.log "
             "(a scheduled job's id is job-<name>-<date>-<time>), with its last known state in <id>.state.json and its own notes "
             "in <id>.progress.md. Asked what happened in a job, read its log instead of guessing. A job stopped by a usage "
@@ -3386,7 +3387,11 @@ class Engine:
             self.resume_run(str(req.get("run", "")), by="Ken")
             return
         if kind == "tell":
-            self.tell_run(str(req.get("run", "")), str(req.get("text", "")))
+            try:
+                self.tell_run(str(req.get("run", "")), str(req.get("text", "")))
+            except ValueError as e:  # the note reached nobody: the chat hears, so they are never left thinking it did
+                self._bg.append(asyncio.create_task(self._tell_refused(str(req.get("run", "")), str(req.get("text", "")), str(e))))
+                raise
             return
         if kind == "message":  # Ken passing something on: it lands in the agent's chat, and a line here opens it
             aid = self.find_agent(str(req.get("agent", "")))
@@ -4105,7 +4110,7 @@ class Engine:
     def tell_run(self, rid: str, text: str) -> None:
         """Give a background job a note from the chat that started it. A job still waiting gets it in its brief, and
         so does one paused at a usage limit: it starts again with the note. A running one reads it at once, in the
-        turn it's working on, and carries on; when its AI can't take a message mid-turn, it reads it as soon as that
+        turn it's working on (at its next step: nothing is cut short), and carries on; when its AI can't take a message mid-turn, it reads it as soon as that
         turn ends, before the job counts as finished. Raises ValueError, in words Ken can act on, when the note can't
         reach the job."""
         text = text.strip()[:TELL_CHARS]
@@ -4140,7 +4145,7 @@ class Engine:
             self._bg.append(asyncio.create_task(self._pass_notes(rid)))
 
     async def _pass_notes(self, rid: str) -> None:
-        """Put the notes waiting for a running job into the turn it's working on, and have it read them now. Notes
+        """Put the notes waiting for a running job into the turn it's working on, the harness's own way. Notes
         that can't join (no turn under way, or an AI that takes nothing mid-turn) stay waiting: the job reads them
         when its turn ends. A note is only dropped from the waiting list once the AI has it, so the worst case is a
         note read twice, never one lost."""
@@ -4154,13 +4159,33 @@ class Engine:
         except Exception as e:
             log.warning("note to run %s couldn't join its turn: %s", rid, e)
             return
-        for n in batch:
+        for n in batch:  # with the AI now: it reads them at its next step. The step under way is never cut short
             if n in notes:
                 notes.remove(n)
+
+    async def _tell_refused(self, rid: str, text: str, why: str) -> None:
+        """A note that couldn't reach its job comes back to the chat that job belongs to, so Ken says so and does
+        something about it. When that turn fails or says nothing, a plain line still reaches them."""
         try:
-            await session.read_now()  # Claude Code reads a waiting message at its next step: make that now
+            pid = self._run_row(rid)["project"]
+        except KeyError:
+            pid = HOME
+        heard: list[str] = []
+
+        async def listener(t: str) -> None:
+            heard.append(t)
+
+        ok = False
+        try:
+            ok = await self.send_message(pid, "", log_user=False, via="background", listener=listener, prompt=(
+                f"(The note you sent to a background job did not reach it: {why}. The note was:\n{text.strip()[:TELL_CHARS]}\n\n"
+                "Tell them in a line that it didn't get through, and what you'll do about it.)"))
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
-            log.warning("run %s didn't read its note at once: %s", rid, e)
+            log.warning("saying a note to run %s was refused failed: %s", rid, e)
+        if not (ok and heard):
+            self.log_message(pid, "ken", f"That note didn't reach the background job: {why}.", via="background")
 
     async def stop_run(self, rid: str, by: str = "") -> None:
         run = self._run_row(rid)
