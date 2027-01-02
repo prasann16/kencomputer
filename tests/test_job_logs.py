@@ -459,8 +459,15 @@ async def test_a_paused_job_of_a_project_is_told_its_project_again_when_it_resum
 
 # ---- they switch AI accounts: a limit belongs to the account that hit it
 
-async def test_a_job_that_hits_the_old_accounts_limit_after_a_switch_carries_on_with_no_pause(engine, monkeypatch):
+@pytest.fixture
+def signed_in(monkeypatch):
+    """Ken on one Claude sign-in and nothing else (no key, no Ken AI credits left behind by another test)."""
+    for name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "first-login")
+
+
+async def test_a_job_that_hits_the_old_accounts_limit_after_a_switch_carries_on_with_no_pause(engine, monkeypatch, signed_in):
 
     async def work(session, on_text):
         await on_text("Reading the code")
@@ -480,8 +487,7 @@ async def test_a_job_that_hits_the_old_accounts_limit_after_a_switch_carries_on_
     assert "first-login" not in text and "second-login" not in text
 
 
-async def test_a_limit_on_the_account_still_in_use_pauses_as_before(engine, monkeypatch):
-    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "first-login")
+async def test_a_limit_on_the_account_still_in_use_pauses_as_before(engine, monkeypatch, signed_in):
     limited(monkeypatch, times=1)
     run = engine.start_run(HOME, "Build it", "the brief", source="ken")
     await all_done(engine)
@@ -489,8 +495,7 @@ async def test_a_limit_on_the_account_still_in_use_pauses_as_before(engine, monk
     assert engine.messages(HOME)[-1]["text"].startswith("⏸")
 
 
-async def test_a_paused_job_starts_again_when_they_switch_accounts(engine, monkeypatch):
-    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "first-login")
+async def test_a_paused_job_starts_again_when_they_switch_accounts(engine, monkeypatch, signed_in):
     limited(monkeypatch, times=1)
     monkeypatch.setattr(engine_mod, "PAUSE_CHECK", 0.02)
     run = engine.start_run(HOME, "Build it", "the brief", source="ken")
@@ -544,10 +549,9 @@ def test_the_account_fingerprint_follows_the_login_and_never_shows_it(tmp_path, 
     assert onboarding.account("codex") != codex
 
 
-def test_usage_readings_of_the_old_account_are_dropped_after_a_switch(tmp_path, monkeypatch):
+def test_usage_readings_of_the_old_account_are_dropped_after_a_switch(tmp_path, monkeypatch, signed_in):
     from usage import Usage
 
-    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "first-login")
     u = Usage(tmp_path)
     u.record({"status": "rejected", "resetsAt": time.time() + 3600, "rateLimitType": "five_hour"})
     assert u.resets("claude") and u.reset_at("claude")
