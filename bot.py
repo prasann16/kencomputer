@@ -757,6 +757,33 @@ def tidy_outbox(home_cwd: Path | None = None) -> dict:
     return out
 
 
+NOTE_SUFFIXES = {".md", ".markdown", ".txt"}
+NOTE_MAX = 3500  # characters: a note this short reads in one Telegram message (4,096 at most, with room for the name)
+
+
+def short_note(path: Path, size: int) -> str | None:
+    """A short Markdown or text note put in the outbox is read on the phone as a message, not opened as a file: a
+    report sent as a .md document is one tap away and never read. None when it is a file to send as a file (another
+    kind, too long, or not plain text)."""
+    if path.suffix.lower() not in NOTE_SUFFIXES or size > NOTE_MAX * 4:
+        return None
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text if text and len(text) <= NOTE_MAX else None
+
+
+async def send_note(bot, chat_id: int, name: str, text: str, quiet: bool = False) -> None:
+    """The note's words as a message, under its name, the way Ken's replies go (no paths, no tables)."""
+    body = f"📄 **{name}**\n\n{for_telegram(text)}"
+    for chunk in split_chunks(body):
+        try:
+            await bot.send_message(chat_id, md_to_html(chunk), parse_mode=ParseMode.HTML, disable_notification=quiet)
+        except BadRequest:
+            await bot.send_message(chat_id, chunk, disable_notification=quiet)
+
+
 async def flush_outbox(bot, chat_id: int, quiet: bool = False) -> None:
     """Anything the assistant drops in ~/.ken/outbox is delivered to the chat (`quiet`: no buzz)."""
     try:
@@ -790,6 +817,12 @@ async def flush_outbox(bot, chat_id: int, quiet: bool = False) -> None:
                         chat_id, f"📁 {path.name} is too big for Telegram ({size // (1024 * 1024)} MB). {download_where(path)}",
                         disable_notification=quiet,
                     )
+                    continue
+                text = short_note(path, size)
+                if text is not None:
+                    await send_note(bot, chat_id, path.name, text, quiet)
+                    log_history("assistant", f"[sent note as text: {path.name}]")
+                    path.unlink(missing_ok=True)
                     continue
                 with open(path, "rb") as fh:
                     if path.suffix.lower() in PHOTO_SUFFIXES:
