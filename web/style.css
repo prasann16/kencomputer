@@ -35,7 +35,7 @@
 .chat-row-top b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chat-row-top small { margin-left: auto; color: var(--faint); font-size: var(--text-xs); white-space: nowrap; }
 .chat-row-last { overflow: hidden; min-height: 1.3em; color: var(--muted); font-size: var(--text-sm); white-space: nowrap; text-overflow: ellipsis; }
-.chat-unread { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: var(--recording); }
+.chat-unread { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: var(--accent); }
 .chat-list-foot { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; padding: var(--s2) var(--s3) var(--s3); }
 .chat-top { position: relative; z-index: 10; display: flex; align-items: center; gap: var(--s2); flex-shrink: 0; height: 68px; padding: 0 var(--s4) 0 var(--s5); -webkit-app-region: drag; }
 .chat-top > * { -webkit-app-region: no-drag; }
@@ -100,7 +100,7 @@ a.clear-button { text-decoration: none; }
 .ken-status .text-action { font-size: var(--text-sm); }
 @keyframes ken-breathe { 50% { opacity: .35; } }
 .jobs-pill { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: none; font: inherit; font-size: var(--text-sm); }
-.jobs-pill i { background: var(--go); }
+.jobs-pill i { background: var(--accent); }
 .jobs-pill:hover { color: var(--ink); }
 /* The Mac's coffee: keeps the computer awake. */
 .coffee { display: grid; place-items: center; width: 38px; height: 38px; padding: 0; border: 0; border-radius: var(--r-pill); background: none; color: var(--faint); transition: color .2s, background .2s; }
@@ -205,7 +205,7 @@ a.clear-button { text-decoration: none; }
 .run .title { font-size: var(--text-md); font-weight: 600; }
 .run-text { flex: 1; min-width: 0; }
 .run-step { margin-top: 2px; font-size: var(--text-sm); color: var(--faint); animation: step-in .6s ease-out; }
-.run-dot { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: var(--go); animation: breathe 3s ease-in-out infinite; }
+.run-dot { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: var(--accent); animation: breathe 3s ease-in-out infinite; }
 .run-actions { display: flex; flex-shrink: 0; gap: var(--s4); }
 .run-actions .text-action { font-size: var(--text-ui); }
 @keyframes breathe { 0%, 100% { opacity: .25; transform: scale(.85); } 50% { opacity: .9; transform: scale(1); } }
@@ -1159,14 +1159,14 @@ button.now-row:hover { background: var(--hover); }
 .nc-now small { color: var(--faint); font-size: var(--text-ui); }
 .nc-now .nc-chip { padding: 5px 12px; border-radius: var(--r-pill); background: var(--hover); color: var(--muted); font-weight: 600; }
 .number-card.is-good .nc-chip { background: var(--go-soft); color: var(--go-ink); }
-.number-card.is-bad .nc-chip { background: var(--danger-soft); color: var(--danger); }
+.number-card.is-bad .nc-chip { background: var(--down-soft); color: var(--down-ink); }
 .nc-chart { display: block; width: 100%; height: 150px; margin-top: var(--s4); border-bottom: 1px solid var(--line-strong); }
 .nc-line { fill: none; stroke: var(--faint); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .nc-area { fill: var(--faint); opacity: .08; }
 .number-card.is-good .nc-line { stroke: var(--go); }
 .number-card.is-good .nc-area { fill: var(--go); opacity: .12; }
-.number-card.is-bad .nc-line { stroke: var(--danger); }
-.number-card.is-bad .nc-area { fill: var(--danger); opacity: .1; }
+.number-card.is-bad .nc-line { stroke: var(--down); }
+.number-card.is-bad .nc-area { fill: var(--down); opacity: .1; }
 .nc-days { display: flex; justify-content: space-between; margin-top: var(--s2); color: var(--faint); font-size: var(--text-xs); }
 .number-card.none p { margin: var(--s2) 0 0; color: var(--muted); line-height: 1.5; }
 .number-card.none a { color: inherit; }
