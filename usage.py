@@ -5,6 +5,9 @@ Claude Code reports the plan's usage windows (5 hour, weekly) as rate limit even
 change; Codex reports the ChatGPT plan's after each turn. Ken keeps the latest reading of each window
 in usage.json. When a window gets near its limit, Ken says so once, with when it resets, so running
 out never comes as a surprise.
+
+With more than one Claude account (accounts.py) each account's readings are kept apart: the first account's
+under "claude" as always, an added one's under "claude@<id>". "The Claude plan" then means the account in use.
 """
 
 from __future__ import annotations
@@ -312,6 +315,9 @@ class Usage:
         self.path = Path(home) / "usage.json"
         self.say = say  # one message to them, in the app and on the phone
         self.jobs = jobs  # Ken's background jobs running now, by name
+        self.account: Callable[[], str] | None = None  # the Claude account in use (accounts.py)
+        self.several: Callable[[], bool] = lambda: False  # more than one Claude account signed in
+        self.account_label: Callable[[str], str] = lambda aid: aid
         self._low_since: float | None = None  # when memory went critical, while it is
         self.disk_full = False  # the disk is past DISK_STOP: no scheduled jobs until there's room
 
@@ -327,30 +333,60 @@ class Usage:
         tmp.write_text(json.dumps(state))
         tmp.replace(self.path)
 
-    def record(self, raw: dict, now: float | None = None) -> None:
-        """A Claude rate limit event from any session."""
-        self._keep("claude", readings_from(raw, now), now)
+    def _key(self, plan: str, account: str | None = None) -> str:
+        """Where a plan's readings are kept: Claude's are per account once there are several (the first one's stay
+        under "claude", so one account is exactly as before)."""
+        if plan != "claude":
+            return plan
+        if account is None and self.account is not None:
+            try:
+                account = self.account()
+            except Exception:
+                account = None
+        return "claude" if not account or account == "main" else f"claude@{account}"
+
+    def record(self, raw: dict, now: float | None = None, account: str | None = None) -> None:
+        """A Claude rate limit event from any session; `account`: the one that session runs on, with several."""
+        self._keep("claude", readings_from(raw, now), now, account or "main")
+
+    def record_windows(self, account: str, windows: dict[str, dict], now: float | None = None) -> None:
+        """An account's limits as Claude just gave them when asked (accounts.probe), kept like any reading."""
+        self._keep("claude", windows, now, account or "main")
+
+    def read_at(self, account: str) -> float:
+        """When this Claude account's limits were last read (0: never)."""
+        return max((w.get("at") or 0 for w in self.load().get(self._key("claude", account or "main"), {}).values()), default=0)
+
+    def forget(self, account: str) -> None:
+        """An account was removed: its readings go too."""
+        state, key = self.load(), self._key("claude", account)
+        if key != "claude" and state.pop(key, None) is not None:
+            state["said"] = {k: v for k, v in state.get("said", {}).items() if not k.startswith(key + ":")}
+            self.save(state)
 
     def record_codex(self, snapshot: dict, now: float | None = None) -> None:
         """Codex's reading of the ChatGPT plan, after a turn or for /usage."""
         self._keep("codex", codex_readings(snapshot, now), now)
 
-    def _keep(self, plan: str, readings: dict[str, dict], now: float | None) -> None:
+    def _keep(self, plan: str, readings: dict[str, dict], now: float | None, account: str | None = None) -> None:
         """Keep each window's newest reading, and give the heads-up once per window near its limit."""
         now = time.time() if now is None else now
         try:
-            state = self.load()
-            windows, said = state.setdefault(plan, {}), state.setdefault("said", {})
+            state, key = self.load(), self._key(plan, account)
+            windows, said = state.setdefault(key, {}), state.setdefault("said", {})
+            # With several accounts the heads-up names the one it is about.
+            whose = f'“{self.account_label(account)}” Claude account' if plan == "claude" and account and self.several() \
+                else f"{PLAN_NAMES[plan]} plan"
             for name, w in readings.items():
                 old = windows.get(name, {})
                 if w.get("status") is None and old.get("resets_at") == w.get("resets_at"):
                     w["status"] = old.get("status")  # the status only comes with the window it's about
                 windows[name] = w = {k: v for k, v in w.items() if v is not None}
-                if near_limit(w, now) and said.get(f"{plan}:{name}") != w.get("resets_at"):
-                    said[f"{plan}:{name}"] = w.get("resets_at")
+                if near_limit(w, now) and said.get(f"{key}:{name}") != w.get("resets_at"):
+                    said[f"{key}:{name}"] = w.get("resets_at")
                     used = f"{w['pct']:.0f}%" if w.get("pct") is not None else "nearly all"
                     window = window_name(name)
-                    self.say(f"Heads-up: you've used {used} of your {PLAN_NAMES[plan]} plan's {window} limit. "
+                    self.say(f"Heads-up: you've used {used} of your {whose}'s {window} limit. "
                              f"It resets {when(w.get('resets_at'), now)}.")
             self.save(state)
         except Exception as e:
@@ -360,26 +396,31 @@ class Usage:
         """Settings → AI: each plan's current windows (label, % used, reset time), from the readings that came
         with replies. Nothing is asked of Claude or ChatGPT for this."""
         now = time.time() if now is None else now
-        state, out = self.load(), {}
-        for plan in PLAN_NAMES:
-            windows = state.get(plan, {})
-            order = sorted(windows, key=lambda k: list(WINDOW_NAMES).index(k) if k in WINDOW_NAMES else 99)
-            out[plan] = [{"label": window_name(n).capitalize(), "pct": w.get("pct"), "resets_at": w.get("resets_at"),
-                          "reset": when(w.get("resets_at"), now), "near": near_limit(w, now)}
-                         for n in order if (w := windows[n]) and not (w.get("resets_at") and w["resets_at"] <= now)]
-        return out
+        state = self.load()
+        return {plan: self._rows(state.get(self._key(plan), {}), now) for plan in PLAN_NAMES}
+
+    def account_limits(self, account: str, now: float | None = None) -> list[dict]:
+        """One Claude account's windows, as `limits` gives the plan's: each account's row in Settings → AI."""
+        return self._rows(self.load().get(self._key("claude", account or "main"), {}), time.time() if now is None else now)
+
+    @staticmethod
+    def _rows(windows: dict, now: float) -> list[dict]:
+        order = sorted(windows, key=lambda k: list(WINDOW_NAMES).index(k) if k in WINDOW_NAMES else 99)
+        return [{"label": window_name(n).capitalize(), "pct": w.get("pct"), "resets_at": w.get("resets_at"),
+                 "reset": when(w.get("resets_at"), now), "near": near_limit(w, now)}
+                for n in order if (w := windows[n]) and not (w.get("resets_at") and w["resets_at"] <= now)]
 
     def resets(self, plan: str, now: float | None = None) -> str:
         """When a plan that hit its limit opens again: the latest reset among the windows at their limit."""
         now = time.time() if now is None else now
-        full = [w["resets_at"] for w in self.load().get(plan, {}).values() if w.get("resets_at") and w["resets_at"] > now
+        full = [w["resets_at"] for w in self.load().get(self._key(plan), {}).values() if w.get("resets_at") and w["resets_at"] > now
                 and (w.get("status") == "rejected" or (w.get("pct") or 0) >= 100)]
         return when(max(full), now) if full else ""
 
     def reset_at(self, plan: str, now: float | None = None) -> float | None:
         """resets, as epoch seconds (None when no window of the plan is at its limit): when a paused job may resume."""
         now = time.time() if now is None else now
-        full = [w["resets_at"] for w in self.load().get(plan, {}).values() if w.get("resets_at") and w["resets_at"] > now
+        full = [w["resets_at"] for w in self.load().get(self._key(plan), {}).values() if w.get("resets_at") and w["resets_at"] > now
                 and (w.get("status") == "rejected" or (w.get("pct") or 0) >= 100)]
         return max(full) if full else None
 
@@ -387,7 +428,7 @@ class Usage:
         """/usage: each window's meter and when it resets, then this computer's memory."""
         now = time.time() if now is None else now
         plan = PLAN_NAMES.get(backend, backend)
-        windows = self.load().get(backend, {})
+        windows = self.load().get(self._key(backend), {})
         lines = [f"Your {plan} plan:"]
         if not windows:
             lines.append(f"No reading yet. {plan} reports it as you chat, so ask again after a reply.")

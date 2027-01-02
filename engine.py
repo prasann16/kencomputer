@@ -24,6 +24,7 @@ import uuid
 from pathlib import Path
 from typing import Awaitable, Callable
 
+import accounts
 from brains import AIUnavailable, Brain
 import cards
 import crash
@@ -247,6 +248,10 @@ def _span(seconds: float) -> str:
 
 def _tokens(n: float) -> str:
     return f"{n / 1e6:g} million" if n >= 1e6 else f"{n:,.0f}"
+
+
+class _LimitSaid(Exception):
+    """The AI's whole answer was its usage-limit message (only looked for with several accounts)."""
 
 
 class _Switched(Exception):
@@ -753,6 +758,7 @@ class Engine:
         self.brain = brain
         self.brains = brains or {brain.name: brain}
         self.model_choices = None  # async backend -> available model IDs
+        self.usage = None  # usage.Usage: each Claude account's limits, for Settings → AI (accounts.py)
         self.plan_limits = None  # () -> {"claude": [window...], "codex": [...]}: Settings → AI's meters
         self._warned: dict[str, str] = {}  # chat → the top bar's last AI warning (ai_warning), to say when it changes
         self.limit_resets = None  # backend -> "15:00" when a plan that hit its limit opens again, or ""
@@ -771,7 +777,9 @@ class Engine:
         self.db.executescript(SCHEMA)
         have = {r[1] for r in self.db.execute("PRAGMA table_info(runs)").fetchall()}
         for col, kind in (("resume_at", "REAL"), ("pauses", "INTEGER NOT NULL DEFAULT 0"), ("model", "TEXT"),
-                          ("for_project", "TEXT"), ("browser_generation", "INTEGER NOT NULL DEFAULT 0")):
+                          ("for_project", "TEXT"), ("browser_generation", "INTEGER NOT NULL DEFAULT 0"),
+                          ("runtime", "TEXT"), ("account", "TEXT"),  # what a job asked to run on (start_run)
+                          ("ran_on", "TEXT")):  # and the model it did run on, for the jobs screen
             if col not in have:  # paused jobs (PAUSE_*): when one resumes, how often it paused, the model it asked for
                 self.db.execute(f"ALTER TABLE runs ADD COLUMN {col} {kind}")
         self.job_logs = joblogs.JobLogs(self.home / "logs" / "jobs")
@@ -779,7 +787,11 @@ class Engine:
         self.limit_reset_at = None
         # Hook for several accounts (another branch): (paused run row) -> True when it started the job again right away on
         # another signed-in account (by calling resume_run); None or False waits for the limit to reset.
-        self.resume_elsewhere = None
+        self.resume_elsewhere = self._resume_on_another_account
+        # More than one Claude sign-in (accounts.py). With one, nothing below changes anything.
+        self.accounts = accounts.Accounts(self.home)
+        self.run_account: dict[str, str] = {}  # the account each running job is on (only with several accounts)
+        self.run_moves: dict[str, int] = {}  # how often a job moved to another account: those pauses aren't failures
         self.subscribers: set[asyncio.Queue] = set()
         self.chats: dict[str, object] = {}
         self.chat_locks: dict[str, asyncio.Lock] = {}
@@ -1483,6 +1495,9 @@ class Engine:
             '"model" with a cheaper one from your list of available models; leave it out for anything that needs judgement. '
             'When the job belongs to one of their projects, add "for_project" with its folder name: the job then reads that '
             "project's page first and keeps its files there. "
+            'A job may also carry "runtime" ("claude" or "codex") to run on the other AI when it is connected, and '
+            '"account" (the name of one of their Claude accounts in Settings, when they have several); a job in jobs.json '
+            'takes the same "model" and "runtime". Anything unknown falls back to the usual one. '
             + ("A job has a hidden Chrome of Ken's own for testing, scraping and reading the web, and uses their "
                "selected browser only for what needs their signed-in accounts: when a job needs those, say so in the brief. "
                if self.own_browser else "") +
@@ -2087,9 +2102,13 @@ class Engine:
     def held_dir(self) -> Path:
         return self.home / "held"
 
-    def _session_env(self, pid: str, job: bool = False) -> dict:
-        """What a chat's AI session runs with: its keys, and which chat it is (so `ken --library show` lands there)."""
+    def _session_env(self, pid: str, job: bool = False, account: str | None = None, backend: str | None = None) -> dict:
+        """What a chat's AI session runs with: its keys, and which chat it is (so `ken --library show` lands there).
+        With several Claude accounts, also the sign-in of the one in use (or `account`, for a job that named one)."""
         env = {**self._key_values(pid), "KEN_CHAT": pid}
+        if (backend or self.backend(pid)) == "claude" and self.accounts.several():
+            # KEN_CLAUDE_ACCOUNT: so the limits Claude reports in this session are kept for the right account.
+            env |= {**self.accounts.env(account), "KEN_CLAUDE_ACCOUNT": account or self.accounts.current()}
         if not job:
             env |= {"KEN_HOLD_AFTER": str(self.HOLD_AFTER_S), "KEN_HELD_DIR": str(self.held_dir)}
         return env
@@ -2475,7 +2494,7 @@ class Engine:
             self.kv_set(f"spent:{session.session_id}", json.dumps(session.spent))
         if not rows:
             return
-        brain = self.brain_for(pid).name
+        brain = extra.pop("brain", None) or self.brain_for(pid).name  # a job on another AI than its chat's says which
         try:
             with open(self.home / "usage.jsonl", "a") as f:
                 for r in rows:
@@ -2821,7 +2840,10 @@ class Engine:
                     await on_text(back)
                 done.clear()
                 try:
-                    await until_idle(session, session.ask(body, on_text, on_tool, on_delta))
+                    said = await until_idle(session, session.ask(body, on_text, on_tool, on_delta))
+                    if self._limit_said(said, backend):
+                        done[:] = [d for d in done if not joblogs.is_limit(str(d))]  # the limit message isn't work done
+                        raise _LimitSaid(said)
                 except NoAnswer as e:
                     self._check_browser(pid, generation)
                     if switched := self.switch_to_credits(pid):
@@ -2834,13 +2856,14 @@ class Engine:
                     await until_idle(session, session.ask(body, on_text, on_tool, on_delta))
                 except Exception as e:
                     self._check_browser(pid, generation)
-                    if isinstance(e, asyncio.TimeoutError) or not (switched := self.switch_to_credits(pid)):
+                    if isinstance(e, asyncio.TimeoutError) or not (
+                            switched := self._limit_move(e, pid) or self.switch_to_credits(pid)):
                         raise
                     raise _Switched(switched) from e
             except _Switched as sw:
                 # Their own plan hit its limit and they want Ken to keep going: the same turn, on Ken AI credits. When it
                 # had already said or done something, it carries on from there (the same Claude session, which saw it).
-                log.warning("chat %s: their own plan is at its limit; carrying on with Ken AI credits", pid)
+                log.warning("chat %s: their own plan is at its limit; carrying on (another account, or Ken AI credits)", pid)
                 did = list(done)
                 self.record_usage(session, pid, "job" if job else "chat", via=via or ("job" if job else "app"))
                 if did and session.session_id:
@@ -2995,17 +3018,34 @@ class Engine:
         return resumed
 
     async def run_job(self, pid: str, prompt: str, *, job: dict | None = None,
-                      listener: Callable[[str], Awaitable[None]] | None = None, preface: str = "", silent: bool = False) -> str:
+                      listener: Callable[[str], Awaitable[None]] | None = None, preface: str = "", silent: bool = False,
+                      model: str = "", runtime: str = "", account: str = "") -> str:
         """A scheduled job in a fresh session of its own, so nothing left over in the chat can steer
         it, and only its final answer reaches them, after `preface` (a caught-up job says it's late).
-        `silent`: work done only for Ken itself (learning about them); nothing reaches the chat, not even a failure."""
+        `silent`: work done only for Ken itself (learning about them); nothing reaches the chat, not even a failure.
+        `model`, `runtime`, `account`: what a job in jobs.json asked to run on, as for a background job (start_run):
+        this job only, and anything unknown or not connected falls back to the chat's own and is logged."""
         if self.is_off():
             return ""
         cwd = self.home_cwd if pid == HOME else self.workdir(self.get_agent(pid))
         generation = self.browser_generation
-        new = lambda resume=None: self.brain_for(pid).session(
-            cwd=str(cwd), system=lambda: self.system(pid), resume=resume, model_fn=lambda: self.model_for(pid),
-            mcp_fn=self._session_tools(pid), env_fn=lambda: self._session_env(pid))
+        rt, no_runtime = self._run_runtime(pid, runtime)
+        other = rt != self.backend(pid)
+        on = (lambda: rt) if other else (lambda: self.backend(pid))
+        picked, no_model = await self._run_model(pid, model.strip()[:500], rt) if model.strip() else ("", "")
+        using: list = [None]  # the Claude account it is on: the one named, until a limit moves it to the one in use
+        no_account = ""
+        if rt == "claude" and self.accounts.several() and account:
+            using[0], no_account = self._run_account(account)
+
+        def job_model() -> str:  # Ken AI credits (a switch mid-job too) keep to their models
+            on_credits = self.credits_model and self.credits_model(on())
+            return picked if picked and (not on_credits or picked in CREDIT_MODELS) else self._model_on(pid, on())
+
+        new = lambda resume=None: (self._brain_named(rt) if other else self.brain_for(pid)).session(
+            cwd=str(cwd), system=lambda: self.system(pid), resume=resume, model_fn=job_model,
+            mcp_fn=self._session_tools(pid),
+            env_fn=lambda: self._session_env(pid, account=using[0], backend=on()))
         if not silent and (back := self.back_from_credits()):
             self.log_message(pid, "ken", back)
         session = new()
@@ -3015,6 +3055,10 @@ class Engine:
                                    title=(job or {}).get("label") or name, agent=pid, status="running", started=time.time())
         record.write("start", f'scheduled job "{name}"' + (" (silent)" if silent else ""))
         record.logs.write(record.jid, "brief", prompt, record.redactor)
+        for line in (no_model, no_runtime, no_account):
+            if line:
+                log.info("job %s: %s", name, line)
+                record.write("note", line)
         session.on_step, record.session = record.on_step, session
 
         async def on_text(t: str) -> None:
@@ -3033,10 +3077,16 @@ class Engine:
             backend = self.backend(pid)
             try:
                 final = await until_idle(session, session.ask(ask, on_text, on_tool))
+                if self._limit_said(final, rt):
+                    done[:] = [d for d in done if not joblogs.is_limit(str(d))]  # the limit message isn't work done
+                    raise _LimitSaid(final)
             except Exception as e:
                 self._check_browser(pid, generation)
-                if (isinstance(e, asyncio.TimeoutError) and not isinstance(e, NoAnswer)) or not (switched := self.switch_to_credits(pid)):
+                if (isinstance(e, asyncio.TimeoutError) and not isinstance(e, NoAnswer)) or not (
+                        switched := self._limit_move(e, pid, using[0], rt) or (not other and self.switch_to_credits(pid))):
                     raise
+                using[0] = None  # on from here on the account now in use
+                record.write("note", switched)
                 session = await self._on_credits(session, pid, "job", backend, new, done)
                 self._check_browser(pid, generation)
                 session.on_step, record.session = record.on_step, session
@@ -3053,7 +3103,8 @@ class Engine:
             record.save(force=True, status="failed", finished=time.time())
         finally:
             name = (job or {}).get("name")  # a job they named themselves stays "custom": names are theirs
-            self.record_usage(session, pid, "job", job=name if name in ("morning-brief", "nightly-review") else "custom")
+            self.record_usage(session, pid, "job", job=name if name in ("morning-brief", "nightly-review") else "custom",
+                              **({"brain": rt} if other else {}))
             try:
                 await session.close()
             except Exception:
@@ -3413,7 +3464,8 @@ class Engine:
                 raise ValueError("too many background jobs waiting already")
             return self.start_run(pid, str(req.get("title") or "Task")[:120], str(req["prompt"]),
                                   source="ken" if pid == HOME else "agent", model=str(req.get("model") or ""),
-                                  project=str(req.get("for_project") or ""))
+                                  project=str(req.get("for_project") or ""),
+                                  runtime=str(req.get("runtime") or ""), account=str(req.get("account") or ""))
         elif kind == "approval":
             self.create_approval(pid, str(req.get("kind", "other")), str(req["title"]), str(req.get("body", "")), str(req.get("next", "")))
         else:
@@ -3447,11 +3499,13 @@ class Engine:
         return [dict(r) for r in self.db.execute(q, args).fetchall()]
 
     def start_run(self, pid: str, title: str, prompt: str, source: str = "you", origin: int | None = None,
-                  model: str = "", project: str = "") -> dict:
+                  model: str = "", project: str = "", runtime: str = "", account: str = "") -> dict:
         """`model`: run this one job on another of the account's models (a cheaper one for long mechanical work). The
         chat's own model is left as it is; a model the account doesn't offer falls back to the chat's (_run_model).
         `project`: one of their projects (its folder or name) this job of Ken's belongs to: the job is told to read
-        that project's page first and keep its files there. One that isn't listed changes nothing."""
+        that project's page first and keep its files there. One that isn't listed changes nothing.
+        `runtime`: "claude" or "codex", for this job only (_run_runtime). `account`: the label of the Claude account to
+        run it on, when several are signed in (_run_account). Anything unknown falls back and says so; never fails."""
         if pid != HOME:
             self.get_agent(pid)
         if self.is_off():
@@ -3464,28 +3518,146 @@ class Engine:
         if pid == HOME and project.strip():
             self.run_projects[rid] = project.strip()[:200]
         self.db.execute(
-            "INSERT INTO runs (id, project, title, prompt, source, status, created, activity, model, for_project, browser_generation) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO runs (id, project, title, prompt, source, status, created, activity, model, for_project, runtime, "
+            "account, browser_generation) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (rid, pid, title.strip()[:120] or "Task", prompt, source, "queued", time.time(), "waiting to start",
-             model.strip()[:500] or None, self.run_projects.get(rid), self.browser_generation),
+             model.strip()[:500] or None, self.run_projects.get(rid), runtime.strip().lower()[:40] or None,
+             accounts.clean_label(account) or None, self.browser_generation),
         )
         self.emit("run.created", project=pid, run=rid, title=title)
         self.run_tasks[rid] = asyncio.create_task(self._execute(rid))
         return self._run_row(rid)
 
-    async def _run_model(self, pid: str, asked: str) -> tuple[str, str]:
+    async def _run_model(self, pid: str, asked: str, backend: str | None = None) -> tuple[str, str]:
         """The model a job that asked for one runs on, and a line to show when it can't have it. Only a model the
         account offers now (the model menu's list) is used; anything else runs on the chat's model, never fails."""
-        if not asked or asked == self.model_for(pid):
+        backend = backend or self.backend(pid)
+        usual = self._model_on(pid, backend)
+        if not asked or asked == usual:
             return "", ""
         try:
-            choices = await self.model_choices(self.backend(pid)) if self.model_choices else []
+            choices = await self.model_choices(backend) if self.model_choices else []
         except Exception as e:
             log.warning("couldn't list models for a job: %s", e)
             choices = []
         if asked in choices:
             return asked, ""
-        return "", f"Model {asked[:80]} isn't available, using {self.model_for(pid) or 'the usual one'}"
+        return "", f"Model {asked[:80]} isn't available, using {usual or 'the usual one'}"
+
+    def _brain_named(self, backend: str) -> Brain:
+        return self.brain if backend == self.brain.name else self.brains[backend]
+
+    def _model_on(self, pid: str, backend: str) -> str:
+        """The usual model on `backend` for this chat: the chat's own when that is its AI, else what they picked for
+        that AI (Ken's own chat keeps a pick per AI), else that AI's default."""
+        if backend == self.backend(pid):
+            return self.model_for(pid)
+        if self.credits_model and (credits := self.credits_model(backend)):
+            return self.credits_choice() or credits
+        picked = ""
+        if pid == HOME:
+            with contextlib.suppress(OSError):
+                picked = (self.home / ("model-codex" if backend == "codex" else "model")).read_text().strip()
+        return picked or getattr(self._brain_named(backend), "model_fn", lambda: "")()
+
+    def _run_runtime(self, pid: str, asked: str) -> tuple[str, str]:
+        """The AI a job that asked for one runs on ("claude" or "codex"), and a line to show when it can't have it:
+        only one that is connected now is used; anything else runs on the chat's own, never fails."""
+        own = self.backend(pid)
+        asked = {"chatgpt": "codex", "openai": "codex", "anthropic": "claude"}.get(asked.strip().lower(), asked.strip().lower())
+        if not asked or asked == own:
+            return own, ""
+        try:
+            usable = self.usable_brains() if self.usable_brains else list(self.brains)
+        except Exception:
+            usable = []
+        if asked in self.brains and asked in usable:
+            return asked, ""
+        names = {"claude": "Claude", "codex": "ChatGPT"}
+        return own, f"{names.get(asked, asked[:40])} isn't connected, using {names.get(own, own)}"
+
+    # ---- several Claude accounts (accounts.py). With one account every method here returns at once.
+    def _run_account(self, asked: str) -> tuple[str, str]:
+        """The account a Claude job starts on, and a line to show when it isn't the one it asked for: the one named, or
+        the one in use; whichever it is, if it's known to be at its limit, the next one that isn't."""
+        acc, note = self.accounts, ""
+        aid = acc.current()
+        if asked:
+            if named := acc.find(asked):
+                aid = named
+            else:
+                note = f'No account called "{asked[:40]}", using "{acc.label(aid)}"'
+        if acc.limited_until(aid) and (free := acc.next_after(aid)):
+            note = f'"{acc.label(aid)}" is at its limit, using "{acc.label(free)}"'
+            aid = free
+        return aid, note
+
+    def account_limited(self, pid: str, words: str, used: str | None = None) -> str:
+        """The Claude account `used` (the one in use, when not said) just hit its usage limit: remember until when, and
+        move to the next account that isn't at its limit. Returns the one line to tell them, or "" when there is no
+        other account to move to (one account, or all at their limit)."""
+        acc = self.accounts
+        if not acc.several():
+            return ""
+        used = used or acc.current()
+        acc.mark_limited(used, self._limit_reset(pid, words)[0])
+        current = acc.current()
+        if used != current and not acc.limited_until(current):
+            return f'Your "{acc.label(used)}" Claude account hit its limit, so I\'m carrying on with "{acc.label(current)}".'
+        free = acc.next_after(used)
+        if free is None:
+            return ""
+        acc.use(free)
+        self._drop_sessions()
+        log.info("claude account %s is at its limit; moved to %s", used, free)
+        self.broadcast("accounts.changed", HOME)
+        return f'Your "{acc.label(used)}" Claude account hit its limit, so I moved to "{acc.label(free)}".'
+
+    def all_limited(self) -> str:
+        """One plain line when every Claude account is at its limit ("" otherwise, or with one account)."""
+        acc = self.accounts
+        if not acc.several() or acc.available() or not acc.earliest_reset():
+            return ""
+        return f"All your Claude accounts are at their limit. The first one opens again at {joblogs.when(acc.earliest_reset())}."
+
+    def _limit_said(self, text: str | None, backend: str) -> bool:
+        """With several accounts: the AI's whole answer was Claude's limit message (it comes as a reply, not an error)."""
+        return bool(backend == "claude" and text and len(text) < 400 and self.accounts.several() and joblogs.is_limit(text)
+                    and re.search(r"(?i)hit your|limit reached|usage limit", text))
+
+    def _limit_move(self, e: BaseException, pid: str, used: str | None = None, backend: str | None = None) -> str:
+        """A reply or job failed. If that was a Claude usage limit and another account is free, move to it: returns
+        the line to tell them ("": not a limit, one account, or nowhere to move)."""
+        from onboarding import included_ai_in_use
+
+        if (backend or self.backend(pid)) != "claude" or not self.accounts.several() or included_ai_in_use():
+            return ""
+        words = str(e)
+        if not (joblogs.is_limit(words) or "plan's limit" in explain_failure(e, "claude")[0]):
+            return ""
+        return self.account_limited(pid, words, used)
+
+    def _resume_on_another_account(self, row: dict) -> bool:
+        """The hook a job paused at a usage limit calls (_pause_run): with another Claude account free, the job starts
+        again on it now. With all of them at their limit it stays paused until the first one opens again."""
+        rid, pid = row["id"], row["project"]
+        used = self.run_account.pop(rid, None)
+        if used is None or not self.accounts.several():
+            return False
+        title = self._CARRIED.sub("", row["title"])
+        where = {"via": "background"} if pid == HOME else {"run": rid, "run_title": row["title"]}
+        line = self.account_limited(pid, row.get("summary") or "", used)
+        if not line:
+            if at := self.accounts.earliest_reset():
+                then = joblogs.when(at)
+                self._set_run(rid, resume_at=at, activity=f"paused (limit), resumes at {then}")
+                self.job_logs.write(rid, "pause", f"every account is at its limit; resumes at {then}")
+                self.log_message(pid, "ken", f'{self.all_limited()} "{title}" picks up then.', **where)
+            return False
+        self.run_moves[rid] = self.run_moves.get(rid, 0) + 1
+        self.log_message(pid, "ken", f'{line} "{title}" carries on there now.', **where)
+        self.resume_run(rid, by="account")
+        return True
 
     def _set_run(self, rid: str, **fields) -> None:
         cols = ", ".join(f"{k}=?" for k in fields)
@@ -3555,24 +3727,42 @@ class Engine:
             self._check_browser(pid, generation)
             self._set_run(rid, status="running", started=time.time(), activity="starting")
             record.save(force=True, status="running", **({} if resuming else {"started": time.time()}))
-            picked, fell_back = await self._run_model(pid, asked)
+            # The AI this one job asked for ("runtime"), when it isn't the chat's own; the chat stays on its own.
+            rt, no_runtime = self._run_runtime(pid, run.get("runtime") or "")
+            other = rt != self.backend(pid)
+            on = (lambda: rt) if other else (lambda: self.backend(pid))
+            brain = self._brain_named(rt)
+            picked, fell_back = await self._run_model(pid, asked, rt)
             if self._run_row(rid)["status"] == "stopped":
                 return
+            # The Claude account it runs on, with several signed in: the one it named, else the one in use.
+            account, no_account = None, ""
+            if rt == "claude" and self.accounts.several():
+                account, no_account = self._run_account(run.get("account") or "")
+                self.run_account[rid] = account
             self._check_browser(pid, generation)
 
             def model() -> str:  # this job's own model; Ken AI credits (a switch mid-job too) keep to their models
-                on_credits = self.credits_model and self.credits_model(self.backend(pid))
-                return picked if picked and (not on_credits or picked in CREDIT_MODELS) else self.model_for(pid)
+                on_credits = self.credits_model and self.credits_model(on())
+                return picked if picked and (not on_credits or picked in CREDIT_MODELS) else self._model_on(pid, on())
 
-            # "model": what this job runs on ("" is the AI's own default), for screens to show next to it.
-            self.emit("run.started", project=pid, run=rid, model=model(), **({"asked": asked} if fell_back else {}))
-            if fell_back:
-                log.info("run %s: %s", rid, fell_back)
-                self._set_run(rid, activity=fell_back)
-                self.emit("run.tool", project=pid, run=rid, text=fell_back)
+            # "model": what this job runs on ("" is the AI's own default), for screens to show next to it; "runtime"
+            # and "account" only when the job isn't on the chat's own AI or there are several accounts.
+            self.emit("run.started", project=pid, run=rid, model=model(), **({"asked": asked} if fell_back else {}),
+                      **({"runtime": rt} if other else {}),
+                      **({"account": self.accounts.label(account)} if account else {}))
+            # What it does run on, for the jobs screen (and a resume): not what it asked for and couldn't have.
+            self._set_run(rid, ran_on=model() or None, runtime=rt if other else None,
+                          account=self.accounts.label(account) if account else None)
+            for note in (fell_back, no_runtime, no_account):
+                if note:
+                    log.info("run %s: %s", rid, note)
+                    record.write("note", note)
+                    self._set_run(rid, activity=note)
+                    self.emit("run.tool", project=pid, run=rid, text=note)
             cwd = self.home_cwd if pid == HOME else self.workdir(self.get_agent(pid))
             self.sync_skills()
-            if self.brain_for(pid).name == "codex":
+            if brain.name == "codex":
                 self._share_skills(cwd)
             note = (f'\n\nBackground run: "{run["title"]}". Nobody is watching; '
                     "don't ask questions. End with 1-3 lines on what happened, with links.")
@@ -3602,13 +3792,13 @@ class Engine:
                 record.write("resume", f"Started again (pause {run['pauses']} of at most {PAUSE_MAX - 1} resumes)")
             if back := self.back_from_credits():
                 self.log_message(pid, "ken", back)
-            new = lambda resume=None: self.brain_for(pid).session(
+            new = lambda resume=None: (self.brain_for(pid) if not other else brain).session(
                 cwd=str(cwd),
                 resume=resume,
                 system=lambda: self.system(pid) + note,
                 model_fn=model,
                 mcp_fn=self._session_tools(pid, job=True),
-                env_fn=lambda: self._session_env(pid, job=True),
+                env_fn=lambda: self._session_env(pid, job=True, account=account, backend=on()),
             )
             session = new()
             session.on_step, record.session = record.on_step, session
@@ -3639,7 +3829,7 @@ class Engine:
                         brief, lambda t: _note(done, t, on_text), lambda t: _note(done, t, on_tool)), meter)
                 except Exception as e:
                     self._check_browser(pid, generation)
-                    if isinstance(e, GuardStop) or not (switched := self.switch_to_credits(pid)):
+                    if isinstance(e, GuardStop) or other or not (switched := self.switch_to_credits(pid)):
                         raise
                     self.log_message(pid, "ken", switched)
                     meter["spent"] += getattr(session, "work_tokens", 0) or 0
@@ -3670,7 +3860,7 @@ class Engine:
                 record.write("error", f"{type(e).__name__}: {e}")
             finally:
                 self.run_sessions.pop(rid, None)
-                self.record_usage(session, pid, "background")
+                self.record_usage(session, pid, "background", **({"brain": rt} if other else {}))
                 try:
                     await session.close()
                 except Exception:
@@ -3682,6 +3872,8 @@ class Engine:
             if limit and status != "stopped":
                 await self._pause_run(rid, run, limit, last, record)
                 return
+            self.run_account.pop(rid, None)
+            self.run_moves.pop(rid, None)
             record.write("end", status + (f": {reason}" if reason else ""))
             record.logs.write(rid, "report", summary, record.redactor)
             record.save(force=True, status=status, finished=time.time(), resume_at=None)
@@ -3800,7 +3992,9 @@ class Engine:
         record.save(force=True, files_made=made, last_said=(last or "").strip()[:1500])
         name = "ChatGPT" if self.backend(pid) == "codex" else "Claude"
         where = {"via": "background"} if pid == HOME else {"run": rid, "run_title": run["title"]}
-        if pauses >= PAUSE_MAX:
+        if pauses >= PAUSE_MAX + self.run_moves.get(rid, 0):  # a move to another account isn't a failed try
+            self.run_account.pop(rid, None)
+            self.run_moves.pop(rid, None)
             summary = (f"Stopped: it hit the {name} usage limit {pauses} times, so it won't try again by itself. Its log is at "
                        f"{self.job_logs.path(rid)}. Last limit message: {words.strip()[:300]}")
             self._set_run(rid, status="failed", finished=time.time(), resume_at=None, pauses=pauses, summary=summary, activity="")
@@ -3850,7 +4044,8 @@ class Engine:
         if self.is_off():
             raise ValueError("Ken is off. Turn it on first.")
         self._set_run(rid, status="queued", resume_at=None, finished=None, activity="waiting to start (resuming)")
-        self.job_logs.write(rid, "resume", "Resumed now by them" if by == "you" else "Resuming: the limit should have reset")
+        self.job_logs.write(rid, "resume", {"you": "Resumed now by them", "account": "Resuming on another account"}.get(
+            by, "Resuming: the limit should have reset"))
         self.emit("run.resumed", project=run["project"], run=rid, title=run["title"], by=by)
         self.run_tasks[rid] = asyncio.create_task(self._execute(rid))
         return self._run_row(rid)
@@ -4046,6 +4241,8 @@ class Engine:
         if at and action == "retry" and "can't use that model" not in msg:
             name = "ChatGPT" if self.backend(pid) == "codex" else "Claude"
             msg = f"You've reached your {name} plan's limit for now. It resets at {at}."
+        if "plan's limit" in msg and self.backend(pid) == "claude" and not on_credits and (every := self.all_limited()):
+            msg = every  # several accounts, each at its limit: say so, with when the first opens again
         if "plan's limit" in msg and included_ai_key():  # their plan has Ken AI credits: a way to keep going now
             msg += f" To keep going now, switch to Ken AI credits in {settings_ai(via)}."
             if not auto_credits():  # and the switch there that carries on by itself next time

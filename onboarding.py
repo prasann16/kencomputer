@@ -156,6 +156,8 @@ async def check_claude(token: str = "", api_key: str = "") -> str:
 
 
 class Onboarding:
+    opener_name = "signin-browser"  # the little script the CLI opens the browser through (see OPENER)
+
     def __init__(self, home: Path, connected: Callable[[], bool], on_connected: Callable, voice_ready: Callable[[], bool]) -> None:
         self.env_file = home / ".env"
         self.setup_file = home / "setup.json"
@@ -251,7 +253,7 @@ class Onboarding:
         await runtimes.ensure("claude")
         # The CLI opens the browser through this, so Ken learns the link it opened: that one finishes
         # the sign-in by itself, unlike the code-to-paste link the CLI prints for other computers.
-        opener = self.env_file.parent / "signin-browser"
+        opener = self.env_file.parent / self.opener_name
         opener.write_text(OPENER)
         opener.chmod(0o700)
         Path(str(opener) + ".url").unlink(missing_ok=True)
@@ -508,6 +510,41 @@ class Onboarding:
             except OSError:
                 pass
         self.pid = self.fd = None
+
+
+class AnotherClaude(Onboarding):
+    """Signing in one more Claude account (accounts.py), the way the first one signs in: the same `claude setup-token`,
+    the same browser page, the same code box when Claude shows a code. Only where the sign-in is kept differs: in the
+    accounts folder, never .env, so the first account and the chat under way are untouched."""
+    opener_name = "signin-browser-2"
+
+    def __init__(self, home: Path, accounts, on_added: Callable) -> None:
+        super().__init__(home, lambda: False, on_added, lambda: True)
+        self.accounts, self.label, self.added = accounts, "", None
+
+    async def begin(self, label: str = "") -> dict:
+        self.label, self.added, self.saved = label, None, ""
+        return await self.start()
+
+    def status(self) -> dict:
+        return {"active": self.active, **({"added": self.added["id"]} if self.added else {}),
+                **({"error": self.error} if self.error else {})}
+
+    async def _save(self, token: str) -> bool:
+        token = re.sub(r"^sk-ant-at", "sk-ant-oat", token)  # a terminal code ate the "o" (see TOKEN)
+        if token == self.saved:
+            return True
+        try:
+            self.added, windows = await self.accounts.add_checked(self.label, token)
+        except ValueError as e:
+            self._failed(str(e), "account not added")
+            return False
+        self.saved = token
+        try:
+            await self.on_connected(self.added, windows)
+        except Exception:
+            log.exception("after adding a Claude account")
+        return True
 
 
 class CodexOnboarding(Onboarding):

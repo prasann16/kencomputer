@@ -305,6 +305,7 @@ class ClaudeSession(Session):
         self._taken: list = []  # for each waiting message, what to call once it's read (or dropped)
         self._stopping = self._ended = False
         self._on_credits = False
+        self._account = ""
 
     async def _connect(self, resume: str | None) -> None:
         from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
@@ -318,6 +319,7 @@ class ClaudeSession(Session):
         credits = {"CLAUDE_CODE_OAUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""} if self._on_credits else {}
         model = self.model_fn()
         env = {**(self.env_fn() if self.env_fn else {}), **credits, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+        self._account = env.get("KEN_CLAUDE_ACCOUNT") or ""  # which Claude account, with several: whose limits these are
         options = ClaudeAgentOptions(
             system_prompt={"type": "preset", "preset": "claude_code", "append": system},
             permission_mode=self.brain.permission_mode,
@@ -445,7 +447,8 @@ class ClaudeSession(Session):
                     if self.brain.on_rate_limit is not None and not self._on_credits:
                         info = msg.rate_limit_info
                         self.brain.on_rate_limit(info.raw or {"status": info.status, "resetsAt": info.resets_at,
-                                                              "rateLimitType": info.rate_limit_type, "utilization": info.utilization})
+                                                              "rateLimitType": info.rate_limit_type, "utilization": info.utilization},
+                                                 **({"account": self._account} if self._account else {}))
                     continue
                 if isinstance(msg, SystemMessage) and msg.subtype in ("task_progress", "task_notification"):
                     # A helper's own AI calls aren't in this stream: only its running total is, here.
