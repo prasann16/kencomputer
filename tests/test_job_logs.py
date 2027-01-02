@@ -455,3 +455,59 @@ async def test_a_paused_job_of_a_project_is_told_its_project_again_when_it_resum
     await all_done(engine)
     assert engine._run_row(run["id"])["status"] == "done"
     assert 'project "Garden shed"' in [a for a in engine.brain.asks if "This is a resume" in a["prompt"]][0]["system"]
+
+
+# ---- a job whose AI process is ended from outside (Dec 30: a signal ended it seconds before its pull request)
+
+KILLED = "Command failed with exit code 143 (exit code: 143)\nError output: Check stderr output for details"
+
+
+async def test_a_job_whose_ai_was_killed_from_outside_pauses_and_resumes_instead_of_failing(engine, monkeypatch):
+    limited(monkeypatch, times=1, message=KILLED)
+    monkeypatch.setattr(engine_mod, "PAUSE_CHECK", 0.02)
+    run = engine.start_run(HOME, "Ship it", "the brief", source="ken")
+    await all_done(engine)
+    row = engine._run_row(run["id"])
+    assert row["status"] == "paused" and row["pauses"] == 1
+    assert abs(row["resume_at"] - (time.time() + engine_mod.KILLED_RETRY)) < 30
+    assert "ended from outside" in row["activity"] and "ended from outside" in engine.messages(HOME)[-1]["text"]
+    assert "ended from outside the job" in log_of(engine, run["id"])
+    assert not any("(Your background job" in p for p in asks(engine))  # no "didn't finish" report
+    engine.db.execute("UPDATE runs SET resume_at=? WHERE id=?", (time.time() - 1, run["id"]))
+    watcher = asyncio.create_task(engine._watch_paused())
+    try:
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if engine._run_row(run["id"])["status"] == "done":
+                break
+        await all_done(engine)
+    finally:
+        watcher.cancel()
+    assert engine._run_row(run["id"])["status"] == "done"
+    assert any("This is a resume" in p and "ended from outside" in p for p in asks(engine))
+
+
+async def test_a_job_killed_again_and_again_stops_and_says_why(engine, monkeypatch):
+    limited(monkeypatch, message=KILLED)
+    run = engine.start_run(HOME, "Fragile", "brief", source="ken")
+    await all_done(engine)
+    for _ in range(engine_mod.PAUSE_MAX - 2):
+        engine.resume_run(run["id"], by="auto")
+        await all_done(engine)
+    assert engine._run_row(run["id"])["status"] == "paused"
+    engine.resume_run(run["id"], by="auto")
+    await all_done(engine)
+    row = engine._run_row(run["id"])
+    assert row["status"] == "failed" and "again and again" in row["summary"]
+
+
+async def test_other_failures_and_a_shutting_down_ken_still_fail_as_before(engine, monkeypatch):
+    limited(monkeypatch, message="Command failed with exit code 1 (exit code: 1)")
+    run = engine.start_run(HOME, "Broken", "brief", source="ken")
+    await all_done(engine)
+    assert engine._run_row(run["id"])["status"] == "failed"
+    limited(monkeypatch, message=KILLED)
+    engine.stopping = True
+    run = engine.start_run(HOME, "Shutdown", "brief", source="ken")
+    await all_done(engine)
+    assert engine._run_row(run["id"])["status"] != "paused"
